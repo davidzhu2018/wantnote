@@ -100,6 +100,7 @@ private sealed interface HomeFilter {
 /** 0.19.0：批量发送队列进度状态（发送到 Flomo / Dinox）。 */
 private data class AiCardResult(
     val modeTitle: String,
+    val sourceNoteId: String,
     val sourceTitle: String,
     val content: String,
 )
@@ -662,7 +663,7 @@ fun HomeScreen(
                                 busyLabel = ""
                                 res.fold(
                                     onSuccess = { text ->
-                                        aiCardResult = AiCardResult("AI 总结", srcTitle, text)
+                                        aiCardResult = AiCardResult("AI 总结", id, srcTitle, text)
                                     },
                                     onFailure = { err ->
                                         snackbar.showSnackbar(err.message ?: "AI 总结生成失败，请检查 AI 设置")
@@ -686,7 +687,7 @@ fun HomeScreen(
                                 busyLabel = ""
                                 res.fold(
                                     onSuccess = { text ->
-                                        aiCardResult = AiCardResult("AI 商业洞察", srcTitle, text)
+                                        aiCardResult = AiCardResult("AI 商业洞察", id, srcTitle, text)
                                     },
                                     onFailure = { err ->
                                         snackbar.showSnackbar(err.message ?: "AI 商业洞察生成失败，请检查 AI 设置")
@@ -883,12 +884,12 @@ fun HomeScreen(
                         WantTextButton(
                             onClick = {
                                 val title = "${res.modeTitle} · ${res.sourceTitle}"
-                                val body = res.content
+                                val body = "来源笔记：[[note:${res.sourceNoteId}]]\n\n${res.content}"
                                 aiCardResult = null
                                 scope.launch {
                                     val blank = repository.createBlank()
                                     repository.saveMarkdown(blank.id, title, body)
-                                    snackbar.showSnackbar("已保存为新笔记「$title」")
+                                    snackbar.showSnackbar("已保存为新笔记「$title」（已与原笔记建立双链）")
                                 }
                             },
                             modifier = Modifier.weight(1f),

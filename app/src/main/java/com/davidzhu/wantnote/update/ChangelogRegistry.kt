@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.21.1",
+            date = "2026-11-28",
+            items = listOf(
+                "AI 总结与 AI 商业洞察保存为新笔记时，正文自动引用原笔记并建立双向链接（[[note:id]]）。",
+                "关于 → 更新日志详情页支持长按任意版本卡片一键复制该版本更新日志。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.21.0",
             date = "2026-11-28",
             items = listOf(

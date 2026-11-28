@@ -21,12 +21,12 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 15)
-        assertEquals("0.21.0", releases.first().version)
+        assertEquals("0.21.1", releases.first().version)
         assertTrue(releases.any { it.version == "0.20.1" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.21.0"))
-        assertTrue(md.contains("更新日志"))
+        assertTrue(md.startsWith("## 0.21.1"))
+        assertTrue(md.contains("双向链接"))
     }
 }

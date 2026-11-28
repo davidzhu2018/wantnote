@@ -1,11 +1,16 @@
 package com.davidzhu.wantnote.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,6 +57,7 @@ import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
@@ -203,12 +209,26 @@ fun AboutScreen(
             title = { Text("更新日志") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "提示：长按任意版本卡片即可复制该条更新日志。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     releases.forEach { entry ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val md = ChangelogRegistry.formatMarkdown(entry).trim()
+                                        cm?.setPrimaryClip(ClipData.newPlainText("想记 v${entry.version} 更新日志", md))
+                                        scope.launch { snackbar.showSnackbar("已复制 v${entry.version} 更新日志") }
+                                    },
+                                )
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
