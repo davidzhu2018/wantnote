@@ -121,6 +121,7 @@ fun InsightsScreen(onOpenNote: (String) -> Unit, onOpenAiSettings: () -> Unit = 
                 0 -> ReviewTab(
                     items = items,
                     allTags = allTags,
+                    settings = settings,
                     repository = repository,
                     scope = scope,
                     snackbar = snackbar,
@@ -164,6 +165,7 @@ private enum class ReviewRange(val label: String) {
 private fun ReviewTab(
     items: List<NoteWithDetails>,
     allTags: List<Tag>,
+    settings: AppSettings,
     repository: NoteRepository,
     scope: CoroutineScope,
     snackbar: SnackbarHostState,
@@ -178,6 +180,7 @@ private fun ReviewTab(
     var roundNumber by remember { mutableIntStateOf(1) }
     var roundSeed by remember { mutableStateOf(System.currentTimeMillis()) }
     var roundMarkedReviewed by remember { mutableStateOf(false) }
+    var showReviewDeck by remember { mutableStateOf(false) }
 
     val (startMs, endMs) = when (range) {
         ReviewRange.THIS_WEEK -> Dates.startOfWeek() to null
@@ -342,149 +345,57 @@ private fun ReviewTab(
                 modifier = Modifier.padding(vertical = 20.dp),
             )
         } else {
-            val pagerState = rememberPagerState(initialPage = 0, pageCount = { batch.size })
-            LaunchedEffect(roundSeed) {
-                pagerState.scrollToPage(0)
-            }
-            // 滑动到最后一张卡片时，自动把本轮所有回顾过的笔记标为「已回顾」
-            LaunchedEffect(pagerState.currentPage, batch.size, roundSeed) {
-                if (batch.isNotEmpty() && pagerState.currentPage == batch.lastIndex) {
-                    markCurrentRoundReviewed(showToast = true)
-                }
-            }
-
-            val currentIdx = pagerState.currentPage.coerceIn(0, (batch.size - 1).coerceAtLeast(0))
-            WantLinearProgressIndicator(
-                progress = { (currentIdx + 1).toFloat() / batch.size.coerceAtLeast(1) },
+            WantSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp),
-            )
-            Text(
-                text = "左右滑动切换卡片（${currentIdx + 1} / ${batch.size}）${if (roundMarkedReviewed) " · 本轮已标记「已回顾」" else ""}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-
-            HorizontalPager(
-                state = pagerState,
-                contentPadding = PaddingValues(horizontal = 4.dp),
-                pageSpacing = 12.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 340.dp),
-            ) { page ->
-                val item = batch[page]
-                val isReviewed = item.note.reviewed || roundMarkedReviewed
-                WantSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 320.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                            RoundedCornerShape(20.dp),
-                        ),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    .padding(top = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Text(
+                        text = "本轮已准备 ${batch.size} 张回顾卡片",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "进入独立 3D 堆叠卡片回顾页面，支持切换朋友圈/标准卡片样式、自定义沉浸式背景色与左右滑动翻页；回顾完成后自动标记「已回顾」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = Dates.formatTimestamp(item.note.updatedAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(
-                                        if (isReviewed) Color(0xFF2FA84F).copy(alpha = 0.16f)
-                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = if (isReviewed) "已回顾" else "未回顾",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isReviewed) Color(0xFF2FA84F) else MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        Text(
-                            text = SearchText.displayTitle(item.note),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        TagChipRow(tags = item.tags, max = 4)
-                        val bodyPreview = item.note.body.trim().take(600)
-                        if (bodyPreview.isNotBlank()) {
-                            MarkdownText(
-                                text = bodyPreview,
-                                linkTitles = linkTitles,
-                                maxLines = 10,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                renderInlineImages = false,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WantTextButton(onClick = { onOpenNote(item.note.id) }) {
-                                Text("查看全文")
-                            }
-                            if (page == batch.lastIndex) {
-                                WantButton(onClick = { startNextBatch() }) {
-                                    Text("再来一批")
-                                }
-                            } else {
-                                WantTextButton(
-                                    onClick = {
-                                        scope.launch { pagerState.animateScrollToPage(page + 1) }
-                                    },
-                                ) {
-                                    Text("下一张 →")
-                                }
-                            }
-                        }
+                        WantButton(
+                            onClick = { showReviewDeck = true },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("进入回顾（${batch.size} 条）") }
+                        WantTextButton(
+                            onClick = { startNextBatch() },
+                        ) { Text("换一批") }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                WantTextButton(
-                    onClick = { markCurrentRoundReviewed(showToast = true) },
-                    enabled = !roundMarkedReviewed,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (roundMarkedReviewed) "本轮已回顾" else "标记本轮已回顾") }
-                WantButton(
-                    onClick = { startNextBatch() },
-                    modifier = Modifier.weight(1f),
-                ) { Text("再来一批") }
-            }
         }
         Spacer(modifier = Modifier.height(20.dp))
+    }
+
+    if (showReviewDeck && batch.isNotEmpty()) {
+        ReviewDeckDialog(
+            batch = batch,
+            linkTitles = linkTitles,
+            profileNickname = settings.profileNickname,
+            profileAvatarPath = settings.profileAvatarPath,
+            roundMarkedReviewed = roundMarkedReviewed,
+            onMarkRoundReviewed = { markCurrentRoundReviewed(showToast = true) },
+            onNextBatch = { startNextBatch() },
+            onOpenNote = onOpenNote,
+            onDismiss = { showReviewDeck = false },
+        )
     }
 
     val picking = pickingDate

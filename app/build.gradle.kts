@@ -36,8 +36,8 @@ android {
         applicationId = "com.davidzhu.wantnote"
         minSdk = 24
         targetSdk = 36
-        versionCode = 30
-        versionName = "0.21.1"
+        versionCode = 31
+        versionName = "0.21.2"
     }
 
     signingConfigs {

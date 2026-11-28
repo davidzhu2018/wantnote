@@ -21,7 +21,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+import java.io.StringWriter
+import java.io.Writer
+import java.nio.charset.StandardCharsets
 
 /**
  * Uploads notes, tags, boxes, links, attachments, custom fonts and all user
@@ -100,8 +106,14 @@ class CloudSyncService(
                 doneFiles += 1
                 onProgress(0.15f + 0.7f * (doneFiles.toFloat() / totalFiles), "正在上传字体 ($doneFiles/$totalFiles)…")
             }
-            onProgress(0.92f, "正在上传清单 manifest.json…")
-            backend.putText("wantnote/manifest.json", snapshot.toJson())
+            onProgress(0.92f, "正在流式写入并上传清单 manifest.json…")
+            val tempManifest = File.createTempFile("wantnote-manifest-", ".json", context?.cacheDir)
+            try {
+                snapshot.writeJsonToFile(tempManifest)
+                backend.putJsonFile("wantnote/manifest.json", tempManifest)
+            } finally {
+                runCatching { tempManifest.delete() }
+            }
             onProgress(1f, "上传完成")
             "已上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒、${snapshot.attachments.size} 个附件与全部用户配置"
         }.recoverCatching { error ->
@@ -384,6 +396,7 @@ private interface RemoteBackend {
     fun ensureAppFolder()
     fun putFile(relative: String, file: File)
     fun putText(relative: String, text: String)
+    fun putJsonFile(relative: String, file: File) = putFile(relative, file)
     fun getText(relative: String): String
     fun getFile(relative: String, dest: File)
 }
@@ -397,6 +410,7 @@ private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
     }
     override fun putFile(relative: String, file: File) = client.put(relative, file)
     override fun putText(relative: String, text: String) = client.putText(relative, text)
+    override fun putJsonFile(relative: String, file: File) = client.putJsonFile(relative, file)
     override fun getText(relative: String): String = client.getText(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
 }
@@ -708,166 +722,151 @@ internal data class SyncSnapshot(
     val dinoxSealMethod: String = "",
 ) {
     fun toJson(): String {
-        val boxNameById = boxes.associate { it.id to it.name }
-        val root = JSONObject()
-            .put("format", FORMAT)
-            .put("exportedAt", exportedAt)
-            .put("dinoxTokenSealed", dinoxTokenSealed)
-            .put("dinoxSealMethod", dinoxSealMethod)
-        if (userSettings != null) {
-            root.put("userSettings", userSettings.toJsonObject())
+        val sw = StringWriter()
+        writeJsonTo(sw)
+        return sw.toString()
+    }
+
+    /** 0.21.2：流式写入 manifest.json 到临时文件，避免大库下 JSONObject.toString() 触发 150MB+ OOM。 */
+    fun writeJsonToFile(file: File) {
+        BufferedWriter(OutputStreamWriter(FileOutputStream(file), StandardCharsets.UTF_8), 32 * 1024).use { w ->
+            writeJsonTo(w)
+            w.flush()
         }
-        root.put(
-            "notes",
-            JSONArray().also { arr ->
-                notes.forEach { note ->
-                    val boxName = noteBoxNames[note.id].orEmpty().ifBlank { boxNameById[note.boxId].orEmpty() }
-                    arr.put(
-                        JSONObject()
-                            .put("id", note.id)
-                            .put("title", note.title)
-                            .put("body", note.body)
-                            .put("mdPath", note.mdPath)
-                            .put("boxId", note.boxId)
-                            .put("locationName", note.locationName)
-                            .put("locationAddress", note.locationAddress)
-                            .put("locationLat", note.locationLat)
-                            .put("locationLng", note.locationLng)
-                            .put("pinned", note.pinned)
-                            .put("starred", note.starred)
-                            .put("boxName", boxName)
-                            .put("createdAt", note.createdAt)
-                            .put("updatedAt", note.updatedAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "blocks",
-            JSONArray().also { arr ->
-                blocks.forEach { block ->
-                    arr.put(
-                        JSONObject()
-                            .put("id", block.id)
-                            .put("noteId", block.noteId)
-                            .put("type", block.type)
-                            .put("text", block.text)
-                            .put("indent", block.indent)
-                            .put("checked", block.checked)
-                            .put("fontSize", block.fontSize)
-                            .put("mediaPath", block.mediaPath)
-                            .put("sortOrder", block.sortOrder)
-                            .put("headingLevel", block.headingLevel),
-                    )
-                }
-            },
-        )
-        root.put(
-            "tags",
-            JSONArray().also { arr ->
-                tags.forEach { tag ->
-                    arr.put(
-                        JSONObject()
-                            .put("id", tag.id)
-                            .put("path", tag.path)
-                            .put("color", tag.color)
-                            .put("createdAt", tag.createdAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "noteTags",
-            JSONArray().also { arr ->
-                noteTags.forEach { ref ->
-                    arr.put(JSONObject().put("noteId", ref.noteId).put("tagId", ref.tagId))
-                }
-            },
-        )
-        root.put(
-            "noteLinks",
-            JSONArray().also { arr ->
-                noteLinks.forEach { link ->
-                    arr.put(
-                        JSONObject()
-                            .put("sourceNoteId", link.sourceNoteId)
-                            .put("targetNoteId", link.targetNoteId)
-                            .put("createdAt", link.createdAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "boxes",
-            JSONArray().also { arr ->
-                boxes.forEach { box ->
-                    arr.put(
-                        JSONObject()
-                            .put("id", box.id)
-                            .put("name", box.name)
-                            .put("createdAt", box.createdAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "aiProviders",
-            JSONArray().also { arr ->
-                aiProviders.forEach { p ->
-                    arr.put(
-                        JSONObject()
-                            .put("id", p.id)
-                            .put("presetId", p.presetId)
-                            .put("name", p.name)
-                            .put("baseUrl", p.baseUrl)
-                            .put("apiKey", p.apiKey)
-                            .put("availableModelsJson", p.availableModelsJson)
-                            .put("enabledModelsJson", p.enabledModelsJson)
-                            .put("updatedAt", p.updatedAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "dinoxSyncRules",
-            JSONArray().also { arr ->
-                dinoxSyncRules.forEach { rule ->
-                    val targetName = ruleTargetBoxNames[rule.id].orEmpty().ifBlank { boxNameById[rule.targetBoxId].orEmpty() }
-                    arr.put(
-                        JSONObject()
-                            .put("id", rule.id)
-                            .put("ruleType", rule.ruleType)
-                            .put("sourceBoxesJson", rule.sourceBoxesJson)
-                            .put("targetBoxId", rule.targetBoxId)
-                            .put("targetBoxName", targetName)
-                            .put("followDinoxName", rule.followDinoxName)
-                            .put("syncMode", rule.syncMode)
-                            .put("autoIntervalMinutes", rule.autoIntervalMinutes)
-                            .put("lastSyncAt", rule.lastSyncAt)
-                            .put("lastRunAt", rule.lastRunAt)
-                            .put("lastStatus", rule.lastStatus)
-                            .put("createdAt", rule.createdAt)
-                            .put("updatedAt", rule.updatedAt),
-                    )
-                }
-            },
-        )
-        root.put(
-            "dinoxCachedBoxes",
-            JSONArray().also { arr ->
-                dinoxCachedBoxes.forEach { box ->
-                    arr.put(
-                        JSONObject()
-                            .put("name", box.name)
-                            .put("fetchedAt", box.fetchedAt)
-                            .put("remoteId", box.remoteId),
-                    )
-                }
-            },
-        )
-        root.put("attachments", attachmentsToJson(attachments))
-        root.put("fonts", attachmentsToJson(fonts))
-        return root.toString()
+    }
+
+    fun writeJsonTo(w: Writer) {
+        val boxNameById = boxes.associate { it.id to it.name }
+        fun q(v: String): String = JSONObject.quote(v)
+        fun kv(k: String, v: String, comma: Boolean = true) {
+            w.write(q(k)); w.write(":"); w.write(q(v)); if (comma) w.write(",")
+        }
+        fun kvNum(k: String, v: Number, comma: Boolean = true) {
+            w.write(q(k)); w.write(":"); w.write(v.toString()); if (comma) w.write(",")
+        }
+        fun kvBool(k: String, v: Boolean, comma: Boolean = true) {
+            w.write(q(k)); w.write(":"); w.write(if (v) "true" else "false"); if (comma) w.write(",")
+        }
+
+        w.write("{")
+        kv("format", FORMAT)
+        kvNum("exportedAt", exportedAt)
+        kv("dinoxTokenSealed", dinoxTokenSealed)
+        kv("dinoxSealMethod", dinoxSealMethod)
+        if (userSettings != null) {
+            w.write("\"userSettings\":")
+            w.write(userSettings.toJsonObject().toString())
+            w.write(",")
+        }
+
+        w.write("\"notes\":[")
+        notes.forEachIndexed { i, note ->
+            if (i > 0) w.write(",")
+            val boxName = noteBoxNames[note.id].orEmpty().ifBlank { boxNameById[note.boxId].orEmpty() }
+            w.write("{")
+            kv("id", note.id); kv("title", note.title); kv("body", note.body); kv("mdPath", note.mdPath)
+            kv("boxId", note.boxId); kv("locationName", note.locationName); kv("locationAddress", note.locationAddress)
+            kvNum("locationLat", note.locationLat); kvNum("locationLng", note.locationLng)
+            kvBool("pinned", note.pinned); kvBool("starred", note.starred); kvBool("reviewed", note.reviewed)
+            kv("boxName", boxName); kvNum("createdAt", note.createdAt); kvNum("updatedAt", note.updatedAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"blocks\":[")
+        blocks.forEachIndexed { i, block ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("id", block.id); kv("noteId", block.noteId); kv("type", block.type); kv("text", block.text)
+            kvNum("indent", block.indent); kvBool("checked", block.checked); kv("fontSize", block.fontSize)
+            kv("mediaPath", block.mediaPath); kvNum("sortOrder", block.sortOrder); kvNum("headingLevel", block.headingLevel, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"tags\":[")
+        tags.forEachIndexed { i, tag ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("id", tag.id); kv("path", tag.path); kvNum("color", tag.color); kvNum("createdAt", tag.createdAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"noteTags\":[")
+        noteTags.forEachIndexed { i, ref ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("noteId", ref.noteId); kv("tagId", ref.tagId, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"noteLinks\":[")
+        noteLinks.forEachIndexed { i, link ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("sourceNoteId", link.sourceNoteId); kv("targetNoteId", link.targetNoteId); kvNum("createdAt", link.createdAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"boxes\":[")
+        boxes.forEachIndexed { i, box ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("id", box.id); kv("name", box.name); kvNum("createdAt", box.createdAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"aiProviders\":[")
+        aiProviders.forEachIndexed { i, p ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("id", p.id); kv("presetId", p.presetId); kv("name", p.name); kv("baseUrl", p.baseUrl)
+            kv("apiKey", p.apiKey); kv("availableModelsJson", p.availableModelsJson)
+            kv("enabledModelsJson", p.enabledModelsJson); kvNum("updatedAt", p.updatedAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"dinoxSyncRules\":[")
+        dinoxSyncRules.forEachIndexed { i, rule ->
+            if (i > 0) w.write(",")
+            val targetName = ruleTargetBoxNames[rule.id].orEmpty().ifBlank { boxNameById[rule.targetBoxId].orEmpty() }
+            w.write("{")
+            kv("id", rule.id); kv("ruleType", rule.ruleType); kv("sourceBoxesJson", rule.sourceBoxesJson)
+            kv("targetBoxId", rule.targetBoxId); kv("targetBoxName", targetName); kvBool("followDinoxName", rule.followDinoxName)
+            kv("syncMode", rule.syncMode); kvNum("autoIntervalMinutes", rule.autoIntervalMinutes)
+            kvNum("lastSyncAt", rule.lastSyncAt); kvNum("lastRunAt", rule.lastRunAt); kv("lastStatus", rule.lastStatus)
+            kvNum("createdAt", rule.createdAt); kvNum("updatedAt", rule.updatedAt, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        w.write("\"dinoxCachedBoxes\":[")
+        dinoxCachedBoxes.forEachIndexed { i, box ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("name", box.name); kvNum("fetchedAt", box.fetchedAt); kv("remoteId", box.remoteId, comma = false)
+            w.write("}")
+        }
+        w.write("],")
+
+        fun writeAttachments(key: String, list: List<SyncAttachment>, comma: Boolean) {
+            w.write(q(key)); w.write(":[")
+            list.forEachIndexed { i, item ->
+                if (i > 0) w.write(",")
+                w.write("{")
+                kv("relativePath", item.relativePath); kvNum("size", item.size); kv("sha256", item.sha256, comma = false)
+                w.write("}")
+            }
+            w.write("]"); if (comma) w.write(",")
+        }
+        writeAttachments("attachments", attachments, comma = true)
+        writeAttachments("fonts", fonts, comma = false)
+        w.write("}")
     }
 
     private fun attachmentsToJson(items: List<SyncAttachment>): JSONArray = JSONArray().also { arr ->
@@ -905,6 +904,7 @@ internal data class SyncSnapshot(
                     locationLng = obj.optDouble("locationLng", 0.0),
                     pinned = obj.optBoolean("pinned", false),
                     starred = obj.optBoolean("starred", false),
+                        reviewed = obj.optBoolean("reviewed", false),
                 )
             }
             val blocks = root.optJSONArray("blocks").orEmpty().mapObjects { obj ->

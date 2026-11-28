@@ -907,7 +907,7 @@ private fun MomentsView(
 }
 
 /** 从块列表与正文 Markdown / HTML `<img>` 中提取最多 9 张图片路径或 URL。 */
-private fun extractMomentImages(item: NoteWithDetails): List<String> {
+internal fun extractMomentImages(item: NoteWithDetails): List<String> {
     val result = LinkedHashSet<String>()
     item.blocks
         .filter { it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank() }
@@ -926,7 +926,7 @@ private fun extractMomentImages(item: NoteWithDetails): List<String> {
 }
 
 /** 提取正文前 200 字（剥离图片源码与块级前缀，保留可读文字）。 */
-private fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
+internal fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
     val cleaned = body.trim().lineSequence()
         .map { line ->
             var text = line.trim()
@@ -946,7 +946,7 @@ private fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
 }
 
 @Composable
-private fun MomentsNineGrid(images: List<String>) {
+internal fun MomentsNineGrid(images: List<String>) {
     if (images.size == 1) {
         MomentImageTile(
             path = images.first(),

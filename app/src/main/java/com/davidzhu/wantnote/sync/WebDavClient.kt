@@ -101,6 +101,12 @@ internal class WebDavClient(
         }
     }
 
+    fun putJsonFile(relative: String, file: File) {
+        file.inputStream().use { input ->
+            put(relative, input, file.length(), "application/json; charset=utf-8")
+        }
+    }
+
     fun putText(relative: String, text: String) {
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
         put(relative, bytes.inputStream(), bytes.size.toLong(), "application/json; charset=utf-8")

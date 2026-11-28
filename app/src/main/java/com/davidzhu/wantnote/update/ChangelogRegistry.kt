@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.21.2",
+            date = "2026-11-28",
+            items = listOf(
+                "修复 WebDAV 上传完成阶段序列化大清单触发 OOM（150MB 分配失败）的问题，改为 O(1) 低内存流式写入临时文件上传。",
+                "洞察回顾新增独立全屏回顾页面，支持 3D 堆叠卡片、左右滑动动态飞出/飞入效果，以及朋友圈/标准卡片样式与沉浸式背景色切换。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.21.1",
             date = "2026-11-28",
             items = listOf(
