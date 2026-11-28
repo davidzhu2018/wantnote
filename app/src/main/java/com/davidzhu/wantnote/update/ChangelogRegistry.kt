@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.22.0",
+            date = "2026-11-28",
+            items = listOf(
+                "回顾卡片升级为折扇式 3D 扇形堆叠：缩小卡片尺寸并强化多层立体阴影，视觉层次更分明。",
+                "左右滑动加入物理阻尼与 1/3 阈值弹性回弹（滑动满 1/3 切换，不足 1/3 弹性弹回原位）。",
+                "回顾页新增自动轮播功能，支持 3 秒、5 秒、10 秒、20 秒四档间隔及随时暂停/恢复。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.21.2",
             date = "2026-11-28",
             items = listOf(

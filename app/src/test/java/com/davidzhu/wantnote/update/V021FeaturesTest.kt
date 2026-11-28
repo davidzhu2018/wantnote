@@ -4,8 +4,12 @@ import com.davidzhu.wantnote.ai.AiService
 import com.davidzhu.wantnote.data.Note
 import com.davidzhu.wantnote.sync.SyncSnapshot
 import com.davidzhu.wantnote.ui.insights.REVIEW_BG_PRESETS
+import com.davidzhu.wantnote.ui.insights.ReviewAutoPlayInterval
 import com.davidzhu.wantnote.ui.insights.ReviewCardStyle
+import com.davidzhu.wantnote.ui.insights.applySwipeDamping
+import com.davidzhu.wantnote.ui.insights.shouldCompleteReviewSwipe
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -25,14 +29,14 @@ class V021FeaturesTest {
     @Test
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
-        assertTrue(releases.size >= 16)
-        assertEquals("0.21.2", releases.first().version)
-        assertTrue(releases.any { it.version == "0.21.1" })
+        assertTrue(releases.size >= 17)
+        assertEquals("0.22.0", releases.first().version)
+        assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.21.2"))
-        assertTrue(md.contains("WebDAV"))
+        assertTrue(md.startsWith("## 0.22.0"))
+        assertTrue(md.contains("折扇"))
     }
 
     @Test
@@ -72,9 +76,25 @@ class V021FeaturesTest {
     }
 
     @Test
-    fun reviewDeck_exposesMomentsStyleAndBackgroundPresets() {
+    fun reviewDeck_fanStackSwipeThresholdDampingAndAutoPlayIntervals() {
         assertEquals(2, ReviewCardStyle.entries.size)
-        assertTrue(ReviewCardStyle.entries.any { it == ReviewCardStyle.MOMENTS })
         assertTrue(REVIEW_BG_PRESETS.size >= 6)
+
+        // 1/3 threshold: 99px < 100px rebounds; 100px >= 100px completes
+        assertFalse(shouldCompleteReviewSwipe(99f, 300f))
+        assertFalse(shouldCompleteReviewSwipe(-99f, 300f))
+        assertTrue(shouldCompleteReviewSwipe(100f, 300f))
+        assertTrue(shouldCompleteReviewSwipe(-105f, 300f))
+
+        // Damping reduces delta as offset grows, and even more at boundaries
+        val d0 = applySwipeDamping(0f, 10f, 300f, atBoundary = false)
+        val dFar = applySwipeDamping(250f, 10f, 300f, atBoundary = false)
+        val dEdge = applySwipeDamping(0f, 10f, 300f, atBoundary = true)
+        assertTrue(dFar < d0)
+        assertTrue(dEdge < d0)
+
+        // Auto-play intervals include 3s, 5s, 10s, 20s
+        val secs = ReviewAutoPlayInterval.entries.map { it.seconds }
+        assertEquals(listOf(0, 3, 5, 10, 20), secs)
     }
 }
