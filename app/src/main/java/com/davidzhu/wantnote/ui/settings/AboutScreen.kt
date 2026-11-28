@@ -43,6 +43,7 @@ import com.davidzhu.wantnote.ui.components.WantAlertDialog
 import com.davidzhu.wantnote.ui.components.WantButton
 import com.davidzhu.wantnote.ui.components.WantCheckbox
 import com.davidzhu.wantnote.ui.components.WantTextButton
+import com.davidzhu.wantnote.update.ChangelogRegistry
 import com.davidzhu.wantnote.update.UpdateCheck
 import com.davidzhu.wantnote.update.UpdateCheckResult
 import com.davidzhu.wantnote.update.UpdateInfo
@@ -63,6 +64,7 @@ fun AboutScreen(
     val snackbar = remember { SnackbarHostState() }
     var checking by remember { mutableStateOf(false) }
     var prompt by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showChangelog by remember { mutableStateOf(false) }
 
     fun openUrl(url: String) {
         runCatching {
@@ -184,7 +186,66 @@ fun AboutScreen(
             ) {
                 Text(if (checking) "正在检查…" else "检查更新")
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            WantTextButton(
+                onClick = { showChangelog = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("更新日志")
+            }
         }
+    }
+
+    if (showChangelog) {
+        val releases = remember { ChangelogRegistry.allReleases() }
+        WantAlertDialog(
+            onDismissRequest = { showChangelog = false },
+            title = { Text("更新日志") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    releases.forEach { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "v${entry.version}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (entry.date.isNotBlank()) {
+                                    Text(
+                                        text = entry.date,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            entry.items.forEach { line ->
+                                Text(
+                                    text = "• $line",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                WantTextButton(onClick = { showChangelog = false }) { Text("关闭") }
+            },
+        )
     }
 
     val info = prompt

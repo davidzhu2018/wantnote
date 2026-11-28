@@ -1,5 +1,8 @@
 package com.davidzhu.wantnote.ui.home
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -95,6 +98,12 @@ private sealed interface HomeFilter {
 }
 
 /** 0.19.0：批量发送队列进度状态（发送到 Flomo / Dinox）。 */
+private data class AiCardResult(
+    val modeTitle: String,
+    val sourceTitle: String,
+    val content: String,
+)
+
 private data class SendQueueProgress(
     val targetLabel: String,
     val current: Int,
@@ -128,6 +137,8 @@ fun HomeScreen(
     var showUpdateDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
+    var busyLabel by remember { mutableStateOf("") }
+    var aiCardResult by remember { mutableStateOf<AiCardResult?>(null) }
 
     // 0.19.0：多选模式状态与批量操作弹窗/队列进度
     var multiSelectMode by remember { mutableStateOf(false) }
@@ -341,6 +352,25 @@ fun HomeScreen(
                             tags = allTags,
                             onSelect = { filter = it },
                         )
+                    }
+                }
+
+                if (busy && busyLabel.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = busyLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                 }
 
@@ -617,6 +647,54 @@ fun HomeScreen(
                     HomeMenuAction("自动分配卡片盒", enabled = !busy) {
                         autoAssignBox(target)
                     }
+                    HomeMenuAction("AI 总结", enabled = !busy) {
+                        val id = target.note.id
+                        val srcTitle = SearchText.displayTitle(target.note)
+                        menuNote = null
+                        if (!settings.aiEnableSummary) {
+                            scope.launch { snackbar.showSnackbar("AI提炼能力已关闭") }
+                        } else {
+                            busy = true
+                            busyLabel = "正在生成 AI 总结…"
+                            scope.launch {
+                                val res = ai.generateCardSummary(id)
+                                busy = false
+                                busyLabel = ""
+                                res.fold(
+                                    onSuccess = { text ->
+                                        aiCardResult = AiCardResult("AI 总结", srcTitle, text)
+                                    },
+                                    onFailure = { err ->
+                                        snackbar.showSnackbar(err.message ?: "AI 总结生成失败，请检查 AI 设置")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    HomeMenuAction("AI 商业洞察", enabled = !busy) {
+                        val id = target.note.id
+                        val srcTitle = SearchText.displayTitle(target.note)
+                        menuNote = null
+                        if (!settings.aiEnableInsight) {
+                            scope.launch { snackbar.showSnackbar("AI洞察能力已关闭") }
+                        } else {
+                            busy = true
+                            busyLabel = "正在生成 AI 商业洞察…"
+                            scope.launch {
+                                val res = ai.generateBusinessInsight(id)
+                                busy = false
+                                busyLabel = ""
+                                res.fold(
+                                    onSuccess = { text ->
+                                        aiCardResult = AiCardResult("AI 商业洞察", srcTitle, text)
+                                    },
+                                    onFailure = { err ->
+                                        snackbar.showSnackbar(err.message ?: "AI 商业洞察生成失败，请检查 AI 设置")
+                                    },
+                                )
+                            }
+                        }
+                    }
                     HomeMenuAction("发送到flomo", enabled = !busy) {
                         menuNote = null
                         busy = true
@@ -776,6 +854,50 @@ fun HomeScreen(
             },
             dismissButton = {
                 WantTextButton(onClick = { showBatchDeleteDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    aiCardResult?.let { res ->
+        WantAlertDialog(
+            onDismissRequest = { aiCardResult = null },
+            title = { Text("${res.modeTitle} · ${res.sourceTitle}", maxLines = 2) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = res.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WantTextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText(res.modeTitle, res.content))
+                                scope.launch { snackbar.showSnackbar("已复制到剪贴板") }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("复制") }
+                        WantTextButton(
+                            onClick = {
+                                val title = "${res.modeTitle} · ${res.sourceTitle}"
+                                val body = res.content
+                                aiCardResult = null
+                                scope.launch {
+                                    val blank = repository.createBlank()
+                                    repository.saveMarkdown(blank.id, title, body)
+                                    snackbar.showSnackbar("已保存为新笔记「$title」")
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("保存为新笔记") }
+                    }
+                }
+            },
+            confirmButton = {
+                WantTextButton(onClick = { aiCardResult = null }) { Text("关闭") }
             },
         )
     }

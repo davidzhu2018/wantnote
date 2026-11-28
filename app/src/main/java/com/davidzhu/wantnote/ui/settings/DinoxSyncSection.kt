@@ -40,6 +40,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +95,10 @@ fun EcosystemTab(snackbar: SnackbarHostState) {
 
     var tokenInput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var importingFromDinox by remember { mutableStateOf(false) }
+    var importDone by remember { mutableIntStateOf(0) }
+    var importTotal by remember { mutableIntStateOf(0) }
+    var importStage by remember { mutableStateOf("") }
     var lastError by remember { mutableStateOf<String?>(null) }
     var hasToken by remember { mutableStateOf(false) }
 
@@ -404,20 +409,50 @@ fun EcosystemTab(snackbar: SnackbarHostState) {
                 val sources = selectedSources
                 if (sources.isEmpty()) return@WantButton
                 busy = true
+                importingFromDinox = true
+                importDone = 0
+                importTotal = 0
+                importStage = "正在连接 Dinox…"
                 lastError = null
                 scope.launch {
-                    dinox.importFromBoxes(sources, target)
+                    dinox.importFromBoxes(sources, target) { done, total, msg ->
+                        importDone = done
+                        importTotal = total
+                        importStage = msg
+                    }
                         .onSuccess { message ->
                             selectedSources = emptyList()
                             snackbar.showSnackbar(message)
                         }
                         .onFailure { error -> lastError = error.message ?: "导入失败" }
+                    importingFromDinox = false
+                    importStage = ""
                     busy = false
                 }
             },
             enabled = !busy && selectedSources.isNotEmpty() && (followDinoxNames || targetBoxId != null),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) "正在导入…" else "开始导入") }
+        ) { Text(if (importingFromDinox) "正在导入…" else "开始导入") }
+        if (importingFromDinox) {
+            if (importTotal > 0) {
+                val frac = (importDone.toFloat() / importTotal.toFloat()).coerceIn(0f, 1f)
+                WantLinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "${importStage.ifBlank { "导入中…" }}（${(frac * 100).toInt()}%）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (importStage.isNotBlank()) {
+                    Text(
+                        text = importStage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
         // ---- 2. 0.11.0 卡片盒同步（多对一 / 一对一；手动全量增量 / 自动间隔） ----
