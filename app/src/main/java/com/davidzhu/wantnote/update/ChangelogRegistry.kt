@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.26.2",
+            date = "2026-11-30",
+            items = listOf(
+                "修复小红书多图去水印逻辑反置的问题：删除带小红书水印的 nd_prv 副本，仅保留无水印原图（nd_dft）放入 Gallery 组件",
+                "优化实况照片（Live Photo）选择与解析：改用系统相册原图直选并支持全字节扫描视频 ftyp 盒（兼容 VIVO 等机型大间距私有头部），长按实况图可原地播放",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.26.1",
             date = "2026-11-30",
             items = listOf(

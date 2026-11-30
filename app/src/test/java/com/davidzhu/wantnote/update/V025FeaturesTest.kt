@@ -511,7 +511,7 @@ class V025FeaturesTest {
 
     @Test
     fun v0261_deduplicatesWatermarkedImagesAndParsesLivePhotoMp4() {
-        // 1. 小红书去重：同一张图同时有 nd_dft（带水印）与 nd_prv（无水印）时，仅保留无水印 1 份
+        // 1. 小红书去重：同一张图同时有 nd_prv（带水印）与 nd_dft（无水印）时，仅保留无水印 nd_dft 1 份
         val xhsUrls = listOf(
             "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_dft_wlteh_webp_3",
             "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_prv_wlteh_webp_3",
@@ -520,7 +520,7 @@ class V025FeaturesTest {
         )
         val cleanXhs = com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.deduplicateXiaohongshuImages(xhsUrls)
         assertEquals(2, cleanXhs.size)
-        assertTrue(cleanXhs.all { "nd_prv" in it })
+        assertTrue(cleanXhs.all { "nd_dft" in it && "nd_prv" !in it })
 
         // 2. 小绿书去重：剔除 watermark_info 内的水印图，只保留干净原图
         val wxHtml = """
@@ -558,6 +558,9 @@ class V025FeaturesTest {
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0x00, 0x00, 0x00, 0x08, 'm'.code.toByte(), 'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(),
         )
+        val vivoGapLivePhoto = ByteArray(64) + fakeJpeg + ByteArray(8192) + fakeMp4
+        val vivoExtracted = com.davidzhu.wantnote.media.LivePhotoHelper.extractEmbeddedMp4(vivoGapLivePhoto)
+        assertTrue(vivoExtracted != null && vivoExtracted.size == fakeMp4.size)
         val combined = ByteArray(64) + fakeJpeg + fakeMp4
         val extracted = com.davidzhu.wantnote.media.LivePhotoHelper.extractEmbeddedMp4(combined)
         assertTrue(extracted != null)

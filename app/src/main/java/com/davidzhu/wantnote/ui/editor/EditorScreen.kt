@@ -1040,9 +1040,9 @@ fun EditorScreen(
         }
     }
 
-    // 0.26.1：实况照片（Live Photo）直传选择器（使用 OpenDocument 避免系统 Photo Picker 剥离内嵌 MP4 流）
+    // 0.26.2：实况照片选择器（使用 GetContent 直接调起 VIVO/系统相册原图，保留内嵌 MP4 动态流）
     val livePhotoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
+        ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1239,7 +1239,7 @@ fun EditorScreen(
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onLivePhoto = {
-                    livePhotoPicker.launch(arrayOf("image/*"))
+                    livePhotoPicker.launch("image/*")
                 },
                 onVideo = {
                     videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))

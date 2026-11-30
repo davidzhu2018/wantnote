@@ -494,9 +494,9 @@ internal object WebClipperPlatformParsers {
         }
         return groups.values.map { variants ->
             val lowerList = variants.map { it to it.lowercase(Locale.ROOT) }
-            // 优先选无水印预览/原图（nd_prv / 不含 nd_dft 且不含 watermark）
-            lowerList.firstOrNull { (_, l) -> "nd_prv" in l && "watermark" !in l }?.first
-                ?: lowerList.firstOrNull { (_, l) -> "nd_dft" !in l && "watermark" !in l && "wm_" !in l }?.first
+            // 0.26.2：实测小红书 nd_prv 带小红书字样水印，nd_dft 为无水印原图，优先保留 nd_dft 且剔除带水印版本
+            lowerList.firstOrNull { (_, l) -> "nd_dft" in l && "watermark" !in l && "wm_" !in l }?.first
+                ?: lowerList.firstOrNull { (_, l) -> "nd_prv" !in l && "watermark" !in l && "wm_" !in l }?.first
                 ?: variants.first()
         }
     }
