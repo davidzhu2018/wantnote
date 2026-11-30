@@ -361,6 +361,9 @@ class NoteRepository(
     fun observeByBoxWithDetails(boxId: String, limit: Int): Flow<List<NoteWithDetails>> = notes.observeByBoxWithDetails(boxId, limit)
 
     fun observeByTagWithDetails(tagId: String, limit: Int): Flow<List<NoteWithDetails>> = notes.observeByTagWithDetails(tagId, limit)
+    fun observeWithImagesDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observeWithImagesDetails(limit)
+    fun observeWithAudioDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observeWithAudioDetails(limit)
+    fun observeWithVideosDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observeWithVideosDetails(limit)
 
     fun observeAllTags(): Flow<List<Tag>> = tags.observeAll()
 
@@ -790,10 +793,16 @@ class NoteRepository(
             boxId: String? = null,
             starredOnly: Boolean = false,
             pinnedOnly: Boolean = false,
+            hasImageOnly: Boolean = false,
+            hasAudioOnly: Boolean = false,
+            hasVideoOnly: Boolean = false,
         ): List<NoteWithDetails> {
             val q = keyword.trim()
             return items.filter { item ->
                 if (starredOnly && !item.note.starred) return@filter false
+                if (hasImageOnly && !item.hasImage) return@filter false
+                if (hasAudioOnly && !item.hasAudio) return@filter false
+                if (hasVideoOnly && !item.hasVideo) return@filter false
             if (pinnedOnly && !item.note.pinned) return@filter false
                 val keywordOk = q.isEmpty() ||
                     item.note.title.contains(q, ignoreCase = true) ||

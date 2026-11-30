@@ -133,6 +133,9 @@ fun HomeScreen(
             HomeFilter.Pinned -> repository.observePinnedWithDetails(pageLimit)
             HomeFilter.Starred -> repository.observeStarredWithDetails(pageLimit)
             HomeFilter.Unassigned -> repository.observeByBoxWithDetails("", pageLimit)
+            HomeFilter.WithImages -> repository.observeWithImagesDetails(pageLimit)
+            HomeFilter.WithAudio -> repository.observeWithAudioDetails(pageLimit)
+            HomeFilter.WithVideos -> repository.observeWithVideosDetails(pageLimit)
             is HomeFilter.ByBox -> repository.observeByBoxWithDetails(f.boxId, pageLimit)
             is HomeFilter.ByTag -> repository.observeByTagWithDetails(f.tagId, pageLimit)
         }
@@ -1144,6 +1147,9 @@ private fun FilterDropdown(
         HomeFilter.Pinned -> "置顶"
         HomeFilter.Starred -> "星标"
         HomeFilter.Unassigned -> "未分配"
+        HomeFilter.WithImages -> "含图片的笔记"
+        HomeFilter.WithAudio -> "含音频的笔记"
+        HomeFilter.WithVideos -> "含视频的笔记"
         is HomeFilter.ByBox -> "卡片盒：${boxes.firstOrNull { it.id == filter.boxId }?.name ?: "…"}"
         is HomeFilter.ByTag -> "#${tags.firstOrNull { it.id == filter.tagId }?.path ?: "…"}"
     }
@@ -1176,6 +1182,27 @@ private fun FilterDropdown(
                 onClick = {
                     expanded = false
                     onSelect(HomeFilter.Unassigned)
+                },
+            )
+            WantDropdownMenuItem(
+                text = { Text("含图片的笔记") },
+                onClick = {
+                    expanded = false
+                    onSelect(HomeFilter.WithImages)
+                },
+            )
+            WantDropdownMenuItem(
+                text = { Text("含音频的笔记") },
+                onClick = {
+                    expanded = false
+                    onSelect(HomeFilter.WithAudio)
+                },
+            )
+            WantDropdownMenuItem(
+                text = { Text("含视频的笔记") },
+                onClick = {
+                    expanded = false
+                    onSelect(HomeFilter.WithVideos)
                 },
             )
             if (boxes.isNotEmpty()) {

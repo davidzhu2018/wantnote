@@ -12,6 +12,9 @@ sealed interface HomeFilter {
     data object Pinned : HomeFilter
     data object Starred : HomeFilter
     data object Unassigned : HomeFilter
+    data object WithImages : HomeFilter
+    data object WithAudio : HomeFilter
+    data object WithVideos : HomeFilter
     data class ByBox(val boxId: String) : HomeFilter
     data class ByTag(val tagId: String) : HomeFilter
 }

@@ -35,6 +35,20 @@ data class NoteWithDetails(
 ) {
     val firstMedia: NoteBlock?
         get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder }
+
+    val hasImage: Boolean
+        get() = blocks.any { it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank() }
+
+    val hasVideo: Boolean
+        get() = blocks.any { it.blockType == BlockType.VIDEO && it.mediaPath.isNotBlank() }
+
+    val hasAudio: Boolean
+        get() = blocks.any {
+            it.blockType == BlockType.FILE && (
+                com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(it.mediaPath) ||
+                    com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(it.text)
+                )
+        }
 }
 
 @Dao
@@ -79,6 +93,48 @@ interface NoteDao {
         """,
     )
     fun observeByTagWithDetails(tagId: String, limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT notes.* FROM notes
+        INNER JOIN note_blocks ON notes.id = note_blocks.noteId
+        WHERE note_blocks.type = 'IMAGE' AND note_blocks.mediaPath != ''
+        ORDER BY notes.pinned DESC, notes.updatedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeWithImagesDetails(limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT notes.* FROM notes
+        INNER JOIN note_blocks ON notes.id = note_blocks.noteId
+        WHERE note_blocks.type = 'VIDEO' AND note_blocks.mediaPath != ''
+        ORDER BY notes.pinned DESC, notes.updatedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeWithVideosDetails(limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT notes.* FROM notes
+        INNER JOIN note_blocks ON notes.id = note_blocks.noteId
+        WHERE note_blocks.type = 'FILE' AND (
+            LOWER(note_blocks.mediaPath) LIKE '%.wav' OR LOWER(note_blocks.mediaPath) LIKE '%.mp3' OR
+            LOWER(note_blocks.mediaPath) LIKE '%.aac' OR LOWER(note_blocks.mediaPath) LIKE '%.m4a' OR
+            LOWER(note_blocks.mediaPath) LIKE '%.ogg' OR LOWER(note_blocks.mediaPath) LIKE '%.flac' OR
+            LOWER(note_blocks.mediaPath) LIKE '%.amr' OR LOWER(note_blocks.mediaPath) LIKE '%.opus' OR
+            LOWER(note_blocks.mediaPath) LIKE '%.pcm'
+        )
+        ORDER BY notes.pinned DESC, notes.updatedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeWithAudioDetails(limit: Int): Flow<List<NoteWithDetails>>
 
 
     @Transaction

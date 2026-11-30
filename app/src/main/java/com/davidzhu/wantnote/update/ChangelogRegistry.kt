@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.24.4",
+            date = "2026-11-30",
+            items = listOf(
+                "语音转录新增 2 套免费方案：硅基流动 SiliconFlow（FunAudioLLM/SenseVoiceSmall，免费、国内直连）与 Groq Whisper（whisper-large-v3-turbo，免费层每日 2,000 次），并在配置页顶部内置 Notion 配置说明超链接。",
+                "修复阿里云 NLS 报错 40000010（FREE_TRIAL_EXPIRED）：遇到 40000010 时自动跨上海/北京/深圳地域网关探测回退，并将「测试连接」升级为真实探测一句话识别权限，避免只测 Token 通过但实际转录报错。",
+                "主页筛选下拉菜单与搜索页同步新增 3 个媒体筛选维度：含图片的笔记、含音频的笔记、含视频的笔记。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.24.2",
             date = "2026-11-30",
             items = listOf(

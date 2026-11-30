@@ -29,16 +29,21 @@ sealed interface TranscriptionResult {
 }
 
 /**
- * 0.24.1：语音转录服务。
+ * 0.24.4：语音转录服务。
  *
- * 默认使用阿里云 NLS（智能语音交互）一句话识别 RESTful API：
- * - 自动将任意音频（WAV/MP3/AAC/M4A 等）在端侧解码为标准 16kHz 16-bit 单声道 PCM，
- *   并按 50 秒自动分片调用 `format=pcm&sample_rate=16000`；
- * - 显式使用 `ByteArray.toRequestBody(...)` 保证精确 `Content-Length`；
- * - 自动用 AccessKey ID/Secret 调 POP API `CreateToken` 获取并缓存 Token，也支持手动 Token。
- * 同时兼容 OpenAI Whisper `/audio/transcriptions` 接口。
+ * 支持 4 种提供商：
+ * 1. 阿里云 NLS（默认）：遇到错误码 40000010 时自动轮询上海/北京/深圳地域网关，并在测试连接中直接探测一句话识别权限；
+ * 2. 硅基流动 SiliconFlow（免费推荐 · FunAudioLLM/SenseVoiceSmall，国内直连）；
+ * 3. Groq Whisper（免费高速 · whisper-large-v3-turbo）；
+ * 4. OpenAI Whisper 兼容（自建 / 第三方中转）。
  */
 object SpeechToTextService {
+    private const val SILICONFLOW_ENDPOINT = "https://api.siliconflow.cn/v1/audio/transcriptions"
+    private const val GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+    private const val ALIYUN_FREE_TRIAL_EXPIRED = 40000010
+
+    private val ALIYUN_FALLBACK_REGIONS = listOf("cn-shanghai", "cn-beijing", "cn-shenzhen")
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -74,6 +79,15 @@ object SpeechToTextService {
         }
     }
 
+    /** 遇到 40000010 时的阿里云地域尝试顺序（用户所选地域优先，再尝试其余主流地域）。 */
+    internal fun candidateAliyunRegions(configuredRegion: String): List<String> {
+        val primary = configuredRegion.trim().ifBlank { "cn-shanghai" }
+        if (primary.startsWith("http://") || primary.startsWith("https://")) {
+            return listOf(primary)
+        }
+        return (listOf(primary) + ALIYUN_FALLBACK_REGIONS).distinct()
+    }
+
     suspend fun transcribe(file: File, config: SttConfig): TranscriptionResult = withContext(Dispatchers.IO) {
         if (!file.exists() || file.length() <= 0L) {
             return@withContext TranscriptionResult.Error("音频文件不存在或为空")
@@ -86,107 +100,227 @@ object SpeechToTextService {
         }
         when (config.provider) {
             SttProviderType.ALIYUN_NLS -> transcribeAliyunNls(file, config)
-            SttProviderType.OPENAI_WHISPER -> transcribeWhisper(file, config)
+            SttProviderType.SILICONFLOW -> transcribeOpenAiCompatible(
+                file = file,
+                endpoint = SILICONFLOW_ENDPOINT,
+                model = config.siliconflowModel.trim().ifBlank { SttConfig.DEFAULT_SILICONFLOW_MODEL },
+                apiKey = config.siliconflowApiKey.trim(),
+                providerLabel = SttProviderType.SILICONFLOW.label,
+            )
+            SttProviderType.GROQ_WHISPER -> transcribeOpenAiCompatible(
+                file = file,
+                endpoint = GROQ_ENDPOINT,
+                model = config.groqModel.trim().ifBlank { SttConfig.DEFAULT_GROQ_MODEL },
+                apiKey = config.groqApiKey.trim(),
+                providerLabel = SttProviderType.GROQ_WHISPER.label,
+            )
+            SttProviderType.OPENAI_WHISPER -> {
+                val base = config.whisperBaseUrl.trim().trimEnd('/')
+                val endpoint = if (base.endsWith("/audio/transcriptions")) base else "$base/audio/transcriptions"
+                transcribeOpenAiCompatible(
+                    file = file,
+                    endpoint = endpoint,
+                    model = config.whisperModel.trim().ifBlank { "whisper-1" },
+                    apiKey = config.whisperApiKey.trim(),
+                    providerLabel = SttProviderType.OPENAI_WHISPER.label,
+                )
+            }
         }
     }
 
-    /** 测试阿里云 NLS 配置（尝试签发或校验 Token）。 */
+    /**
+     * 测试阿里云 NLS 配置：不仅校验 Token 签发，还发送 0.5 秒静音 PCM 真实探测「一句话识别」接口权限，
+     * 提前暴露 40000010（地域不匹配或一句话识别未开通商用版）问题。
+     */
     suspend fun testAliyunConnection(config: SttConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(config.aliyunAppKey.isNotBlank()) { "请先填写阿里云 NLS AppKey" }
-            if (config.aliyunManualToken.isNotBlank()) {
-                "已配置 AppKey 与手动 Token（提交录音转录时生效）"
-            } else {
+            if (config.aliyunManualToken.isBlank()) {
                 require(config.aliyunAccessKeyId.isNotBlank() && config.aliyunAccessKeySecret.isNotBlank()) {
                     "请填写 AccessKey ID 与 AccessKey Secret，或直接填写手动 Token"
                 }
-                val token = fetchAliyunToken(
-                    region = config.aliyunRegion,
+            }
+            val silentHalfSecPcm = ByteArray(AudioPcmDecoder.TARGET_SAMPLE_RATE) // 0.5s 16kHz 16-bit mono
+            val regions = candidateAliyunRegions(config.aliyunRegion)
+            var last40000010 = false
+            var lastDetail = ""
+
+            for (region in regions) {
+                val token = config.aliyunManualToken.takeIf { it.isNotBlank() } ?: fetchAliyunToken(
+                    region = region,
                     accessKeyId = config.aliyunAccessKeyId,
                     accessKeySecret = config.aliyunAccessKeySecret,
                     forceRefresh = true,
                 )
-                "阿里云 NLS 连接成功，已获取有效 Token（前 8 位：${token.take(8)}…）"
+                val probe = callAliyunAsrChunk(
+                    region = region,
+                    appKey = config.aliyunAppKey.trim(),
+                    token = token,
+                    pcmChunk = silentHalfSecPcm,
+                )
+                if (probe.ok) {
+                    val hint = if (region != config.aliyunRegion.trim()) {
+                        "（自动探测到可用地域：$region，建议将上方地域改为 $region）"
+                    } else {
+                        "（地域：$region）"
+                    }
+                    return@runCatching "阿里云 NLS 连接与一句话识别权限验证通过$hint"
+                }
+                if (probe.nlsStatus == ALIYUN_FREE_TRIAL_EXPIRED) {
+                    last40000010 = true
+                    lastDetail = probe.errorDetail
+                    continue
+                }
+                throw IllegalStateException("探测失败（HTTP ${probe.httpCode}）：${probe.errorDetail}")
+            }
+            if (last40000010) {
+                throw IllegalStateException(format40000010Message(lastDetail))
+            }
+            throw IllegalStateException("阿里云 NLS 连接测试失败：$lastDetail")
+        }
+    }
+
+    private data class AliyunChunkResp(
+        val ok: Boolean,
+        val text: String = "",
+        val httpCode: Int = 0,
+        val nlsStatus: Int = -1,
+        val errorDetail: String = "",
+    )
+
+    private fun callAliyunAsrChunk(
+        region: String,
+        appKey: String,
+        token: String,
+        pcmChunk: ByteArray,
+    ): AliyunChunkResp {
+        val gateway = if (region.startsWith("http://") || region.startsWith("https://")) {
+            region.trimEnd('/')
+        } else {
+            "https://nls-gateway-$region.aliyuncs.com/stream/v1/asr"
+        }
+        val url = buildString {
+            append(gateway)
+            append("?appkey=").append(percentEncode(appKey))
+            append("&format=pcm")
+            append("&sample_rate=").append(AudioPcmDecoder.TARGET_SAMPLE_RATE)
+            append("&enable_punctuation_prediction=true")
+            append("&enable_inverse_text_normalization=true")
+        }
+        val body = pcmChunk.toRequestBody("application/octet-stream".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .header("X-NLS-Token", token)
+            .post(body)
+            .build()
+        return http.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            val nlsStatus = json?.optInt("status", -1) ?: -1
+            val nlsMsg = json?.optString("message", "").orEmpty()
+            if (resp.isSuccessful && nlsStatus == 20000000) {
+                AliyunChunkResp(
+                    ok = true,
+                    text = json?.optString("result", "").orEmpty().trim(),
+                    httpCode = resp.code,
+                    nlsStatus = nlsStatus,
+                )
+            } else {
+                val detail = when {
+                    nlsStatus > 0 && nlsMsg.isNotBlank() -> "错误码 $nlsStatus：$nlsMsg"
+                    raw.isNotBlank() -> raw.take(220)
+                    else -> "无响应正文"
+                }
+                AliyunChunkResp(
+                    ok = false,
+                    httpCode = resp.code,
+                    nlsStatus = nlsStatus,
+                    errorDetail = detail,
+                )
             }
         }
     }
 
     private fun transcribeAliyunNls(file: File, config: SttConfig): TranscriptionResult {
         return try {
-            val token = config.aliyunManualToken.takeIf { it.isNotBlank() } ?: fetchAliyunToken(
-                region = config.aliyunRegion,
-                accessKeyId = config.aliyunAccessKeyId,
-                accessKeySecret = config.aliyunAccessKeySecret,
-                forceRefresh = false,
-            )
-            // 统一解码为 16kHz / 16-bit / 单声道 PCM，并按 50 秒切片，彻底规避格式/采样率/超长引发的 HTTP 400
             val pcmChunks = AudioPcmDecoder.decodeTo16kMonoPcmChunks(file)
             if (pcmChunks.isEmpty()) {
                 return TranscriptionResult.Error("音频解码结果为空，请确认文件未损坏")
             }
 
-            val region = config.aliyunRegion.trim().ifBlank { "cn-shanghai" }
-            val gateway = if (region.startsWith("http://") || region.startsWith("https://")) {
-                region.trimEnd('/')
-            } else {
-                "https://nls-gateway-$region.aliyuncs.com/stream/v1/asr"
-            }
-            val url = buildString {
-                append(gateway)
-                append("?appkey=").append(percentEncode(config.aliyunAppKey.trim()))
-                append("&format=pcm")
-                append("&sample_rate=").append(AudioPcmDecoder.TARGET_SAMPLE_RATE)
-                append("&enable_punctuation_prediction=true")
-                append("&enable_inverse_text_normalization=true")
-            }
+            val regions = candidateAliyunRegions(config.aliyunRegion)
+            var last40000010Detail: String? = null
 
-            val results = mutableListOf<String>()
-            val octetStream = "application/octet-stream".toMediaType()
-            for (chunk in pcmChunks) {
-                val body = chunk.toRequestBody(octetStream)
-                val req = Request.Builder()
-                    .url(url)
-                    .header("X-NLS-Token", token)
-                    .post(body)
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    val json = runCatching { JSONObject(raw) }.getOrNull()
-                    val nlsStatus = json?.optInt("status", -1) ?: -1
-                    val nlsMsg = json?.optString("message", "").orEmpty()
-                    if (!resp.isSuccessful || nlsStatus != 20000000) {
-                        val detail = when {
-                            nlsStatus > 0 && nlsMsg.isNotBlank() -> "错误码 $nlsStatus：$nlsMsg"
-                            raw.isNotBlank() -> raw.take(220)
-                            else -> "无响应正文"
-                        }
-                        return TranscriptionResult.Error("阿里云 NLS 转录失败（HTTP ${resp.code}）：$detail")
+            for (region in regions) {
+                val token = config.aliyunManualToken.takeIf { it.isNotBlank() } ?: fetchAliyunToken(
+                    region = region,
+                    accessKeyId = config.aliyunAccessKeyId,
+                    accessKeySecret = config.aliyunAccessKeySecret,
+                    forceRefresh = false,
+                )
+                val results = mutableListOf<String>()
+                var hit40000010 = false
+                var otherError: String? = null
+
+                for (chunk in pcmChunks) {
+                    val res = callAliyunAsrChunk(
+                        region = region,
+                        appKey = config.aliyunAppKey.trim(),
+                        token = token,
+                        pcmChunk = chunk,
+                    )
+                    if (res.ok) {
+                        if (res.text.isNotEmpty()) results += res.text
+                    } else if (res.nlsStatus == ALIYUN_FREE_TRIAL_EXPIRED) {
+                        hit40000010 = true
+                        last40000010Detail = res.errorDetail
+                        break
+                    } else {
+                        otherError = "阿里云 NLS 转录失败（HTTP ${res.httpCode}）：${res.errorDetail}"
+                        break
                     }
-                    val part = json?.optString("result", "").orEmpty().trim()
-                    if (part.isNotEmpty()) {
-                        results += part
-                    }
+                }
+
+                if (hit40000010) {
+                    // 当前地域报 40000010（常见于商用版/AppKey 开在另一地域），自动尝试下一地域
+                    continue
+                }
+                if (otherError != null) {
+                    return TranscriptionResult.Error(otherError)
+                }
+
+                val merged = results.joinToString("\n").trim()
+                return if (merged.isEmpty()) {
+                    TranscriptionResult.Error("未识别到有效语音内容，请确认录音清晰")
+                } else {
+                    TranscriptionResult.Success(text = merged, providerLabel = SttProviderType.ALIYUN_NLS.label)
                 }
             }
 
-            val merged = results.joinToString("\n").trim()
-            if (merged.isEmpty()) {
-                TranscriptionResult.Error("未识别到有效语音内容，请确认录音清晰")
-            } else {
-                TranscriptionResult.Success(text = merged, providerLabel = SttProviderType.ALIYUN_NLS.label)
-            }
+            TranscriptionResult.Error(format40000010Message(last40000010Detail.orEmpty()))
         } catch (e: Exception) {
             TranscriptionResult.Error("阿里云 NLS 转录出错：${e.message ?: e.javaClass.simpleName}")
         }
     }
 
-    private fun transcribeWhisper(file: File, config: SttConfig): TranscriptionResult {
+    internal fun format40000010Message(rawDetail: String): String {
+        return "阿里云 NLS 返回 40000010（免费试用已到期/未开通商用版）。已自动尝试上海、北京、深圳地域均未通过。" +
+            "请前往阿里云「智能语音交互 → 服务管理与开通」确认「一句话识别」子服务已单独升级为商用版且账户无欠费，" +
+            "或直接在「语音转录提供商配置」中切换为免费的「硅基流动」/「Groq Whisper」。" +
+            if (rawDetail.isNotBlank()) "（原始信息：$rawDetail）" else ""
+    }
+
+    private fun transcribeOpenAiCompatible(
+        file: File,
+        endpoint: String,
+        model: String,
+        apiKey: String,
+        providerLabel: String,
+    ): TranscriptionResult {
         return try {
-            val base = config.whisperBaseUrl.trim().trimEnd('/')
-            val endpoint = if (base.endsWith("/audio/transcriptions")) base else "$base/audio/transcriptions"
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart("model", config.whisperModel.trim().ifBlank { "whisper-1" })
+                .addFormDataPart("model", model)
                 .addFormDataPart(
                     "file",
                     file.name,
@@ -195,23 +329,23 @@ object SpeechToTextService {
                 .build()
             val req = Request.Builder()
                 .url(endpoint)
-                .header("Authorization", "Bearer ${config.whisperApiKey.trim()}")
+                .header("Authorization", "Bearer $apiKey")
                 .post(multipart)
                 .build()
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return TranscriptionResult.Error("语音转录请求失败（HTTP ${resp.code}）：${raw.take(200)}")
+                    return TranscriptionResult.Error("$providerLabel 请求失败（HTTP ${resp.code}）：${raw.take(220)}")
                 }
                 val text = runCatching { JSONObject(raw).optString("text", "") }.getOrDefault(raw).trim()
                 if (text.isEmpty()) {
                     TranscriptionResult.Error("未识别到有效语音内容")
                 } else {
-                    TranscriptionResult.Success(text = text, providerLabel = SttProviderType.OPENAI_WHISPER.label)
+                    TranscriptionResult.Success(text = text, providerLabel = providerLabel)
                 }
             }
         } catch (e: Exception) {
-            TranscriptionResult.Error("语音转录出错：${e.message ?: e.javaClass.simpleName}")
+            TranscriptionResult.Error("$providerLabel 转录出错：${e.message ?: e.javaClass.simpleName}")
         }
     }
 

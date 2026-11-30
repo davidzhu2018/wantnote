@@ -79,6 +79,9 @@ fun SearchScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var selectedTagIds by remember { mutableStateOf(setOf<String>()) }
     var starredOnly by rememberSaveable { mutableStateOf(false) }
+    var hasImageOnly by rememberSaveable { mutableStateOf(false) }
+    var hasAudioOnly by rememberSaveable { mutableStateOf(false) }
+    var hasVideoOnly by rememberSaveable { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
     var datePreset by rememberSaveable { mutableStateOf(DatePreset.ANY.name) }
     var customStart by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -91,7 +94,7 @@ fun SearchScreen(
         dateRange(preset, customStart, customEnd, now)
     }
 
-    val filtered = remember(items, query, selectedTagIds, startMs, endMs, starredOnly) {
+    val filtered = remember(items, query, selectedTagIds, startMs, endMs, starredOnly, hasImageOnly, hasAudioOnly, hasVideoOnly) {
         NoteRepository.filterNotes(
             items = items,
             keyword = query,
@@ -99,10 +102,14 @@ fun SearchScreen(
             startMs = startMs,
             endMs = endMs,
             starredOnly = starredOnly,
+            hasImageOnly = hasImageOnly,
+            hasAudioOnly = hasAudioOnly,
+            hasVideoOnly = hasVideoOnly,
         )
     }
 
-    val hasFilter = query.isNotBlank() || selectedTagIds.isNotEmpty() || preset != DatePreset.ANY || starredOnly
+    val hasFilter = query.isNotBlank() || selectedTagIds.isNotEmpty() || preset != DatePreset.ANY ||
+        starredOnly || hasImageOnly || hasAudioOnly || hasVideoOnly
 
     WantScaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -177,6 +184,30 @@ fun SearchScreen(
                         Text("清空")
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WantFilterChip(
+                    selected = hasImageOnly,
+                    onClick = { hasImageOnly = !hasImageOnly },
+                    label = { Text("含图片的笔记") },
+                )
+                WantFilterChip(
+                    selected = hasAudioOnly,
+                    onClick = { hasAudioOnly = !hasAudioOnly },
+                    label = { Text("含音频的笔记") },
+                )
+                WantFilterChip(
+                    selected = hasVideoOnly,
+                    onClick = { hasVideoOnly = !hasVideoOnly },
+                    label = { Text("含视频的笔记") },
+                )
             }
 
             Text(

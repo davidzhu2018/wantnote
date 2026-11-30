@@ -6,6 +6,10 @@ import com.davidzhu.wantnote.audio.SpeechToTextService
 import com.davidzhu.wantnote.audio.SttConfig
 import com.davidzhu.wantnote.audio.SttProviderType
 import com.davidzhu.wantnote.data.BlockType
+import com.davidzhu.wantnote.data.Note
+import com.davidzhu.wantnote.data.NoteBlock
+import com.davidzhu.wantnote.data.NoteRepository
+import com.davidzhu.wantnote.data.NoteWithDetails
 import com.davidzhu.wantnote.transfer.LocalFileImportService
 import com.davidzhu.wantnote.transfer.MarkdownCodec
 import com.davidzhu.wantnote.transfer.WebClipperService
@@ -189,5 +193,35 @@ class V024FeaturesTest {
         assertEquals(24, bars.size)
         assertTrue(bars.all { it in 0.12f..1.0f })
         assertTrue(bars.any { it > 0.2f })
+    }
+
+    @Test
+    fun sttService_supportsFreeProvidersAndAliyunRegionFallback() {
+        val sf = SttConfig(provider = SttProviderType.SILICONFLOW, siliconflowApiKey = "sk-test")
+        assertTrue(sf.isConfigured)
+        val groq = SttConfig(provider = SttProviderType.GROQ_WHISPER, groqApiKey = "gsk-test")
+        assertTrue(groq.isConfigured)
+
+        val regions = SpeechToTextService.candidateAliyunRegions("cn-beijing")
+        assertEquals(listOf("cn-beijing", "cn-shanghai", "cn-shenzhen"), regions)
+        assertTrue(SpeechToTextService.format40000010Message("FREE_TRIAL_EXPIRED").contains("一句话识别"))
+    }
+
+    @Test
+    fun filterNotes_supportsImageAudioVideoDimensions() {
+        fun makeItem(id: String, type: BlockType, mediaPath: String): NoteWithDetails {
+            val note = Note(id = id, title = id, body = "", createdAt = 1L, updatedAt = 1L)
+            val block = NoteBlock(id = "b-$id", noteId = id, sortOrder = 0, type = type.name, text = "", indent = 0, checked = false, mediaPath = mediaPath, fontSize = "")
+            return NoteWithDetails(note = note, blocks = listOf(block), noteBox = null, tags = emptyList())
+        }
+        val items = listOf(
+            makeItem("img", BlockType.IMAGE, "media/a.jpg"),
+            makeItem("aud", BlockType.FILE, "media/b.wav"),
+            makeItem("vid", BlockType.VIDEO, "media/c.mp4"),
+            makeItem("txt", BlockType.PARAGRAPH, ""),
+        )
+        assertEquals(listOf("img"), NoteRepository.filterNotes(items, hasImageOnly = true).map { it.note.id })
+        assertEquals(listOf("aud"), NoteRepository.filterNotes(items, hasAudioOnly = true).map { it.note.id })
+        assertEquals(listOf("vid"), NoteRepository.filterNotes(items, hasVideoOnly = true).map { it.note.id })
     }
 }
