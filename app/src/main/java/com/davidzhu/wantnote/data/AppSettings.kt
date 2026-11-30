@@ -9,6 +9,11 @@ enum class ThemePalette(val label: String) {
     SAGE("青松"),
     ROSE("暮粉"),
     AZURE("蔚蓝"),
+    INNOCENT_BLUE("天真蓝"),
+    DREAMY_PURPLE("梦幻紫"),
+    FRESH_GREEN("清新绿"),
+    VINTAGE_RED("复古红"),
+    LUXURY_GRAY("高级灰"),
     ;
 
     companion object {

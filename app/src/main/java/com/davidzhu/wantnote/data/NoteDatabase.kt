@@ -20,9 +20,11 @@ import java.util.UUID
         NoteBox::class,
         DinoxCachedBox::class,
         DinoxSyncRule::class,
+        DeletedNote::class,
+        NoteFts::class,
     ],
-    version = 18,
-    exportSchema = false,
+    version = 19,
+    exportSchema = true,
 )
 abstract class NoteDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
@@ -34,6 +36,8 @@ abstract class NoteDatabase : RoomDatabase() {
     abstract fun noteBoxDao(): NoteBoxDao
     abstract fun dinoxBoxDao(): DinoxBoxDao
     abstract fun dinoxSyncRuleDao(): DinoxSyncRuleDao
+    abstract fun deletedNoteDao(): DeletedNoteDao
+    abstract fun noteFtsDao(): NoteFtsDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -358,6 +362,13 @@ abstract class NoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `deleted_notes` (`noteId` TEXT NOT NULL, `deletedAt` INTEGER NOT NULL, PRIMARY KEY(`noteId`))")
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `notes_fts` USING FTS4(`noteId` TEXT NOT NULL, `titleTokens` TEXT NOT NULL, `bodyTokens` TEXT NOT NULL)")
+            }
+        }
+
         val MIGRATION_17_18 = object : Migration(17, 18) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE notes ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0")
@@ -401,6 +412,7 @@ abstract class NoteDatabase : RoomDatabase() {
                     MIGRATION_15_16,
                     MIGRATION_16_17,
                     MIGRATION_17_18,
+                    MIGRATION_18_19,
                 )
                 .build()
         }

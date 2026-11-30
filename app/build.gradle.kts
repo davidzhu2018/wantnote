@@ -36,8 +36,9 @@ android {
         applicationId = "com.davidzhu.wantnote"
         minSdk = 24
         targetSdk = 36
-        versionCode = 32
-        versionName = "0.22.0"
+        versionCode = 33
+        versionName = "0.23.0"
+        buildConfigField("boolean", "SUPPORTS_ALL_FILES_ACCESS", "true")
     }
 
     signingConfigs {
@@ -53,7 +54,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -118,4 +120,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // JVM 单测里用真实的 org.json 实现（android.jar 里的 stub 不可用）。
     testImplementation("org.json:json:20240303")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

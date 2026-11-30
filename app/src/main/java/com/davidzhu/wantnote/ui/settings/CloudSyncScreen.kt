@@ -288,16 +288,17 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
     var s3Prefix by remember { mutableStateOf(settings.s3Prefix) }
 
     LaunchedEffect(settings.id, settings.syncMethod, settings.webdavUrl, settings.s3Endpoint, settings.s3Bucket) {
-        method = settings.syncMethodOption
-        webdavUrl = settings.webdavUrl
-        webdavUser = settings.webdavUsername
-        webdavPassword = settings.webdavPassword
-        s3Endpoint = settings.s3Endpoint
-        s3Bucket = settings.s3Bucket
-        s3Region = settings.s3Region
-        s3Access = settings.s3AccessKey
-        s3Secret = settings.s3SecretKey
-        s3Prefix = settings.s3Prefix
+        val resolved = runCatching { sync.resolvedSettings() }.getOrDefault(settings)
+        method = resolved.syncMethodOption
+        webdavUrl = resolved.webdavUrl
+        webdavUser = resolved.webdavUsername
+        webdavPassword = resolved.webdavPassword
+        s3Endpoint = resolved.s3Endpoint
+        s3Bucket = resolved.s3Bucket
+        s3Region = resolved.s3Region
+        s3Access = resolved.s3AccessKey
+        s3Secret = resolved.s3SecretKey
+        s3Prefix = resolved.s3Prefix
     }
 
     fun draft(): AppSettings = settings.copy(
@@ -424,7 +425,7 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
         WantTextButton(
             onClick = {
                 runAction("正在准备上传…") { cb ->
-                    settingsRepo.update { draft() }
+                    sync.saveCredentialsSecurely(draft())
                     sync.upload(cb)
                 }
             },

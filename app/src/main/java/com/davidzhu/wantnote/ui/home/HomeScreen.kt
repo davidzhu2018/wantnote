@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.davidzhu.wantnote.BuildConfig
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.BoxCreateResult
@@ -87,15 +88,7 @@ import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 主页筛选维度：全部 / 未分配 / 按卡片盒 / 按标签（0.10.0 单选）。 */
-private sealed interface HomeFilter {
-    data object All : HomeFilter
-    data object Pinned : HomeFilter
-    data object Starred : HomeFilter
-    data object Unassigned : HomeFilter
-    data class ByBox(val boxId: String) : HomeFilter
-    data class ByTag(val tagId: String) : HomeFilter
-}
+
 
 /** 0.19.0：批量发送队列进度状态（发送到 Flomo / Dinox）。 */
 private data class AiCardResult(
@@ -119,6 +112,7 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onCreate: () -> Unit,
     availableUpdate: UpdateInfo? = null,
+    vm: HomeViewModel = viewModel(),
 ) {
     val repository = LocalNotes.current
     val settingsRepo = LocalSettings.current
@@ -141,17 +135,17 @@ fun HomeScreen(
     var busyLabel by remember { mutableStateOf("") }
     var aiCardResult by remember { mutableStateOf<AiCardResult?>(null) }
 
-    // 0.19.0：多选模式状态与批量操作弹窗/队列进度
-    var multiSelectMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 0.23.0（P0 架构）：通过 HomeViewModel 持有筛选与多选状态，旋转/配置变更不丢状态
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val multiSelectMode = uiState.multiSelectMode
+    val selectedIds = uiState.selectedIds
+    val filter = uiState.filter
     var showBatchBoxDialog by remember { mutableStateOf(false) }
     var showBatchTagDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showBatchDinoxDialog by remember { mutableStateOf(false) }
     var sendQueue by remember { mutableStateOf<SendQueueProgress?>(null) }
 
-    // 0.10.0：卡片盒 / 标签筛选（会话级，不持久化）。
-    var filter by remember { mutableStateOf<HomeFilter>(HomeFilter.All) }
 
     val filtered = remember(items, filter) {
         val current = filter
@@ -170,8 +164,7 @@ fun HomeScreen(
     }
 
     fun exitMultiSelect() {
-        multiSelectMode = false
-        selectedIds = emptySet()
+        vm.exitMultiSelect()
     }
 
     BackHandler(enabled = multiSelectMode) {
@@ -314,17 +307,16 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         WantTextButton(
-                            onClick = { selectedIds = filtered.map { it.note.id }.toSet() },
+                            onClick = { vm.selectAll(filtered.map { it.note.id }) },
                             enabled = sendQueue == null,
                         ) { Text("全选") }
                         WantTextButton(
-                            onClick = { selectedIds = emptySet() },
+                            onClick = { vm.clearSelection() },
                             enabled = sendQueue == null,
                         ) { Text("取消全选") }
                         WantTextButton(
                             onClick = {
-                                val visibleIds = filtered.map { it.note.id }.toSet()
-                                selectedIds = visibleIds - selectedIds
+                                vm.invertSelection(filtered.map { it.note.id })
                             },
                             enabled = sendQueue == null,
                         ) { Text("反选") }
@@ -351,7 +343,7 @@ fun HomeScreen(
                             filter = filter,
                             boxes = boxes,
                             tags = allTags,
-                            onSelect = { filter = it },
+                            onSelect = { vm.setFilter(it) },
                         )
                     }
                 }
@@ -441,7 +433,7 @@ fun HomeScreen(
                         selectedIds = selectedIds,
                         onToggleSelect = { id ->
                             if (sendQueue == null) {
-                                selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                                vm.toggleSelect(id)
                             }
                         },
                     )
@@ -636,8 +628,7 @@ fun HomeScreen(
                     }
                     HomeMenuAction("多选", enabled = !busy) {
                         menuNote = null
-                        multiSelectMode = true
-                        selectedIds = setOf(target.note.id)
+                        vm.enterMultiSelect(target.note.id)
                     }
                     HomeMenuAction("生成标题", enabled = !busy) {
                         generateField(target, wantTitle = true)

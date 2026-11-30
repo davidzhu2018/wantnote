@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.23.0",
+            date = "2026-11-30",
+            items = listOf(
+                "正式版签名升级：沿用既有固定证书指纹正式升格为永久正式签名，全量代码合入 main 主干。",
+                "新增 5 套日夜双态主题：天真蓝、梦幻紫、清新绿、复古红、高级灰。",
+                "P0 安全与减包：正式开启 R8 混淆与资源压缩；WebDAV 密码与 S3 Secret Key 统一迁入 Android Keystore 加密存储。",
+                "P0/P1 架构与数据升级：引入 ViewModel 状态管理并拆分超长文件；开启 Room Schema 导出（v19）、新增 Tombstone 多端同步删除传播、FTS4 中文分词全文检索与 GitHub Actions CI。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.22.0",
             date = "2026-11-28",
             items = listOf(

@@ -31,6 +31,8 @@ class NoteRepository(
     private val tags = db.tagDao()
     private val links = db.noteLinkDao()
     private val boxes = db.noteBoxDao()
+    private val deletedNotes = db.deletedNoteDao()
+    private val noteFts = db.noteFtsDao()
 
     fun observeAll(): Flow<List<Note>> = notes.observeAll()
 
@@ -590,6 +592,19 @@ class NoteRepository(
     suspend fun getAllMediaBlocks(): List<NoteBlock> = blocks.getAllWithMedia()
 
     suspend fun getAllCrossRefs(): List<NoteTagCrossRef> = tags.getAllCrossRefs()
+
+    suspend fun getAllDeletedNotes(): List<DeletedNote> = deletedNotes.getAll()
+
+    suspend fun upsertDeletedNotes(entries: List<DeletedNote>) {
+        if (entries.isNotEmpty()) deletedNotes.upsertAll(entries)
+    }
+
+    /** 0.23.0（P1 FTS4 全文检索）：通过中文分词 FTS4 虚表快速检索命中的笔记 ID。 */
+    suspend fun searchFtsNoteIds(query: String): Set<String> {
+        val match = CjkTokenizer.buildMatchQuery(query)
+        if (match.isBlank()) return emptySet()
+        return runCatching { noteFts.searchNoteIds(match).toSet() }.getOrDefault(emptySet())
+    }
 
     suspend fun upsertNoteDirect(note: Note) {
         notes.upsert(note)

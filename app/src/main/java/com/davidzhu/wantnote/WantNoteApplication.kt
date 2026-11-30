@@ -9,6 +9,7 @@ import com.davidzhu.wantnote.data.NoteDatabase
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.SettingsRepository
 import com.davidzhu.wantnote.sync.CloudSyncService
+import com.davidzhu.wantnote.sync.SyncCredentialVault
 import com.davidzhu.wantnote.sync.ExternalReadingAutoSyncWorker
 import com.davidzhu.wantnote.sync.dinox.DinoxAutoSyncWorker
 import com.davidzhu.wantnote.sync.dinox.DinoxBoxSyncWorker
@@ -30,6 +31,7 @@ class WantNoteApplication : Application() {
     val settingsRepository by lazy { SettingsRepository(database.settingsDao()) }
     val mediaStorage by lazy { MediaStorage(this) }
     val dinoxTokenVault by lazy { DinoxTokenVault(this) }
+    val syncCredentialVault by lazy { SyncCredentialVault(this) }
     val dinoxSync by lazy {
         DinoxSyncService(
             notes = repository,
@@ -54,6 +56,7 @@ class WantNoteApplication : Application() {
             dinox = dinoxSync,
             db = database,
             context = this,
+            credentialVault = syncCredentialVault,
         )
     }
     val backupService by lazy {
@@ -80,6 +83,7 @@ class WantNoteApplication : Application() {
         runCatching { AppStorage.migrateDatabase(this) }
         applicationScope.launch {
             settingsRepository.ensureDefault()
+            runCatching { cloudSync.migrateLegacyCredentialsToVault() }
         }
         applicationScope.launch {
             // 0.10.0：确保默认卡片盒「暂存箱」存在（幂等）。

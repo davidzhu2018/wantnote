@@ -6,6 +6,7 @@ import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.DinoxCachedBox
 import com.davidzhu.wantnote.data.DinoxSyncRule
 import com.davidzhu.wantnote.data.MediaStorage
+import com.davidzhu.wantnote.data.DeletedNote
 import com.davidzhu.wantnote.data.Note
 import com.davidzhu.wantnote.data.NoteBlock
 import com.davidzhu.wantnote.data.NoteBox
@@ -46,7 +47,55 @@ class CloudSyncService(
     private val dinox: com.davidzhu.wantnote.sync.dinox.DinoxSyncService? = null,
     private val db: NoteDatabase? = null,
     private val context: Context? = null,
+    private val credentialVault: SyncCredentialVault? = null,
 ) {
+    /** 0.23.0（P0 安全）：将 Room settings 表遗留的明文 WebDAV/S3 密码自动迁移到 Android Keystore 并清空明文列。 */
+    suspend fun migrateLegacyCredentialsToVault() = withContext(Dispatchers.IO) {
+        val vault = credentialVault ?: return@withContext
+        val cur = settingsRepository.get()
+        var migrated = false
+        if (cur.webdavPassword.isNotBlank()) {
+            vault.saveWebDavPassword(cur.webdavPassword)
+            migrated = true
+        }
+        if (cur.s3SecretKey.isNotBlank()) {
+            vault.saveS3SecretKey(cur.s3SecretKey)
+            migrated = true
+        }
+        if (migrated) {
+            settingsRepository.update { it.copy(webdavPassword = "", s3SecretKey = "") }
+        }
+    }
+
+    /** 读取解密后的完整同步配置（密码优先来自 Android Keystore，兼容老明文回退）。 */
+    suspend fun resolvedSettings(): AppSettings {
+        val cur = settingsRepository.get()
+        val vault = credentialVault ?: return cur
+        val wdPass = vault.loadWebDavPassword().ifBlank { cur.webdavPassword }
+        val s3Sec = vault.loadS3SecretKey().ifBlank { cur.s3SecretKey }
+        return cur.copy(webdavPassword = wdPass, s3SecretKey = s3Sec)
+    }
+
+    /** 将凭据加密写入 Keystore，仅把非敏感连接配置写入 Room。 */
+    suspend fun saveCredentialsSecurely(draft: AppSettings) {
+        credentialVault?.saveWebDavPassword(draft.webdavPassword)
+        credentialVault?.saveS3SecretKey(draft.s3SecretKey)
+        settingsRepository.update { current ->
+            current.copy(
+                syncMethod = draft.syncMethod,
+                webdavUrl = draft.webdavUrl.trim(),
+                webdavUsername = draft.webdavUsername.trim(),
+                webdavPassword = if (credentialVault != null) "" else draft.webdavPassword,
+                s3Endpoint = draft.s3Endpoint.trim(),
+                s3Bucket = draft.s3Bucket.trim(),
+                s3Region = draft.s3Region.trim(),
+                s3AccessKey = draft.s3AccessKey.trim(),
+                s3SecretKey = if (credentialVault != null) "" else draft.s3SecretKey,
+                s3Prefix = draft.s3Prefix.trim(),
+            )
+        }
+    }
+
     suspend fun testAndSave(
         draft: AppSettings,
         onProgress: (Float, String) -> Unit = { _, _ -> },
@@ -56,21 +105,8 @@ class CloudSyncService(
             validate(draft)
             onProgress(0.55f, "正在测试远程连接…")
             clientFor(draft).test()
-            onProgress(0.9f, "正在保存配置…")
-            settingsRepository.update { current ->
-                current.copy(
-                    syncMethod = draft.syncMethod,
-                    webdavUrl = draft.webdavUrl.trim(),
-                    webdavUsername = draft.webdavUsername.trim(),
-                    webdavPassword = draft.webdavPassword,
-                    s3Endpoint = draft.s3Endpoint.trim(),
-                    s3Bucket = draft.s3Bucket.trim(),
-                    s3Region = draft.s3Region.trim(),
-                    s3AccessKey = draft.s3AccessKey.trim(),
-                    s3SecretKey = draft.s3SecretKey,
-                    s3Prefix = draft.s3Prefix.trim(),
-                )
-            }
+            onProgress(0.9f, "正在加密保存凭据到 Keystore…")
+            saveCredentialsSecurely(draft)
             "已测试并保存"
         }.recoverCatching { error ->
             throw SyncException(safe(error, draft))
@@ -80,7 +116,7 @@ class CloudSyncService(
     suspend fun upload(
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
-        val settings = settingsRepository.get()
+        val settings = resolvedSettings()
         runCatching {
             onProgress(0.05f, "正在连接云端存储…")
             validate(settings)
@@ -124,7 +160,7 @@ class CloudSyncService(
     suspend fun download(
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
-        val settings = settingsRepository.get()
+        val settings = resolvedSettings()
         runCatching {
             onProgress(0.08f, "正在连接云端读取清单…")
             validate(settings)
@@ -141,10 +177,28 @@ class CloudSyncService(
             }
 
             onProgress(0.35f, "正在合并 ${snapshot.notes.size} 条笔记…")
+            // 1.5 0.23.0（P1 Tombstone 同步删除语义）：通过 SyncConflictResolver 传播远端删除墓碑。
+            val localNotesNow = notes.getAllNotes()
+            val localTombstones = runCatching { notes.getAllDeletedNotes() }.getOrDefault(emptyList())
+            val diffPlan = SyncConflictResolver.computePlan(
+                localNotes = localNotesNow,
+                remoteNotes = snapshot.notes,
+                localTombstones = localTombstones,
+                remoteTombstones = snapshot.deletedNotes,
+            )
+            diffPlan.toDeleteLocalIds.forEach { delId ->
+                runCatching { notes.deleteNote(delId) }
+            }
+            if (diffPlan.mergedTombstones.isNotEmpty()) {
+                runCatching { notes.upsertDeletedNotes(diffPlan.mergedTombstones) }
+            }
+            val applyIds = diffPlan.toApplyRemote.mapTo(HashSet()) { it.id }
+
             // 2. 合并笔记与块（携带映射后的卡片盒归属）。
             var applied = 0
             val blocksByNote = snapshot.blocks.groupBy { it.noteId }
             snapshot.notes.forEach { remote ->
+                if (remote.id !in applyIds) return@forEach
                 val mappedBoxId = resolveMappedBoxId(
                     rawBoxId = remote.boxId,
                     fallbackName = snapshot.noteBoxNames[remote.id].orEmpty(),
@@ -291,6 +345,7 @@ class CloudSyncService(
         val refs = notes.getAllCrossRefs()
         val allLinks = notes.getAllLinks()
         val allBoxes = notes.getAllBoxes()
+        val allDeleted = runCatching { notes.getAllDeletedNotes() }.getOrDefault(emptyList())
         val boxNameById = allBoxes.associate { it.id to it.name }
         val allAiProviders = db?.aiProviderDao()?.getAll().orEmpty()
         val allSyncRules = db?.dinoxSyncRuleDao()?.getAll().orEmpty()
@@ -720,6 +775,7 @@ internal data class SyncSnapshot(
     /** 0.9.0：Dinox Token 的可同步密文（凭据派生密钥加密；明文绝不入快照）。 */
     val dinoxTokenSealed: String = "",
     val dinoxSealMethod: String = "",
+    val deletedNotes: List<DeletedNote> = emptyList(),
 ) {
     fun toJson(): String {
         val sw = StringWriter()
@@ -865,7 +921,15 @@ internal data class SyncSnapshot(
             w.write("]"); if (comma) w.write(",")
         }
         writeAttachments("attachments", attachments, comma = true)
-        writeAttachments("fonts", fonts, comma = false)
+        writeAttachments("fonts", fonts, comma = true)
+        w.write("\"deletedNotes\":[")
+        deletedNotes.forEachIndexed { i, d ->
+            if (i > 0) w.write(",")
+            w.write("{")
+            kv("noteId", d.noteId); kvNum("deletedAt", d.deletedAt, comma = false)
+            w.write("}")
+        }
+        w.write("]")
         w.write("}")
     }
 
@@ -987,6 +1051,12 @@ internal data class SyncSnapshot(
             }
             val attachments = parseAttachments(root.optJSONArray("attachments"))
             val fonts = parseAttachments(root.optJSONArray("fonts"))
+            val deletedNotes = root.optJSONArray("deletedNotes").orEmpty().mapObjects { obj ->
+                DeletedNote(
+                    noteId = obj.optString("noteId"),
+                    deletedAt = obj.optLong("deletedAt", 0L),
+                )
+            }.filter { it.noteId.isNotBlank() && it.deletedAt > 0L }
             val userSettings = root.optJSONObject("userSettings")?.let {
                 SyncUserSettings.fromJsonObject(it)
             }
@@ -1008,6 +1078,7 @@ internal data class SyncSnapshot(
                 userSettings = userSettings,
                 dinoxTokenSealed = root.optString("dinoxTokenSealed"),
                 dinoxSealMethod = root.optString("dinoxSealMethod"),
+                deletedNotes = deletedNotes,
             )
         }
 
