@@ -27,11 +27,40 @@ class MediaStorage(private val context: Context) {
     }
 
     fun importImage(uri: Uri, compress: Boolean): String {
-        return if (compress) {
+        // 0.26.1：先检测是否为实况照片（Motion Photo），若是则提取内嵌 MP4 保存为伴生 .live.mp4
+        val embeddedMp4 = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val raw = readBytesBounded(stream, 40L * 1024L * 1024L) ?: return@use null
+                com.davidzhu.wantnote.media.LivePhotoHelper.extractEmbeddedMp4(raw)
+            }
+        }.getOrNull()
+        val relPath = if (compress) {
             importCompressedImage(uri)
         } else {
             copyRaw(uri, guessExtension(uri, "jpg"))
         }
+        if (embeddedMp4 != null) {
+            runCatching {
+                val companion = fileFor(com.davidzhu.wantnote.media.LivePhotoHelper.companionVideoPath(relPath))
+                companion.parentFile?.mkdirs()
+                companion.writeBytes(embeddedMp4)
+            }
+        }
+        return relPath
+    }
+
+    private fun readBytesBounded(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     fun importVideo(uri: Uri, compress: Boolean = false): String {

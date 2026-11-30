@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.26.1",
+            date = "2026-11-30",
+            items = listOf(
+                "修复小红书与小绿书多图剪藏每张图片重复出现带水印与无水印两份的问题，自动去重并仅保留无水印图片放入 Gallery 组件",
+                "编辑器新增「实况」Live Photo 上传入口，支持解析与渲染实况照片（显示 LIVE 标识），长按图片即可原地播放动态画面",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.26.0",
             date = "2026-11-30",
             items = listOf(

@@ -508,4 +508,60 @@ class V025FeaturesTest {
         assertTrue(videoPos >= 0 && descPos > videoPos)
         assertTrue(videoClip.markdown.trimStart().startsWith("[视频](media/demo.mp4)"))
     }
+
+    @Test
+    fun v0261_deduplicatesWatermarkedImagesAndParsesLivePhotoMp4() {
+        // 1. 小红书去重：同一张图同时有 nd_dft（带水印）与 nd_prv（无水印）时，仅保留无水印 1 份
+        val xhsUrls = listOf(
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_dft_wlteh_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_prv_wlteh_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831bbb!nd_dft_wlteh_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831bbb!nd_prv_wlteh_webp_3",
+        )
+        val cleanXhs = com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.deduplicateXiaohongshuImages(xhsUrls)
+        assertEquals(2, cleanXhs.size)
+        assertTrue(cleanXhs.all { "nd_prv" in it })
+
+        // 2. 小绿书去重：剔除 watermark_info 内的水印图，只保留干净原图
+        val wxHtml = """
+            <html><head><title>小绿书去水印测试</title></head><body>
+            <script>
+            var picture_page_info_list = [
+              {
+                cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/abc111/0?wx_fmt=jpeg'),
+                watermark_info: { cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/wm111/0?wx_fmt=jpeg') }
+              },
+              {
+                cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/abc222/0?wx_fmt=jpeg'),
+                watermark_info: { cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/wm222/0?wx_fmt=jpeg') }
+              }
+            ];
+            </script></body></html>
+        """.trimIndent()
+        val wxClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://mp.weixin.qq.com/s/testpic123",
+            html = wxHtml,
+            resolveImagePath = { u -> "media/${u.substringBefore('?').substringAfter("mmbiz_jpg/").replace('/', '_')}.jpg" },
+        )
+        assertEquals(2, wxClip.imageCount)
+        assertTrue(wxClip.markdown.contains("abc111"))
+        assertTrue(wxClip.markdown.contains("abc222"))
+        assertTrue(!wxClip.markdown.contains("wm111"))
+        assertTrue(!wxClip.markdown.contains("wm222"))
+
+        // 3. Live Photo (Motion Photo) 内嵌 MP4 解析校验
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val fakeMp4 = byteArrayOf(
+            0x00, 0x00, 0x00, 0x18,
+            'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte(),
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x00, 0x00, 0x00, 0x08, 'm'.code.toByte(), 'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(),
+        )
+        val combined = ByteArray(64) + fakeJpeg + fakeMp4
+        val extracted = com.davidzhu.wantnote.media.LivePhotoHelper.extractEmbeddedMp4(combined)
+        assertTrue(extracted != null)
+        assertEquals(fakeMp4.size, extracted!!.size)
+        assertEquals("media/photo1.live.mp4", com.davidzhu.wantnote.media.LivePhotoHelper.companionVideoPath("media/photo1.jpg"))
+    }
 }

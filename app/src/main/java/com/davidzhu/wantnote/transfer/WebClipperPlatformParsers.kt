@@ -208,8 +208,12 @@ internal object WebClipperPlatformParsers {
             setOf(RegexOption.DOT_MATCHES_ALL),
         ).find(rawHtml)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
         if (!picListBlock.isNullOrBlank()) {
-            Regex("""cdn_url\s*:\s*(?:JsDecode\()?['"]([^'"]+)['"]""")
-                .findAll(picListBlock)
+            // 0.26.1：剔除 watermark_info / 带水印字段，避免每张图重复出现无水印+带水印两份
+            val cleanPicBlock = picListBlock
+                .replace(Regex("""watermark_info\s*:\s*\{[^{}]*}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+                .replace(Regex("""(?:cdn_url_with_watermark|watermark_cdn_url|watermark_url)\s*:\s*(?:JsDecode\()?['"][^'"]+['"]\)?""", RegexOption.IGNORE_CASE), "")
+            Regex("""(?<![A-Za-z0-9_])cdn_url\s*:\s*(?:JsDecode\()?['"]([^'"]+)['"]""")
+                .findAll(cleanPicBlock)
                 .map { unescapeJsString(it.groupValues[1]) }
                 .filter { it.startsWith("http") }
                 .forEach { extraImages += it }
@@ -275,7 +279,7 @@ internal object WebClipperPlatformParsers {
 
         return PlatformExtractResult(
             contentHtml = descHtml,
-            extraImageUrls = extraImages.distinct(),
+            extraImageUrls = deduplicateWeChatImages(extraImages),
             extraAudioUrls = extraAudios.distinctBy { it.first },
             extraVideoUrls = extraVideos.distinct(),
         )
@@ -355,7 +359,7 @@ internal object WebClipperPlatformParsers {
         return PlatformExtractResult(
             title = title,
             contentHtml = contentHtml,
-            extraImageUrls = images.distinct(),
+            extraImageUrls = deduplicateXiaohongshuImages(images),
             extraVideoUrls = videos.distinct(),
         )
     }
@@ -471,5 +475,49 @@ internal object WebClipperPlatformParsers {
             .replace("\\'", "'")
             .replace("\\\\", "\\")
             .let(WebClipperService::decodeEntities)
+    }
+
+    /**
+     * 0.26.1：小红书多图去重并剔除带水印版本。
+     * 小红书同一张图在 __INITIAL_STATE__ 中常同时出现无水印（nd_prv / urlPre）与带水印（nd_dft / urlDefault）两份，
+     * 按图片核心资产 ID 分组后优先保留无水印版本，每张图仅保留 1 份。
+     */
+    internal fun deduplicateXiaohongshuImages(urls: List<String>): List<String> {
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        for (raw in urls) {
+            val u = raw.trim()
+            if (!u.startsWith("http")) continue
+            val noQuery = u.substringBefore('?')
+            val noStyle = noQuery.substringBefore('!')
+            val assetId = noStyle.substringAfterLast('/').ifBlank { noStyle }
+            groups.getOrPut(assetId) { mutableListOf() } += u
+        }
+        return groups.values.map { variants ->
+            val lowerList = variants.map { it to it.lowercase(Locale.ROOT) }
+            // 优先选无水印预览/原图（nd_prv / 不含 nd_dft 且不含 watermark）
+            lowerList.firstOrNull { (_, l) -> "nd_prv" in l && "watermark" !in l }?.first
+                ?: lowerList.firstOrNull { (_, l) -> "nd_dft" !in l && "watermark" !in l && "wm_" !in l }?.first
+                ?: variants.first()
+        }
+    }
+
+    /**
+     * 0.26.1：微信公众号贴图（小绿书）去重并剔除带水印链接。
+     */
+    internal fun deduplicateWeChatImages(urls: List<String>): List<String> {
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        for (raw in urls) {
+            val u = raw.trim()
+            if (!u.startsWith("http")) continue
+            val lower = u.lowercase(Locale.ROOT)
+            if ("watermark" in lower) continue
+            val noQuery = u.substringBefore('?')
+            // mmbiz.qpic.cn/mmbiz_jpg/<hash>/0 与 /640 归为同一张图
+            val key = noQuery.replace(Regex("""/(?:0|300|640|1080)$"""), "")
+            groups.getOrPut(key) { mutableListOf() } += u
+        }
+        return groups.values.map { variants ->
+            variants.firstOrNull { it.substringBefore('?').endsWith("/0") } ?: variants.first()
+        }
     }
 }

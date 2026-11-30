@@ -1040,6 +1040,36 @@ fun EditorScreen(
         }
     }
 
+    // 0.26.1：实况照片（Live Photo）直传选择器（使用 OpenDocument 避免系统 Photo Picker 剥离内嵌 MP4 流）
+    val livePhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val path = media.importImage(uri, compress = false)
+                    val isLive = com.davidzhu.wantnote.media.LivePhotoHelper.resolveLiveVideoFile(media, path) != null
+                    path to isLive
+                }
+            }.onSuccess { (path, isLive) ->
+                if (modeState.value == EditorMode.SOURCE) {
+                    insertTextAtCaret("![${if (isLive) "实况照片" else "图片"}]($path)")
+                } else {
+                    val index = focusedIndex()
+                    val indent = blocks.getOrNull(index)?.indent ?: 0
+                    insertAfter(index, newBlock(BlockType.IMAGE, indent = indent, mediaPath = path))
+                    insertAfter(focusedIndex(), newBlock(BlockType.PARAGRAPH, indent = indent), focus = true)
+                }
+                snackbar.showSnackbar(
+                    if (isLive) "已插入实况照片（长按图片可播放）" else "已插入图片（该文件不含实况动态流）",
+                )
+            }.onFailure {
+                snackbar.showSnackbar("无法插入实况照片")
+            }
+        }
+    }
+
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -1207,6 +1237,9 @@ fun EditorScreen(
                 onOutdent = { changeIndent(-1) },
                 onImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onLivePhoto = {
+                    livePhotoPicker.launch(arrayOf("image/*"))
                 },
                 onVideo = {
                     videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
