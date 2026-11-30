@@ -1,0 +1,304 @@
+package com.davidzhu.wantnote.update
+
+/**
+ * 单条版本更新日志条目。
+ */
+data class ReleaseChangelog(
+    val version: String,
+    val date: String,
+    val items: List<String>,
+)
+
+/**
+ * 0.21.0：专门负责编写与维护版本更新日志的接口。
+ * 每次打包前通过 [recordRelease]（或配套脚本 `scripts/write_changelog.py`）
+ * 将本次修改以简短要点写入更新日志注册表。
+ */
+interface ChangelogWriter {
+    fun recordRelease(version: String, date: String, items: List<String>): ReleaseChangelog
+    fun allReleases(): List<ReleaseChangelog>
+    fun formatMarkdown(entry: ReleaseChangelog): String
+}
+
+/**
+ * 想记内置历史版本更新日志注册表（按版本号倒序排列）。
+ * 配套命令行写入工具：`scripts/write_changelog.py`。
+ */
+object ChangelogRegistry : ChangelogWriter {
+
+    private val dynamicEntries = ArrayList<ReleaseChangelog>()
+
+    /** 静态打包内置的历代版本更新日志（最新在前）。 */
+    val builtInEntries: List<ReleaseChangelog> = listOf(
+        // CHANGELOG_ENTRIES_START
+        ReleaseChangelog(
+            version = "0.23.0",
+            date = "2026-11-30",
+            items = listOf(
+                "正式版签名升级：沿用既有固定证书指纹正式升格为永久正式签名，全量代码合入 main 主干。",
+                "新增 5 套日夜双态主题：天真蓝、梦幻紫、清新绿、复古红、高级灰。",
+                "P0 安全与减包：正式开启 R8 混淆与资源压缩；WebDAV 密码与 S3 Secret Key 统一迁入 Android Keystore 加密存储。",
+                "P0/P1 架构与数据升级：引入 ViewModel 状态管理并拆分超长文件；开启 Room Schema 导出（v19）、新增 Tombstone 多端同步删除传播、FTS4 中文分词全文检索与 GitHub Actions CI。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.22.0",
+            date = "2026-11-28",
+            items = listOf(
+                "回顾卡片升级为折扇式 3D 扇形堆叠：缩小卡片尺寸并强化多层立体阴影，视觉层次更分明。",
+                "左右滑动加入物理阻尼与 1/3 阈值弹性回弹（滑动满 1/3 切换，不足 1/3 弹性弹回原位）。",
+                "回顾页新增自动轮播功能，支持 3 秒、5 秒、10 秒、20 秒四档间隔及随时暂停/恢复。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.21.2",
+            date = "2026-11-28",
+            items = listOf(
+                "修复 WebDAV 上传完成阶段序列化大清单触发 OOM（150MB 分配失败）的问题，改为 O(1) 低内存流式写入临时文件上传。",
+                "洞察回顾新增独立全屏回顾页面，支持 3D 堆叠卡片、左右滑动动态飞出/飞入效果，以及朋友圈/标准卡片样式与沉浸式背景色切换。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.21.1",
+            date = "2026-11-28",
+            items = listOf(
+                "AI 总结与 AI 商业洞察保存为新笔记时，正文自动引用原笔记并建立双向链接（[[note:id]]）。",
+                "关于 → 更新日志详情页支持长按任意版本卡片一键复制该版本更新日志。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.21.0",
+            date = "2026-11-28",
+            items = listOf(
+                "生态互联 → Dinox「从 Dinox 导入到本机」新增实时导入进度条与百分比提示。",
+                "主页卡片长按菜单新增「AI 总结」与「AI 商业洞察」两项能力，支持一键保存为新笔记或复制。",
+                "关于菜单新增「更新日志」按钮，可查看历代版本更新记录，并建立打包前自动写入更新日志的专用接口与脚本。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.20.1",
+            date = "2026-11-27",
+            items = listOf(
+                "紧急修复 0.20.0 数据库 MIGRATION_17_18 表名误写（app_settings → settings）导致的覆盖升级启动闪退。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.20.0",
+            date = "2026-11-27",
+            items = listOf(
+                "主页下拉筛选器新增「置顶」「星标」，5 种视图升级为 50 条懒加载分页，多选胶囊新增「取消」按钮。",
+                "导入（5 入口）、生态互联（Dinox/Readwise/微信读书）与备份恢复云同步全面接入进度条。",
+                "修复微信读书 API Key 同步为官方 Agent 网关；Readwise 支持沿用分类名建盒及按分类设置标签（默认 #Readwise）。",
+                "洞察页升级：总结支持保存为笔记与 AI 日报/周报；回顾改为 20 条左右滑动卡片图集（含已回顾属性与再来一批）；图谱新增 3D 立体星云视图。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.19.0",
+            date = "2026-11-27",
+            items = listOf(
+                "数据管理导入改为两级菜单（通用、flomo、得到大脑、喵记多、Seeds 5 入口），均支持选择目标卡片盒。",
+                "生态互联移除得到大脑，Flomo 仅保留 API URL 并新增卡片「发送到flomo」，新增 Readwise 与微信读书单向同步。",
+                "新增卡片置顶与星标、搜索页星标筛选、主页多选模式与底部操作胶囊（含 Flomo/Dinox 队列发送进度）。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.18.2",
+            date = "2026-11-26",
+            items = listOf(
+                "彻底修复位置弹窗搜索与自动定位（解决 IPv6 定位空坐标），顶部支持直接选用当前位置。",
+                "生态互联升级为两级子菜单（Dinox / Flomo / 得到大脑）。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.18.1",
+            date = "2026-11-26",
+            items = listOf(
+                "修复位置弹窗输入高德 Key 后无法搜索与自动定位问题，新增 WGS-84→GCJ-02 坐标转换与逆地理编码。",
+                "新增内置默认主题「蔚蓝」（COUI 经典凝光蓝配色）。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.18.0",
+            date = "2026-11-25",
+            items = listOf(
+                "修复 COUI 风格下切换主题失效的问题。",
+                "编辑器新增「位置」工具与高德/腾讯地图 POI 选择弹窗，朋友圈视图展示笔记位置。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.17.3",
+            date = "2026-11-25",
+            items = listOf(
+                "修复账号管理保存用户名后重新进入输入框显示为空的问题。",
+                "新增 COUI 与 MiuiX 两套 UI 风格一键热切换。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.17.2",
+            date = "2026-11-24",
+            items = listOf(
+                "修复列表内使用加粗/斜体/高亮后回车光标不跟随到新行的问题。",
+                "新增账号管理（昵称与头像）、主页「朋友圈」视图（九宫格图片）与数据统计/创作热力图。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.17.1",
+            date = "2026-11-24",
+            items = listOf(
+                "验证版本：用于真机测试冷启动静默更新检测与主页左上角蓝色更新提示图标。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.17.0",
+            date = "2026-11-24",
+            items = listOf(
+                "新增冷启动自动检查更新与关于页「自动检查更新」开关。",
+                "修复编辑器加粗/斜体/高亮光标错位问题，并支持平滑拖拽光标。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.16.5",
+            date = "2026-11-23",
+            items = listOf(
+                "彻底修复空笔记返回退出应用问题；AI 设置升级为两级菜单并新增 5 项 AI 能力开关。",
+                "Markdown 新增 HTML <img>、Mermaid 流程图与 LaTeX 公式渲染；工具栏新增引用与多级标题。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.16.0",
+            date = "2026-11-22",
+            items = listOf(
+                "优化设置页标题与描述字号层级（描述小 2sp）；修复空笔记直接返回退出应用问题。",
+                "编辑器顶栏 AI 图标升级为可点击命令按钮，一键生成标题、标签并分配卡片盒。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.15.0",
+            date = "2026-11-21",
+            items = listOf(
+                "修复悬浮液态玻璃底部导航栏 inset 重复叠加导致的偏上对齐问题。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.14.0",
+            date = "2026-11-20",
+            items = listOf(
+                "修复 Miuix WindowDialog 弹窗闪退；新增全套液态玻璃立体层次与全量配置备份/云同步。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.13.0",
+            date = "2026-11-19",
+            items = listOf(
+                "界面整体升级为 Miuix 0.9.4；阅读态详情页支持直接搜索/新建卡片盒与维护标签。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.12.0",
+            date = "2026-11-18",
+            items = listOf(
+                "修复 Dinox 卡片盒加载阻塞问题，改用轻量接口并支持两小时本地缓存；修复主页图片叠加预览。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.11.0",
+            date = "2026-11-17",
+            items = listOf(
+                "新增 Dinox 卡片盒同步规则与后台定时同步；主页点击笔记默认进入只读阅读态。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.10.0",
+            date = "2026-11-16",
+            items = listOf(
+                "上线卡片盒一级概念与默认「暂存箱」；修复 Markdown 远程与本地图片渲染。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.9.0",
+            date = "2026-11-15",
+            items = listOf(
+                "编辑器升级为所见即所得/源码双模式 Markdown，新增 GFM 表格、主题定制与 Dinox 双向同步。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.8.0",
+            date = "2026-11-14",
+            items = listOf(
+                "上线 @ 双链与洞察图谱，主页卡片新增入链/出链脚注与长按 AI 补空位菜单。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.7.0",
+            date = "2026-11-13",
+            items = listOf(
+                "新增本地一键 ZIP 备份/恢复与 Markdown/HTML 导入导出，修复坚果云 WebDAV 兼容性。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.6.0",
+            date = "2026-11-12",
+            items = listOf(
+                "支持 Documents/WantNote 可见存储目录与卸载重装恢复，修复标签持久化。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.5.0",
+            date = "2026-11-11",
+            items = listOf(
+                "洞察拆分为回顾与总结两页，优化编辑器保存时 AI 只补空位逻辑。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.4.0",
+            date = "2026-11-10",
+            items = listOf(
+                "设置升级为两级菜单，新增 WebDAV/S3 云同步、自定义字体、附件管理与检查更新。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.3.0",
+            date = "2026-11-09",
+            items = listOf(
+                "接入多家 AI 模型服务商、多级标签与主页多维度搜索。",
+            ),
+        ),
+        ReleaseChangelog(
+            version = "0.2.0",
+            date = "2026-11-08",
+            items = listOf(
+                "底栏五页与大纲编辑器上线，支持任务、列表、媒体附件与本地离线存储。",
+            ),
+        ),
+        // CHANGELOG_ENTRIES_END
+    )
+
+    override fun recordRelease(version: String, date: String, items: List<String>): ReleaseChangelog {
+        val cleanVersion = version.trim()
+        val cleanDate = date.trim()
+        val cleanItems = items.map { it.trim() }.filter { it.isNotEmpty() }
+        require(cleanVersion.isNotEmpty()) { "版本号不能为空" }
+        require(cleanItems.isNotEmpty()) { "更新日志条目不能为空" }
+        val entry = ReleaseChangelog(cleanVersion, cleanDate, cleanItems)
+        dynamicEntries.removeAll { it.version == cleanVersion }
+        dynamicEntries.add(0, entry)
+        return entry
+    }
+
+    override fun allReleases(): List<ReleaseChangelog> {
+        val seen = HashSet<String>()
+        val result = ArrayList<ReleaseChangelog>(dynamicEntries.size + builtInEntries.size)
+        dynamicEntries.forEach { if (seen.add(it.version)) result += it }
+        builtInEntries.forEach { if (seen.add(it.version)) result += it }
+        return result
+    }
+
+    override fun formatMarkdown(entry: ReleaseChangelog): String = buildString {
+        append("## ").append(entry.version)
+        if (entry.date.isNotBlank()) append(" (").append(entry.date).append(")")
+        append("\n")
+        entry.items.forEach { item ->
+            append("- ").append(item).append("\n")
+        }
+    }
+}

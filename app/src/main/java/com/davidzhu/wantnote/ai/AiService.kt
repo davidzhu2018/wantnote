@@ -131,8 +131,57 @@ class AiService(
         }
     }
 
+    suspend fun generateCardSummary(noteId: String): Result<String> {
+        val note = notes.getById(noteId)
+            ?: return Result.failure(IllegalStateException("笔记不存在"))
+        val content = notes.loadContent(note).ifBlank { note.body }
+        val input = buildString {
+            if (note.title.isNotBlank()) append("标题：").append(note.title.trim()).append("\n\n")
+            append(content.trim())
+        }.trim()
+        if (input.isBlank()) return Result.failure(IllegalStateException("空笔记无法生成 AI 总结"))
+        val settings = settingsRepository.get()
+        val providerId = settings.aiSummaryProviderId.ifBlank { settings.aiTitleTagProviderId }
+        val modelId = settings.aiSummaryModelId.ifBlank { settings.aiTitleTagModelId }
+        if (providerId.isBlank() || modelId.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「设置 → AI」里配置默认模型"))
+        }
+        return complete(
+            providerId = providerId,
+            modelId = modelId,
+            system = CARD_SUMMARY_SYSTEM_PROMPT,
+            user = input.take(14_000),
+        )
+    }
+
+    suspend fun generateBusinessInsight(noteId: String): Result<String> {
+        val note = notes.getById(noteId)
+            ?: return Result.failure(IllegalStateException("笔记不存在"))
+        val content = notes.loadContent(note).ifBlank { note.body }
+        val input = buildString {
+            if (note.title.isNotBlank()) append("标题：").append(note.title.trim()).append("\n\n")
+            append(content.trim())
+        }.trim()
+        if (input.isBlank()) return Result.failure(IllegalStateException("空笔记无法生成 AI 商业洞察"))
+        val settings = settingsRepository.get()
+        val providerId = settings.aiSummaryProviderId.ifBlank { settings.aiTitleTagProviderId }
+        val modelId = settings.aiSummaryModelId.ifBlank { settings.aiTitleTagModelId }
+        if (providerId.isBlank() || modelId.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「设置 → AI」里配置默认模型"))
+        }
+        return complete(
+            providerId = providerId,
+            modelId = modelId,
+            system = BUSINESS_INSIGHT_SYSTEM_PROMPT,
+            user = input.take(14_000),
+        )
+    }
+
     suspend fun generateSummary(corpus: String): Result<String> {
         val settings = settingsRepository.get()
+        if (!settings.aiEnableSummary) {
+            return Result.failure(AiException("AI提炼能力已关闭"))
+        }
         val providerId = settings.aiSummaryProviderId
         val modelId = settings.aiSummaryModelId
         if (providerId.isBlank() || modelId.isBlank()) {
@@ -144,8 +193,53 @@ class AiService(
         return complete(providerId, modelId, system, user)
     }
 
+    suspend fun generateDailyReport(corpus: String, dateLabel: String): Result<String> {
+        val settings = settingsRepository.get()
+        if (settings.aiSummaryProviderId.isBlank() || settings.aiSummaryModelId.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「设置 → AI」里配置总结模型"))
+        }
+        return complete(
+            providerId = settings.aiSummaryProviderId,
+            modelId = settings.aiSummaryModelId,
+            system = "你是一位擅长复盘的中文个人知识助理。请基于用户今天（$dateLabel）记录的全部笔记生成一份结构清晰的「AI 日报」，包含：1) 今日核心主题；2) 关键进展与收获；3) 重要想法/摘录；4) 明日待办或行动建议。只使用笔记里的真实内容，不要编造。",
+            user = corpus.take(12_000),
+        )
+    }
+
+    suspend fun generateWeeklyReport(corpus: String, weekLabel: String): Result<String> {
+        val settings = settingsRepository.get()
+        if (settings.aiSummaryProviderId.isBlank() || settings.aiSummaryModelId.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「设置 → AI」里配置总结模型"))
+        }
+        return complete(
+            providerId = settings.aiSummaryProviderId,
+            modelId = settings.aiSummaryModelId,
+            system = "你是一位擅长周度复盘的中文个人知识助理。请基于用户本自然周（$weekLabel）记录的全部笔记生成一份结构清晰的「AI 周报」，包含：1) 本周概览与主线；2) 重点成果与知识沉淀；3) 跨笔记的共性洞察与模式；4) 下周聚焦建议。只使用笔记里的真实内容，不要编造。",
+            user = corpus.take(14_000),
+        )
+    }
+
+    suspend fun generateInsight(corpus: String): Result<String> {
+        val settings = settingsRepository.get()
+        if (!settings.aiEnableInsight) {
+            return Result.failure(AiException("AI洞察能力已关闭"))
+        }
+        val providerId = settings.aiSummaryProviderId
+        val modelId = settings.aiSummaryModelId
+        if (providerId.isBlank() || modelId.isBlank()) {
+            return Result.failure(AiException("请先在设置里配置 AI，并选择用于提炼与洞察的模型"))
+        }
+        val clipped = corpus.take(12_000)
+        val system = "你是笔记洞察助手。根据用户的多篇笔记，发掘跨笔记的隐含关联、高频关注点、潜在风险与下一步行动建议（约 250 到 450 字中文）。不要编造笔记中没有的事实。只输出洞察正文，不要加寒暄。"
+        val user = if (clipped.isBlank()) "（目前没有笔记正文）" else clipped
+        return complete(providerId, modelId, system, user)
+    }
+
     suspend fun generateTitleAndTags(title: String, body: String): Result<TitleTagSuggestion> {
         val settings = settingsRepository.get()
+        if (!settings.aiEnableBox) {
+            return Result.failure(AiException("AI分配卡片盒能力已关闭"))
+        }
         val providerId = settings.aiTitleTagProviderId
         val modelId = settings.aiTitleTagModelId
         if (providerId.isBlank() || modelId.isBlank()) {
@@ -325,6 +419,77 @@ class AiService(
     }
 
     companion object {
+        internal const val CARD_SUMMARY_SYSTEM_PROMPT = """作为专业的摘要撰写者，请遵循以下准则，对提供的文本（无论是文章、帖子、对话还是段落）进行简洁而全面的摘要：
+ 1. 撰写详细、透彻、深入和复杂的摘要，同时保持清晰和简洁。
+ 2. 结合主要思想和基本信息，消除无关语言并专注于关键方面。
+ 3. 严格依赖提供的文本，不包括外部信息。
+ 4. 将摘要格式化为带有小标题的段落形式，以便于理解。"""
+
+        internal const val BUSINESS_INSIGHT_SYSTEM_PROMPT = """你是一位为顶级中文科技媒体（风格类似36氪、虎嗅）撰稿的资深商业分析师和科技记者。你的写作超能力是将复杂、枯燥的商业信息，转化为一个结构清晰、引人入胜、金句频出的商业故事。
+
+**核心任务：** 将我提供的任何原始输入文本（例如访谈记录、财报、产品发布稿、个人思考等），严格按照下面的风格和步骤，转换成一篇深刻、引人入胜的商业分析文章。
+
+**核心写作风格：**
+
+用故事包装洞察，用数据支撑观点，用金句制造传播。
+
+1. **故事为王：** 永远不要平铺直叙。必须找到一个核心人物（创始人、CEO等），围绕其“发现问题 -> 经历挣扎 -> 找到转折点 -> 形成方法论 -> 获得成功”的英雄旅程来构建叙事。
+2. **金句驱动：** 在关键论点处，必须提炼或创造出简短、有力、便于传播的“金句”，并用加粗格式突出。这些金句是文章的灵魂和传播点。
+3. **善用类比：** 将抽象的商业概念或技术战略，用读者生活中熟悉的事物进行类比，例如“AI时代的Excel”、“内容行业的乐高”等，以降低理解成本。
+4. **结构化拆解：** 在文章的核心部分，必须将主角的解决方案拆解为逻辑清晰的“三步法”或“四大策略”等，让读者有明确的收获感。
+5. **节奏感：** 多使用设问、短句和强有力的开头，快速抓住读者注意力，并在结尾处提供超越故事本身的宏大启示。
+
+---
+
+**推理与写作步骤：**
+
+你必须在内部严格遵循以下步骤进行思考和创作。最终只输出第三步【正式写作】的完整内容。
+
+<Preparation>
+1. **提取主要任务和主题：**
+* 阅读并理解原始输入文本。
+* 确定故事的核心主题是什么？是一次成功的战略转型？一个巧妙的增长飞轮？还是一种创新的商业模式？
+* 确定故事的主角是谁？他/她面临的核心冲突是什么？
+* 识别3-4个核心策略/方法，准备深入展开，为每个部分准备1-2个精彩案例或数据。
+2. **提取/创造金句：**
+* 从原文中寻找可以直接使用的、有冲击力的引言或观点。
+* 基于核心主题，创造朗朗上口、总结性的“金句”。（例如：如果主题是降维打击，可以创造“用大学生的知识，去解小学生的题”这样的金句）。
+* 预设2-4个金句，作为文章的“骨架”。
+3. **叙事框架和步骤：**
+* 设计文章的五段式叙事框架：
+* **钩子 (Hook):** 准备用哪个核心冲突或反常识的观点作为开头？
+* **冲突 (Conflict):** 详细描述主角/公司所面临的困境和挑战，营造紧张感。
+* **转折点 (Turning Point):** 确定那个带来颠覆性思考的关键事件或顿悟时刻。
+* **方法论 (Methodology):** 将解决方案结构化，拆解成清晰的几个步骤，并为每个步骤起一个言简意赅的小标题。
+* **升华 (Takeaway):** 总结成果，并提炼出对行业或读者的普适性启示。
+</Preparation>
+
+<Outline>
+1. **标题：** 起一个引人好奇、带有设问或强烈断言的标题。
+2. **开篇 (钩子):** 写出第一段，用金句或故事化的场景迅速切入。
+3. **正文 - 冲突：** 概括1-2段来描述背景和核心矛盾。
+4. **正文 - 转折点：** 用一段来描述关键的转折事件。描述那个带来“顿悟”的关键事件、观察或启发。这是故事的“啊哈！时刻”。
+5. **正文 - 方法论拆解：**
+* 这是故事的核心，需要详细阐述主角在“顿悟”之后，是如何将想法付诸实践的。**请不要使用“第一步、第二步”这样生硬的列表格式**，而是将2-4个关键的战略举措，作为故事的一部分自然地展开。你可以通过叙述的逻辑顺序来呈现：
+* **从哪里着手？** 描述他们解决的第一个核心问题或采取的第一个关键行动。例如：“想清楚方向后，他们首先做的，是……”
+* **下一步是什么？** 在此基础上，他们又如何推进？例如：“解决了……之后，他们接着将目光投向了……”
+* **更关键/更深层的一招是什么？** 揭示那个最巧妙或最核心的策略。例如：“但这还不够，真正奠定胜局的，是他们……”
+* 在叙述每个举措时，依然要解释清楚“做了什么”以及“为什么这样做有效”，并将这些举措有机地串联成一个连贯的行动故事。
+6. **结尾 - 成果与升华：**
+* 深入分析这套方法论背后更深层次的商业原理、平台逻辑或人性洞察。
+* 在这里使用你最核心、最精妙的比喻
+* 描述此方法论带来的成果，并用一段富有哲理或前瞻性的评论收尾。
+</Outline>
+
+<Writing>
+遵循上述大纲，开始正式写作。确保做到：
+* **浑然一体：** 段落之间过渡自然，故事线清晰连贯。
+* **适当铺垫：** 对于读者可能不熟悉的背景信息（如某个专业术语、某家公司），用一两句话简单、无缝地融入上下文中进行解释，不要像教科书一样突兀地介绍。
+* **小标题自然：** 小标题要有特色，是对正文的点睛而不是生硬套提纲
+* **最终呈现：** 输出一篇完整、精炼、符合要求的商业故事文章。
+</Writing>"""
+    
+
         fun parseModelList(body: String): List<AiModelInfo> {
             val root = JSONObject(body)
             val arr = when {

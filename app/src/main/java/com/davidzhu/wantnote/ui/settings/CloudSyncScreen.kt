@@ -272,6 +272,8 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var syncProgress by remember { mutableStateOf(0f) }
+    var syncStage by remember { mutableStateOf("") }
 
     var method by remember { mutableStateOf(settings.syncMethodOption) }
     var expanded by remember { mutableStateOf(false) }
@@ -286,16 +288,17 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
     var s3Prefix by remember { mutableStateOf(settings.s3Prefix) }
 
     LaunchedEffect(settings.id, settings.syncMethod, settings.webdavUrl, settings.s3Endpoint, settings.s3Bucket) {
-        method = settings.syncMethodOption
-        webdavUrl = settings.webdavUrl
-        webdavUser = settings.webdavUsername
-        webdavPassword = settings.webdavPassword
-        s3Endpoint = settings.s3Endpoint
-        s3Bucket = settings.s3Bucket
-        s3Region = settings.s3Region
-        s3Access = settings.s3AccessKey
-        s3Secret = settings.s3SecretKey
-        s3Prefix = settings.s3Prefix
+        val resolved = runCatching { sync.resolvedSettings() }.getOrDefault(settings)
+        method = resolved.syncMethodOption
+        webdavUrl = resolved.webdavUrl
+        webdavUser = resolved.webdavUsername
+        webdavPassword = resolved.webdavPassword
+        s3Endpoint = resolved.s3Endpoint
+        s3Bucket = resolved.s3Bucket
+        s3Region = resolved.s3Region
+        s3Access = resolved.s3AccessKey
+        s3Secret = resolved.s3SecretKey
+        s3Prefix = resolved.s3Prefix
     }
 
     fun draft(): AppSettings = settings.copy(
@@ -311,14 +314,23 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
         s3Prefix = s3Prefix.trim(),
     )
 
-    fun runAction(block: suspend () -> Result<String>) {
+    fun runAction(initialStage: String, block: suspend ((Float, String) -> Unit) -> Result<String>) {
         if (busy) return
         busy = true
+        syncProgress = 0.05f
+        syncStage = initialStage
         scope.launch {
-            val result = runCatching { block() }.getOrElse { Result.failure(it) }
+            val result = runCatching {
+                block { frac, msg ->
+                    syncProgress = frac.coerceIn(0f, 1f)
+                    syncStage = msg
+                }
+            }.getOrElse { Result.failure(it) }
             result.onSuccess { snackbar.showSnackbar(it) }
                 .onFailure { snackbar.showSnackbar(it.message ?: "操作失败") }
             busy = false
+            syncProgress = 0f
+            syncStage = ""
         }
     }
 
@@ -405,16 +417,16 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
 
         Spacer(modifier = Modifier.height(12.dp))
         WantButton(
-            onClick = { runAction { sync.testAndSave(draft()) } },
+            onClick = { runAction("正在测试连接…") { cb -> sync.testAndSave(draft(), cb) } },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("测试并保存") }
         Spacer(modifier = Modifier.height(8.dp))
         WantTextButton(
             onClick = {
-                runAction {
-                    settingsRepo.update { draft() }
-                    sync.upload()
+                runAction("正在准备上传…") { cb ->
+                    sync.saveCredentialsSecurely(draft())
+                    sync.upload(cb)
                 }
             },
             enabled = !busy,
@@ -422,10 +434,23 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
         ) { Text("上传") }
         Spacer(modifier = Modifier.height(8.dp))
         WantTextButton(
-            onClick = { runAction { sync.download() } },
+            onClick = { runAction("正在准备下载…") { cb -> sync.download(cb) } },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("下载") }
+        if (busy) {
+            Spacer(modifier = Modifier.height(14.dp))
+            WantLinearProgressIndicator(
+                progress = { syncProgress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "${syncStage.ifBlank { "同步中…" }} (${(syncProgress * 100).toInt()}%)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
         Spacer(modifier = Modifier.height(24.dp))
     }
 }

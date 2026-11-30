@@ -342,12 +342,14 @@ class DinoxSyncService(
     suspend fun importFromBoxes(
         sourceBoxes: List<String>,
         target: ImportTarget,
+        onProgress: (current: Int, total: Int, message: String) -> Unit = { _, _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
         if (sourceBoxes.isEmpty()) {
             return@withContext Result.failure(DinoxApiException("请先选择至少一个 Dinox 卡片盒"))
         }
         val token = vault.load()
             ?: return@withContext Result.failure(DinoxApiException("尚未保存 Dinox Token，请先测试并保存"))
+        onProgress(0, 0, "正在从 Dinox 拉取所选卡片盒笔记…")
         val body = DinoxModels.listNotesBody(lastSyncIso = null, boxNames = sourceBoxes)
         val json = try {
             client.listNotes(token, body)
@@ -366,17 +368,19 @@ class DinoxSyncService(
                 ?: return@withContext Result.failure(DinoxApiException("目标卡片盒不存在，请重新选择"))
         }
         var imported = 0
-        result.notes
-            .filter { !it.isDel && it.noteId.isNotBlank() }
-            .forEach { remote ->
+        val activeNotes = result.notes.filter { !it.isDel && it.noteId.isNotBlank() }
+        val total = activeNotes.size
+        activeNotes.forEachIndexed { idx, remote ->
+            val label = remote.title.trim().ifBlank { remote.noteId.take(12) }
+            onProgress(idx + 1, total, "正在导入 (${idx + 1}/$total)：$label")
                 val merged = mergeDinoxNote(remote)
                 if (merged) {
                     val boxId = when (target) {
-                        is ImportTarget.LocalBox -> targetBox?.id ?: return@forEach
+                        is ImportTarget.LocalBox -> targetBox?.id ?: return@forEachIndexed
                         ImportTarget.FollowDinoxNames -> {
                             val name = resolveFollowBoxName(remote.zettelBoxes, sourceBoxes)
-                                ?: return@forEach
-                            notes.getBoxByName(name)?.id ?: notes.createBox(name)?.id ?: return@forEach
+                                ?: return@forEachIndexed
+                            notes.getBoxByName(name)?.id ?: notes.createBox(name)?.id ?: return@forEachIndexed
                         }
                     }
                     notes.assignNoteToBox(remote.noteId, boxId)

@@ -9,6 +9,8 @@ import com.davidzhu.wantnote.data.NoteDatabase
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.SettingsRepository
 import com.davidzhu.wantnote.sync.CloudSyncService
+import com.davidzhu.wantnote.sync.SyncCredentialVault
+import com.davidzhu.wantnote.sync.ExternalReadingAutoSyncWorker
 import com.davidzhu.wantnote.sync.dinox.DinoxAutoSyncWorker
 import com.davidzhu.wantnote.sync.dinox.DinoxBoxSyncWorker
 import com.davidzhu.wantnote.sync.dinox.DinoxSyncService
@@ -29,6 +31,7 @@ class WantNoteApplication : Application() {
     val settingsRepository by lazy { SettingsRepository(database.settingsDao()) }
     val mediaStorage by lazy { MediaStorage(this) }
     val dinoxTokenVault by lazy { DinoxTokenVault(this) }
+    val syncCredentialVault by lazy { SyncCredentialVault(this) }
     val dinoxSync by lazy {
         DinoxSyncService(
             notes = repository,
@@ -51,6 +54,9 @@ class WantNoteApplication : Application() {
             settingsRepository = settingsRepository,
             media = mediaStorage,
             dinox = dinoxSync,
+            db = database,
+            context = this,
+            credentialVault = syncCredentialVault,
         )
     }
     val backupService by lazy {
@@ -77,6 +83,7 @@ class WantNoteApplication : Application() {
         runCatching { AppStorage.migrateDatabase(this) }
         applicationScope.launch {
             settingsRepository.ensureDefault()
+            runCatching { cloudSync.migrateLegacyCredentialsToVault() }
         }
         applicationScope.launch {
             // 0.10.0：确保默认卡片盒「暂存箱」存在（幂等）。
@@ -92,6 +99,9 @@ class WantNoteApplication : Application() {
                 DinoxAutoSyncWorker.cancelLegacy(this@WantNoteApplication)
                 val rules = dinoxSync.getSyncRules()
                 DinoxBoxSyncWorker.syncAllSchedules(this@WantNoteApplication, rules)
+                val cur = settingsRepository.get()
+                ExternalReadingAutoSyncWorker.schedule(this@WantNoteApplication, ExternalReadingAutoSyncWorker.TARGET_READWISE, cur.readwiseAutoSyncMinutes)
+                ExternalReadingAutoSyncWorker.schedule(this@WantNoteApplication, ExternalReadingAutoSyncWorker.TARGET_WEREAD, cur.wereadAutoSyncMinutes)
             }
         }
         applicationScope.launch {

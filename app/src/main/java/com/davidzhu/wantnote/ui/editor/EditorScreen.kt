@@ -7,13 +7,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,9 +31,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
@@ -44,6 +55,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.StrikethroughS
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Tag
@@ -96,6 +108,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -136,23 +150,28 @@ import com.davidzhu.wantnote.ui.components.TagChip
 import com.davidzhu.wantnote.ui.components.TagColorPicker
 import com.davidzhu.wantnote.ui.theme.LocalEditorFontFamily
 import com.davidzhu.wantnote.ui.theme.LocalFontScale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import com.davidzhu.wantnote.ui.components.BoxPickerDialog
+import com.davidzhu.wantnote.ui.components.LocationPickerDialog
 import com.davidzhu.wantnote.ui.components.TagAddDialog
 import com.davidzhu.wantnote.data.NoteBoxActions
 import com.davidzhu.wantnote.data.BoxCreateResult
+
+private val editorCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 @Composable
 fun EditorScreen(
     noteId: String,
     initialMode: EditorMode = EditorMode.WYSIWYG,
-    onBack: () -> Unit,
+    onBack: (deletedBlank: Boolean) -> Unit,
 ) {
     val repository = LocalNotes.current
     val settingsRepo = LocalSettings.current
@@ -164,6 +183,8 @@ fun EditorScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     var ready by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
@@ -173,6 +194,15 @@ fun EditorScreen(
     var showAdvancedMenu by remember { mutableStateOf(false) }
     var sourceText by remember { mutableStateOf(TextFieldValue("")) }
     var focusedId by remember { mutableStateOf<String?>(null) }
+    var pendingFocusId by remember { mutableStateOf<String?>(null) }
+    var focusRequestToken by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+
+    fun requestFocusForBlock(id: String) {
+        focusedId = id
+        pendingFocusId = id
+        focusRequestToken += 1
+    }
     var noteTags by remember { mutableStateOf(listOf<Tag>()) }
     var showTagPicker by remember { mutableStateOf(false) }
     // 0.10.0 卡片盒：本会话选择的卡片盒 ID（"" = 未分配）。手动选择后立即
@@ -180,9 +210,11 @@ fun EditorScreen(
     val boxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
     val noteRow by repository.observeById(noteId).collectAsStateWithLifecycle(initialValue = null)
     var showBoxPicker by remember { mutableStateOf(false) }
+    var showLocationPicker by remember { mutableStateOf(false) }
     var showOverwriteDialog by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     val fields = remember { mutableStateMapOf<String, TextFieldValue>() }
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
 
@@ -286,7 +318,7 @@ fun EditorScreen(
         next.add(at, block)
         updateBlocks(next)
         fields[block.id] = TextFieldValue(block.text, TextRange(block.text.length))
-        if (focus) focusedId = block.id
+        if (focus) requestFocusForBlock(block.id)
     }
 
     fun newBlock(
@@ -355,23 +387,44 @@ fun EditorScreen(
         }
     }
 
-    /** 标题按钮：聚焦块在 正文 → H1..H6 → 正文 之间循环。 */
-    fun cycleHeadingLevel() {
-        if (blocks.isEmpty()) return
+    /** 0.16.5：多级标题设置（0=正文，1..6=H1..H6），同时支持所见即所得与源码模式。 */
+    fun setHeadingLevel(level: Int) {
+        val target = level.coerceIn(0, 6)
+        if (modeState.value == EditorMode.SOURCE) {
+            val value = sourceText
+            val text = value.text
+            val caret = value.selection.min.coerceIn(0, text.length)
+            val lineStart = text.lastIndexOf('\n', (caret - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+            val lineEnd = text.indexOf('\n', caret).let { if (it < 0) text.length else it }
+            val currentLine = text.substring(lineStart, lineEnd)
+            val stripped = currentLine.replace(Regex("""^ {0,3}#{1,6}[ \t]+"""), "")
+            val prefix = if (target == 0) "" else "#".repeat(target) + " "
+            val replacedLine = prefix + stripped
+            val next = text.substring(0, lineStart) + replacedLine + text.substring(lineEnd)
+            val newCaret = (lineStart + replacedLine.length).coerceIn(0, next.length)
+            sourceText = TextFieldValue(next, TextRange(newCaret))
+            return
+        }
+        if (blocks.isEmpty()) {
+            val created = if (target == 0) {
+                newBlock(BlockType.PARAGRAPH)
+            } else {
+                newBlock(BlockType.HEADING, headingLevel = target)
+            }
+            updateBlocks(listOf(created))
+            fields[created.id] = TextFieldValue("")
+            focusedId = created.id
+            return
+        }
         val index = focusedIndex()
         val current = blocks[index]
-        val next = when {
-            current.blockType != BlockType.HEADING -> 1
-            current.headingLevel < 6 -> current.headingLevel + 1
-            else -> 0
-        }
         updateBlocks(
             blocks.mapIndexed { i, block ->
                 if (i == index) {
-                    if (next == 0) {
+                    if (target == 0) {
                         block.copy(type = BlockType.PARAGRAPH.name, headingLevel = 0)
                     } else {
-                        block.copy(type = BlockType.HEADING.name, headingLevel = next)
+                        block.copy(type = BlockType.HEADING.name, headingLevel = target)
                     }
                 } else {
                     block
@@ -380,6 +433,39 @@ fun EditorScreen(
         )
         fields[current.id] = TextFieldValue(fields[current.id]?.text.orEmpty(), fields[current.id]?.selection ?: TextRange.Zero)
         focusedId = current.id
+    }
+
+    /** 0.16.5：引用工具（对应 Markdown `> ` 语法），同时支持所见即所得与源码模式。 */
+    fun insertQuote() {
+        if (modeState.value == EditorMode.SOURCE) {
+            val value = sourceText
+            val text = value.text
+            val caret = value.selection.min.coerceIn(0, text.length)
+            val lineStart = text.lastIndexOf('\n', (caret - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+            val lineEnd = text.indexOf('\n', caret).let { if (it < 0) text.length else it }
+            val currentLine = text.substring(lineStart, lineEnd)
+            val replacedLine = if (currentLine.trimStart().startsWith(">")) {
+                currentLine.replaceFirst(Regex("""^([ \t]*)>[ \t]?"""), "$1")
+            } else {
+                "> $currentLine"
+            }
+            val next = text.substring(0, lineStart) + replacedLine + text.substring(lineEnd)
+            val newCaret = (lineStart + replacedLine.length).coerceIn(0, next.length)
+            sourceText = TextFieldValue(next, TextRange(newCaret))
+            return
+        }
+        val index = focusedIndex()
+        val current = blocks.getOrNull(index)
+        if (current != null && current.blockType == BlockType.QUOTE) {
+            updateBlocks(
+                blocks.mapIndexed { i, block ->
+                    if (i == index) block.copy(type = BlockType.PARAGRAPH.name) else block
+                },
+            )
+            focusedId = current.id
+        } else {
+            addTypedBlock(BlockType.QUOTE)
+        }
     }
 
     /**
@@ -400,6 +486,7 @@ fun EditorScreen(
         val (next, lo, hi) = Markup.wrap(value.text, value.selection.min, value.selection.max, marker)
         fields[id] = TextFieldValue(next, TextRange(lo, hi))
         updateBlocks(blocks.map { if (it.id == id) it.copy(text = next) else it })
+        requestFocusForBlock(id)
     }
 
     /**
@@ -618,14 +705,13 @@ fun EditorScreen(
                 },
             )
             fields[created.id] = TextFieldValue(right, TextRange(right.length))
-            focusedId = created.id
+            requestFocusForBlock(created.id)
         } else {
             fields[block.id] = incoming
-            updateBlocks(blocks.map { if (it.id == block.id) it.copy(text = incoming.text) else it })
-            // Typing or moving the caret right after an `@` re-derives the
-            // live mention; moving out of the query (or deleting the `@`)
-            // closes the search popup. This also fires on selection-only
-            // changes, which is exactly what we want.
+            // 仅光标拖拽或选区变化时绝不重建 blocks 列表，避免 LazyColumn 重组打断拖拽光标手势。
+            if (incoming.text != block.text) {
+                updateBlocks(blocks.map { if (it.id == block.id) it.copy(text = incoming.text) else it })
+            }
             val active = NoteMentionParser.activeMention(incoming.text, incoming.selection.min)
             mention = active?.let { EditorMention(block.id, it) }
         }
@@ -683,11 +769,19 @@ fun EditorScreen(
             }
     }
 
-    LaunchedEffect(focusedId) {
-        val id = focusedId ?: return@LaunchedEffect
-        kotlinx.coroutines.yield()
-        val requester = requesters[id] ?: return@LaunchedEffect
-        runCatching { requester.requestFocus() }
+    LaunchedEffect(pendingFocusId, focusRequestToken) {
+        val id = pendingFocusId ?: return@LaunchedEffect
+        val idx = blocks.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            runCatching { listState.animateScrollToItem(idx) }
+        }
+        withFrameNanos { }
+        val requester = requesters[id]
+        if (requester != null) {
+            if (runCatching { requester.requestFocus() }.isSuccess) {
+                pendingFocusId = null
+            }
+        }
     }
 
     val charCount = if (mode == EditorMode.SOURCE) {
@@ -726,20 +820,26 @@ fun EditorScreen(
      * 保存结束后才调用（保存失败也会退出，不让用户卡在编辑器）。
      */
     fun leave() {
+        if (leaving) return
+        leaving = true
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
         if (!ready) {
-            onBack()
+            onBack(false)
             return
         }
         val titleNow = titleState.value
         val contentNow = currentContentMarkdown()
-        scope.launch {
-            try {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    repository.saveMarkdown(noteId, titleNow, contentNow)
-                    repository.deleteIfBlank(noteId)
-                }
-            } finally {
-                onBack()
+        val isBlankNow = titleNow.isBlank() && contentNow.isBlank()
+        // 先在主线程同步返回目标页面（空笔记直接回主页），再在独立 IO 作用域落盘/清理空笔记，
+        // 避免在编辑器仍在栈顶时删库或跨协程恢复触发返回栈异常退出应用。
+        onBack(isBlankNow)
+        editorCleanupScope.launch {
+            if (isBlankNow) {
+                runCatching { repository.deleteIfBlank(noteId) }
+            } else {
+                runCatching { repository.saveMarkdown(noteId, titleNow, contentNow) }
+                runCatching { repository.deleteIfBlank(noteId) }
             }
         }
     }
@@ -749,15 +849,28 @@ fun EditorScreen(
      * dialog's 「只补充空位」 choice: applies the suggestion ONLY to fields
      * that are still empty at apply time and reports what was filled.
      */
-    suspend fun runFillOnlyPass(extraMessage: String? = null) {
-        val suffix = extraMessage?.takeIf { it.isNotBlank() }?.let { "；$it" } ?: ""
+    suspend fun runFillOnlyPass(extraMessages: List<String> = emptyList()) {
+        val currentSettings = settingsRepo.get()
+        val notices = ArrayList<String>()
+        notices.addAll(extraMessages.filter { it.isNotBlank() })
+        if (!currentSettings.aiEnableTitle) notices += "AI生成标题能力已关闭"
+        if (!currentSettings.aiEnableTag) notices += "AI生成标签能力已关闭"
+        val suffix = if (notices.isEmpty()) "" else "；${notices.joinToString("，")}"
+
+        if (!currentSettings.aiEnableTitle && !currentSettings.aiEnableTag) {
+            snackbar.showSnackbar("已保存$suffix")
+            return
+        }
+
         val result = ai.suggestFillTitleTags(noteId)
         if (result.isSuccess) {
             val suggestion = result.getOrNull()
             if (suggestion != null) {
-                val fill = repository.fillEmptyTitleAndTags(noteId, suggestion.title, suggestion.tags)
+                val nextTitle = if (currentSettings.aiEnableTitle) suggestion.title else ""
+                val nextTags = if (currentSettings.aiEnableTag) suggestion.tags else emptyList()
+                val fill = repository.fillEmptyTitleAndTags(noteId, nextTitle, nextTags)
                 val latest = repository.getById(noteId)
-                if (title.isBlank() && fill.titleFilled && latest != null) {
+                if (currentSettings.aiEnableTitle && title.isBlank() && fill.titleFilled && latest != null) {
                     title = latest.title
                 }
                 noteTags = repository.getTagsForNote(noteId)
@@ -787,20 +900,21 @@ fun EditorScreen(
 
     /**
      * 0.10.0 保存时的卡片盒自动分配：仅当这篇笔记还没有任何卡片盒时触发；
-     * AI 只能从「已存在的卡片盒」里选（见 [AiService.suggestExistingBox]），
-     * 绝不新建。AI 未配置或没有合适盒时静默跳过（不阻塞保存）。
+     * 0.16.5：若「AI分配卡片盒」能力关闭，则跳过并返回「AI分配卡片盒能力已关闭」。
      */
-    suspend fun autoAssignBoxIfNeeded(): String? {
+    suspend fun autoAssignBoxIfNeeded(force: Boolean = false): String? {
+        val currentSettings = settingsRepo.get()
+        if (!currentSettings.aiEnableBox) return "AI分配卡片盒能力已关闭"
         val stored = repository.getById(noteId) ?: return null
-        if (stored.boxId.isNotBlank()) return null
+        if (!force && stored.boxId.isNotBlank()) return null
         return ai.suggestExistingBox(noteId).fold(
             onSuccess = { boxName ->
                 val box = repository.assignNoteToBoxByName(noteId, boxName)
-                if (box != null) "已自动分配到卡片盒「${box.name}」" else null
+                if (box != null) "已分配卡片盒「${box.name}」" else null
             },
             onFailure = { error ->
                 val msg = error.message.orEmpty()
-                if (msg.contains("没有找到合适的卡片盒")) "自动分配卡片盒未完成：$msg" else null
+                if (msg.contains("没有找到合适的卡片盒") || msg.contains("能力已关闭")) msg else null
             },
         )
     }
@@ -812,11 +926,7 @@ fun EditorScreen(
         scope.launch {
             repository.saveMarkdown(noteId, titleState.value, currentContentMarkdown())
             val boxMessage = autoAssignBoxIfNeeded()
-            // AI runs as a fill-only pass: each field is filled ONLY if it is
-            // still empty at apply time (checked inside one transaction), so
-            // user-written titles/tags — including changes made while the AI
-            // request was in flight — are never overwritten or clobbered.
-            runFillOnlyPass(extraMessage = boxMessage)
+            runFillOnlyPass(extraMessages = listOfNotNull(boxMessage))
             saving = false
         }
     }
@@ -825,39 +935,81 @@ fun EditorScreen(
         if (generating) return
         generating = true
         scope.launch {
-            repository.saveMarkdown(noteId, titleState.value, currentContentMarkdown())
+            val contentNow = currentContentMarkdown()
+            if (titleState.value.isBlank() && contentNow.isBlank()) {
+                snackbar.showSnackbar("请先输入笔记内容再使用 AI 自动生成")
+                generating = false
+                return@launch
+            }
+            repository.saveMarkdown(noteId, titleState.value, contentNow)
+            val currentSettings = settingsRepo.get()
+            val boxMessage = autoAssignBoxIfNeeded(force = overwrite)
             if (overwrite) {
-                // Reached only via the confirmation dialog; replaces the
-                // stored title and tags with the AI result, as the user chose.
-                ai.runOverwriteTitleTags(noteId)
+                val notices = ArrayList<String>()
+                boxMessage?.let { notices += it }
+                if (!currentSettings.aiEnableTitle) notices += "AI生成标题能力已关闭"
+                if (!currentSettings.aiEnableTag) notices += "AI生成标签能力已关闭"
+                if (!currentSettings.aiEnableTitle && !currentSettings.aiEnableTag) {
+                    snackbar.showSnackbar(notices.joinToString("；"))
+                    generating = false
+                    return@launch
+                }
+                ai.generateTitleAndTags(titleState.value, contentNow)
                     .onSuccess { suggestion ->
-                        if (suggestion.title.isNotBlank()) {
-                            title = suggestion.title.take(40)
+                        var didTitle = false
+                        var didTag = false
+                        if (currentSettings.aiEnableTitle && suggestion.title.isNotBlank()) {
+                            val nextTitle = suggestion.title.take(40)
+                            repository.updateTitle(noteId, nextTitle)
+                            title = nextTitle
+                            didTitle = true
+                        }
+                        if (currentSettings.aiEnableTag) {
+                            val tags = suggestion.tags
+                                .map { Tag.normalizePath(it) }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                            if (tags.isNotEmpty()) {
+                                repository.setNoteTagPaths(noteId, tags)
+                                didTag = true
+                            }
                         }
                         noteTags = repository.getTagsForNote(noteId)
-                        snackbar.showSnackbar("已覆盖标题和标签")
+                        val head = when {
+                            didTitle && didTag -> "AI 已生成标题与标签"
+                            didTitle -> "AI 已生成标题"
+                            didTag -> "AI 已生成标签"
+                            else -> "AI 生成完成"
+                        }
+                        val suffix = if (notices.isEmpty()) "" else "；${notices.joinToString("，")}"
+                        snackbar.showSnackbar("$head$suffix")
                     }
                     .onFailure { error ->
-                        snackbar.showSnackbar(error.message ?: "生成失败，已保留当前内容")
+                        val suffix = if (notices.isEmpty()) "" else "；${notices.joinToString("，")}"
+                        snackbar.showSnackbar((error.message ?: "生成失败，已保留当前内容") + suffix)
                     }
             } else {
-                runFillOnlyPass()
+                runFillOnlyPass(extraMessages = listOfNotNull(boxMessage))
             }
             generating = false
         }
     }
 
     /**
-     * Sparkle button: if the note already has a manual title or tags, ask the
-     * user first — nothing is overwritten without an explicit confirmed
-     * choice. Only a completely blank title/tag note regenerates directly.
+     * 0.16.0 顶栏 AI 命令按钮：一键自动生成标题、分配标签并分配卡片盒。
+     * 若笔记已有标题、标签或卡片盒，弹窗询问「只补充空位」或「覆盖重新生成」。
      */
     fun generateTitleTags() {
         if (generating) return
         scope.launch {
+            val contentNow = currentContentMarkdown()
+            if (titleState.value.isBlank() && contentNow.isBlank()) {
+                snackbar.showSnackbar("请先输入笔记内容再使用 AI 自动生成")
+                return@launch
+            }
             val note = repository.getById(noteId)
             val hasExisting = note != null &&
-                (note.title.isNotBlank() || repository.getTagsForNote(noteId).isNotEmpty())
+                (note.title.isNotBlank() || note.boxId.isNotBlank() || repository.getTagsForNote(noteId).isNotEmpty())
             if (hasExisting) {
                 showOverwriteDialog = true
             } else {
@@ -972,15 +1124,39 @@ fun EditorScreen(
                     }
                 },
                 actions = {
-                    WantTextButton(onClick = { saveExplicit() }, enabled = !saving) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                    WantTextButton(
+                        onClick = { saveExplicit() },
+                        enabled = !saving,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
                         Text("保存")
                     }
-                    IconButton(onClick = { generateTitleTags() }, enabled = !generating) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = "重新生成标题和标签")
+                    WantTextButton(
+                        onClick = { generateTitleTags() },
+                        enabled = !generating && !saving,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "AI 生成标题、标签和卡片盒",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (generating) "…" else "AI",
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
                     }
                     // 0.11.0 N16-N17：源码模式收进右上角「高级」按钮，不在主工具栏/顶栏直接露出。
                     Box {
-                        WantTextButton(onClick = { showAdvancedMenu = true }) {
+                        WantTextButton(
+                            onClick = { showAdvancedMenu = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
                             Text("高级")
                         }
                         WantDropdownMenu(
@@ -1002,6 +1178,7 @@ fun EditorScreen(
                             )
                         }
                     }
+                    }
                 },
             )
         },
@@ -1009,12 +1186,16 @@ fun EditorScreen(
             OutlineToolbar(
                 fontLabel = currentFontLabel,
                 sourceMode = mode == EditorMode.SOURCE,
-                onTags = { showTagPicker = true },
+                currentHeadingLevel = blocks.getOrNull(focusedIndex())
+                    ?.takeIf { it.blockType == BlockType.HEADING }
+                    ?.headingLevel ?: 0,
                 onAt = { showLinkPicker = true },
+                onLocation = { showLocationPicker = true },
+                onQuote = { insertQuote() },
                 onAddTask = { addTypedBlock(BlockType.TASK) },
                 onOrdered = { addTypedBlock(BlockType.ORDERED) },
                 onUnordered = { addTypedBlock(BlockType.UNORDERED) },
-                onHeading = { cycleHeadingLevel() },
+                onSelectHeading = { level -> setHeadingLevel(level) },
                 onTable = { addTypedBlock(BlockType.TABLE) },
                 onDivider = { addTypedBlock(BlockType.DIVIDER) },
                 onFontSize = { cycleFontSize() },
@@ -1036,6 +1217,11 @@ fun EditorScreen(
             )
         },
     ) { padding ->
+        val selectionColors = TextSelectionColors(
+            handleColor = MaterialTheme.colorScheme.primary,
+            backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+        )
+        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1086,6 +1272,30 @@ fun EditorScreen(
                     boxName = boxes.firstOrNull { it.id == noteRow?.boxId.orEmpty() }?.name,
                     onPick = { showBoxPicker = true },
                 )
+                val locName = noteRow?.locationName.orEmpty()
+                if (locName.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 8.dp)
+                            .clickable { showLocationPicker = true },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LocationOn,
+                            contentDescription = "位置",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = locName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (mode == EditorMode.SOURCE) {
                     // 源码模式：上半屏编辑 Markdown 源，下半屏实时预览
                     // （图片/多媒体/标题/列表/表格/缩进/引用/强调/任务/代码）。
@@ -1101,6 +1311,7 @@ fun EditorScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .weight(1f),
@@ -1112,6 +1323,11 @@ fun EditorScreen(
                                 number = orderedNumber(blocks, index),
                                 value = fieldOf(block),
                                 focusRequester = requesterOf(block.id),
+                                shouldRequestFocus = pendingFocusId == block.id,
+                                focusRequestToken = focusRequestToken,
+                                onFocusConsumed = { consumedId ->
+                                    if (pendingFocusId == consumedId) pendingFocusId = null
+                                },
                                 showPlaceholder = index == 0 && blocks.size == 1 && block.text.isEmpty() &&
                                     block.blockType == BlockType.PARAGRAPH,
                                 linkTitles = linkTitles,
@@ -1141,6 +1357,7 @@ fun EditorScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+        }
         }
     }
 
@@ -1187,6 +1404,34 @@ fun EditorScreen(
         )
     }
 
+    if (showLocationPicker) {
+        LocationPickerDialog(
+            currentLocationName = noteRow?.locationName.orEmpty(),
+            settings = settings,
+            onPick = { poi ->
+                showLocationPicker = false
+                scope.launch {
+                    repository.updateLocation(
+                        noteId = noteId,
+                        locationName = poi.displayLabel(),
+                        locationAddress = poi.address,
+                        locationLat = poi.lat,
+                        locationLng = poi.lng,
+                    )
+                    snackbar.showSnackbar("已添加位置：${poi.displayLabel()}")
+                }
+            },
+            onClear = {
+                showLocationPicker = false
+                scope.launch {
+                    repository.updateLocation(noteId, "", "", 0.0, 0.0)
+                    snackbar.showSnackbar("已清除位置")
+                }
+            },
+            onDismiss = { showLocationPicker = false },
+        )
+    }
+
     if (showBoxPicker) {
         // 与阅读态共用同一个弹窗（可搜索、无匹配可新建并归入本篇）。
         BoxPickerDialog(
@@ -1219,11 +1464,11 @@ fun EditorScreen(
     if (showOverwriteDialog) {
         WantAlertDialog(
             onDismissRequest = { showOverwriteDialog = false },
-            title = { Text("重新生成标题和标签") },
+            title = { Text("AI 生成标题、标签与卡片盒") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "这篇笔记已有标题或标签。选择应用方式：",
+                        "这篇笔记已有标题、标签或卡片盒。选择应用方式：",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     WantTextButton(onClick = {
@@ -1236,7 +1481,7 @@ fun EditorScreen(
                         showOverwriteDialog = false
                         runAiGeneration(overwrite = true)
                     }, modifier = Modifier.fillMaxWidth()) {
-                        Text("覆盖标题和标签", color = MaterialTheme.colorScheme.error)
+                        Text("重新生成并覆盖标题、标签与卡片盒", color = MaterialTheme.colorScheme.error)
                     }
                     WantTextButton(onClick = { showOverwriteDialog = false }, modifier = Modifier.fillMaxWidth()) {
                         Text("取消")
@@ -1248,604 +1493,3 @@ fun EditorScreen(
     }
 }
 
-internal fun guessedMime(path: String): String {
-    val ext = path.substringAfterLast('.', "").lowercase()
-    return when (ext) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "mp4" -> "video/mp4"
-        "webm" -> "video/webm"
-        "3gp" -> "video/3gpp"
-        "mkv" -> "video/x-matroska"
-        "pdf" -> "application/pdf"
-        "txt" -> "text/plain"
-        else -> "*/*"
-    }
-}
-
-internal fun orderedNumber(blocks: List<NoteBlock>, index: Int): Int {
-    val current = blocks.getOrNull(index) ?: return 0
-    if (current.blockType != BlockType.ORDERED) return 0
-    var count = 1
-    var cursor = index - 1
-    while (cursor >= 0) {
-        val other = blocks[cursor]
-        if (other.indent < current.indent) break
-        if (other.indent == current.indent) {
-            if (other.blockType != BlockType.ORDERED) break
-            count++
-        }
-        cursor--
-    }
-    return count
-}
-
-@Composable
-private fun OutlineBlockRow(
-    block: NoteBlock,
-    number: Int,
-    value: TextFieldValue,
-    focusRequester: FocusRequester,
-    showPlaceholder: Boolean,
-    linkTitles: Map<String, String>,
-    onFocus: () -> Unit,
-    onValueChange: (TextFieldValue) -> Unit,
-    onCheckedChange: (Boolean) -> Unit,
-    onBackspaceEmpty: () -> Unit,
-    onOpenVideo: (String) -> Unit,
-) {
-    val scale = LocalFontScale.current
-    val fontFamily = LocalEditorFontFamily.current
-    // 标题块按级别放大加粗；其他块用块级字号设置。
-    val isHeading = block.blockType == BlockType.HEADING && block.headingLevel in 1..6
-    val headingSp = when (block.headingLevel.coerceIn(1, 6)) {
-        1 -> 26
-        2 -> 22
-        3 -> 19
-        4 -> 17
-        5 -> 15
-        else -> 14
-    }
-    val baseSp = if (isHeading) headingSp else block.blockFontSize.sp
-    val fontSize = (baseSp * scale).sp
-    // Render inline Markdown (note links, emphasis, code, links) instead of
-    // the raw source, while the stored text stays exactly as typed. The
-    // transformation also fixes up caret mapping, so editing inside a
-    // collapsed `[[note:id]]` marker behaves correctly.
-    val linkColor = MaterialTheme.colorScheme.primary
-    val highlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-    val inlineTransformation = remember(linkTitles, linkColor, highlightBg) {
-        MarkdownVisual.transformation(
-            highlightColor = highlightBg,
-            linkTitles = linkTitles,
-            linkColor = linkColor,
-        )
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = (block.indent * 20).dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        when (block.blockType) {
-            BlockType.TASK -> {
-                WantCheckbox(
-                    checked = block.checked,
-                    onCheckedChange = onCheckedChange,
-                    modifier = Modifier.size(32.dp),
-                )
-            }
-            BlockType.UNORDERED -> {
-                Text(
-                    "•",
-                    modifier = Modifier.padding(top = 8.dp, end = 8.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-            BlockType.ORDERED -> {
-                Text(
-                    "$number.",
-                    modifier = Modifier
-                        .widthIn(min = 24.dp)
-                        .padding(top = 8.dp, end = 8.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-            else -> Unit
-        }
-
-        when (block.blockType) {
-            BlockType.DIVIDER -> {
-                HorizontalDivider(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
-            BlockType.IMAGE -> {
-                LocalImageBlock(path = block.mediaPath, modifier = Modifier.fillMaxWidth())
-            }
-            BlockType.VIDEO -> {
-                LocalVideoBlock(path = block.mediaPath, onOpen = { onOpenVideo(block.mediaPath) })
-            }
-            BlockType.FILE -> {
-                LocalFileBlock(path = block.mediaPath, label = block.text, onOpen = { onOpenVideo(block.mediaPath) })
-            }
-            BlockType.TABLE -> {
-                // 表格块的编辑面是原始竖线行（多行），所见即所得模式下
-                // 直接改单元格内容；渲染交给源码模式的预览面板。
-                WantSurface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = (12 * scale).sp,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                            .focusRequester(focusRequester)
-                            .onFocusChanged { if (it.isFocused) onFocus() },
-                    )
-                }
-            }
-            else -> {
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontFamily = fontFamily,
-                        fontSize = fontSize,
-                        lineHeight = (baseSp * scale * 1.5f).sp,
-                        fontWeight = if (isHeading) FontWeight.SemiBold else null,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-                    visualTransformation = inlineTransformation,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp)
-                        .focusRequester(focusRequester)
-                        .onFocusChanged { if (it.isFocused) onFocus() }
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                event.key == Key.Backspace &&
-                                value.text.isEmpty()
-                            ) {
-                                onBackspaceEmpty()
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                    decorationBox = { inner ->
-                        Box {
-                            if (value.text.isEmpty()) {
-                                Text(
-                                    if (showPlaceholder) "写点什么…不必先起标题" else "",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = fontSize,
-                                )
-                            }
-                            inner()
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalImageBlock(path: String, modifier: Modifier = Modifier) {
-    // 0.10.0：本地附件与远程 http(s) 图片统一由 NoteImage 真实渲染。
-    NoteImage(
-        path = path,
-        modifier = modifier.padding(vertical = 6.dp),
-        fallbackLabel = "图片无法显示",
-    )
-}
-
-@Composable
-private fun LocalVideoBlock(path: String, onOpen: () -> Unit) {
-    val media = LocalMedia.current
-    val file = media.fileFor(path)
-    WantSurface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(Icons.Outlined.Videocam, contentDescription = null)
-            Column {
-                Text(if (file.exists()) file.name else "本地视频", style = MaterialTheme.typography.titleSmall)
-                Text("点击用系统播放器打开", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun OutlineToolbar(
-    fontLabel: String,
-    sourceMode: Boolean,
-    onTags: () -> Unit,
-    onAt: () -> Unit,
-    onAddTask: () -> Unit,
-    onOrdered: () -> Unit,
-    onUnordered: () -> Unit,
-    onHeading: () -> Unit,
-    onTable: () -> Unit,
-    onDivider: () -> Unit,
-    onFontSize: () -> Unit,
-    onBold: () -> Unit,
-    onItalic: () -> Unit,
-    onStrike: () -> Unit,
-    onHighlight: () -> Unit,
-    onIndent: () -> Unit,
-    onOutdent: () -> Unit,
-    onImage: () -> Unit,
-    onVideo: () -> Unit,
-    onFile: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ToolButton("标签", Icons.Outlined.Tag, onTags)
-        ToolButton("@", Icons.Outlined.AlternateEmail, onAt)
-        if (!sourceMode) {
-            ToolButton("标题", Icons.Outlined.Title, onHeading)
-            ToolButton("表格", Icons.Outlined.TableChart, onTable)
-            ToolButton("任务", Icons.Outlined.CheckBox, onAddTask)
-            ToolButton("有序", Icons.Outlined.FormatListNumbered, onOrdered)
-            ToolButton("无序", Icons.AutoMirrored.Outlined.FormatListBulleted, onUnordered)
-            ToolButton("分割线", Icons.Outlined.HorizontalRule, onDivider)
-            ToolButton("字号$fontLabel", Icons.Outlined.FormatSize, onFontSize)
-            ToolButton("缩进", Icons.AutoMirrored.Outlined.FormatIndentIncrease, onIndent)
-            ToolButton("反缩进", Icons.AutoMirrored.Outlined.FormatIndentDecrease, onOutdent)
-        }
-        ToolButton("粗", Icons.Outlined.FormatBold, onBold)
-        ToolButton("斜", Icons.Outlined.FormatItalic, onItalic)
-        ToolButton("删除线", Icons.Outlined.StrikethroughS, onStrike)
-        ToolButton("高亮", Icons.Outlined.Highlight, onHighlight)
-        ToolButton("图片", Icons.Outlined.Image, onImage)
-        ToolButton("视频", Icons.Outlined.Videocam, onVideo)
-        ToolButton("文件", Icons.Outlined.AttachFile, onFile)
-    }
-}
-
-@Composable
-private fun ToolButton(label: String, icon: ImageVector, onClick: () -> Unit) {
-    WantTextButton(onClick = onClick, modifier = Modifier.padding(horizontal = 0.dp)) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        }
-    }
-}
-
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EditorTagBar(
-    tags: List<Tag>,
-    onPick: () -> Unit,
-    onRemove: (Tag) -> Unit,
-) {
-    Column(modifier = Modifier.padding(bottom = 8.dp)) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            tags.forEach { tag ->
-                TagChip(tag = tag, onRemove = { onRemove(tag) })
-            }
-            WantTextButton(onClick = onPick) {
-                Text("选择标签")
-            }
-        }
-    }
-}
-
-/** 0.10.0：编辑器里的卡片盒行——显示当前归属，点按打开选择对话框。 */
-@Composable
-private fun EditorBoxBar(
-    boxName: String?,
-    onPick: () -> Unit,
-) {
-    WantTextButton(onClick = onPick, modifier = Modifier.padding(bottom = 4.dp)) {
-        Icon(
-            Icons.Outlined.Folder,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = if (boxName.isNullOrBlank()) "卡片盒：未分配（保存时自动分配）" else "卡片盒：$boxName",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(start = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun LocalFileBlock(path: String, label: String, onOpen: () -> Unit) {
-    val media = LocalMedia.current
-    val file = media.fileFor(path)
-    WantSurface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(Icons.Outlined.AttachFile, contentDescription = null)
-            Column {
-                Text(label.ifBlank { if (file.exists()) file.name else "本地文件" }, style = MaterialTheme.typography.titleSmall)
-                Text("点击用系统应用打开", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-/** A live `@` mention tied to the block that contains it. */
-private data class EditorMention(
-    val blockId: String,
-    val mention: NoteMention,
-)
-
-/** 源码模式没有块；@ 提及用这个虚拟锚点标记「来自整篇文本」。 */
-private const val SOURCE_MENTION_ANCHOR = "__source__"
-
-/** 400ms 防抖保存的快照：模式 + 标题 + 当前模式的正文 Markdown。 */
-private data class EditorSnapshot(
-    val mode: EditorMode,
-    val title: String,
-    val content: String,
-)
-
-/**
- * 源码模式的主编辑面：上半屏整篇 Markdown 文本（等宽字体），下半屏
- * MarkdownPreview 实时预览。任务勾选、双链解析与附件打开在预览里可用。
- */
-@Composable
-private fun SourceEditorPane(
-    value: TextFieldValue,
-    onValueChange: (TextFieldValue) -> Unit,
-    editorFont: FontFamily,
-    linkTitles: Map<String, String>,
-    onOpenAttachment: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scale = LocalFontScale.current
-    Column(modifier = modifier) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                color = MaterialTheme.colorScheme.onBackground,
-                fontFamily = FontFamily.Monospace,
-                fontSize = (14 * scale).sp,
-                lineHeight = (20 * scale).sp,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 6.dp),
-            color = MaterialTheme.colorScheme.outline,
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                "预览",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        MarkdownPreview(
-            content = value.text,
-            linkTitles = linkTitles,
-            onOpenAttachment = onOpenAttachment,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        )
-    }
-}
-
-/** Title text with the first [query] match highlighted, if any. */
-private fun highlightedTitle(title: String, query: String, highlightColor: Color): AnnotatedString {
-    if (query.isEmpty()) return AnnotatedString(title)
-    val index = title.indexOf(query, ignoreCase = true)
-    if (index < 0) return AnnotatedString(title)
-    return buildAnnotatedString {
-        append(title)
-        addStyle(SpanStyle(background = highlightColor), index, index + query.length)
-    }
-}
-
-/**
- * Live search panel for a typed `@`: docked just above the editor toolbar,
- * listing matching notes with the query highlighted in each title. Picking
- * one replaces the `@query` text with a stable-ID link marker at the caret.
- */
-@Composable
-private fun MentionListPopup(
-    query: String,
-    candidates: List<Note>,
-    highlightColor: Color,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    WantSurface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(max = 232.dp),
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-        tonalElevation = 3.dp,
-        shadowElevation = 10.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (query.isEmpty()) "@" else "@$query",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                WantTextButton(onClick = onDismiss) { Text("关闭") }
-            }
-            if (candidates.isEmpty()) {
-                Text(
-                    text = if (query.isEmpty()) "还没有其他笔记可以链接" else "没有匹配「$query」的笔记",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    itemsIndexed(candidates) { _, note ->
-                        NoteCandidateRow(
-                            note = note,
-                            query = query,
-                            highlightColor = highlightColor,
-                            onClick = { onPick(note.id) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NoteCandidateRow(
-    note: Note,
-    query: String,
-    highlightColor: Color,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = highlightedTitle(SearchText.displayTitle(note), query, highlightColor),
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = Dates.formatTime(note.updatedAt),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/**
- * Toolbar 「@」 picker: recent notes first (updatedAt DESC), searchable by
- * title or body. Choosing a note inserts its stable-ID link marker at the
- * CURRENT caret of the CURRENT block.
- */
-@Composable
-private fun NoteLinkPickerDialog(
-    notes: List<Note>,
-    currentNoteId: String,
-    highlightColor: Color,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    val trimmed = query.trim()
-    val candidates = remember(notes, trimmed, currentNoteId) {
-        val pool = notes.filter { it.id != currentNoteId }
-        if (trimmed.isEmpty()) {
-            pool
-        } else {
-            pool.filter { it.title.contains(trimmed, ignoreCase = true) || it.body.contains(trimmed, ignoreCase = true) }
-        }
-    }
-    WantAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("@ 链接到笔记") },
-        text = {
-            Column {
-                WantTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = "搜索笔记",
-                    placeholder = "留空显示最近笔记",
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (candidates.isEmpty()) {
-                    Text(
-                        text = if (trimmed.isEmpty()) "还没有其他笔记可以链接" else "没有匹配「$trimmed」的笔记",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        itemsIndexed(candidates) { _, note ->
-                            NoteCandidateRow(
-                                note = note,
-                                query = trimmed,
-                                highlightColor = highlightColor,
-                                onClick = { onPick(note.id) },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            WantTextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
