@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.davidzhu.wantnote.data.NoteBox
 import com.davidzhu.wantnote.transfer.ClippedArticle
+import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
 import com.davidzhu.wantnote.transfer.WebClipperService
 import com.davidzhu.wantnote.ui.LocalMedia
 import kotlinx.coroutines.launch
@@ -58,6 +59,7 @@ fun WebClipperDialog(
     val context = LocalContext.current
     val media = LocalMedia.current
     val scope = rememberCoroutineScope()
+    val historyStore = remember(context) { WebClipperHistoryStore(context) }
 
     var urlInput by remember { mutableStateOf("") }
     var clipboardUrls by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -81,7 +83,7 @@ fun WebClipperDialog(
         val clipText = runCatching {
             cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
         }.getOrNull()
-        clipboardUrls = WebClipperService.extractUrls(clipText)
+        clipboardUrls = WebClipperService.extractUrls(clipText).filterNot { historyStore.isClipped(it) }
     }
 
     fun startClip(rawUrl: String) {
@@ -96,10 +98,12 @@ fun WebClipperDialog(
         scope.launch {
             val result = WebClipperService.clipUrl(
                 rawUrl = normalized,
-                saveLocalMedia = { bytes, ext -> media.saveBytes(bytes, ext) },
+                saveLocalStream = { input, ext, maxBytes -> media.saveStream(input, ext, maxBytes) },
             )
             clipping = false
             result.onSuccess { article ->
+                historyStore.markClipped(normalized)
+                historyStore.markClipped(article.url)
                 val chosenBox = selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id } }
                 val targetName = chosenBox?.name ?: WebClipperService.DEFAULT_CLIP_BOX_NAME
                 onClipped(article, targetName, chosenBox?.id)

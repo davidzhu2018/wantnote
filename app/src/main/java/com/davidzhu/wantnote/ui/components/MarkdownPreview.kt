@@ -144,6 +144,8 @@ fun MarkdownPreview(
                 BlockType.VIDEO -> PreviewVideo(
                     path = block.mediaPath,
                     onOpen = { onOpenAttachment(block.mediaPath) },
+                    onTranscribe = onTranscribeAudio?.let { cb -> { cb(block.mediaPath) } },
+                    isTranscribing = transcribingAudioPath == block.mediaPath,
                 )
                 BlockType.FILE -> {
                     val isAudio = SpeechToTextService.isAudioPath(block.mediaPath) ||
@@ -331,23 +333,39 @@ private fun PreviewImage(path: String) {
 }
 
 @Composable
-private fun PreviewVideo(path: String, onOpen: () -> Unit) {
+private fun PreviewVideo(
+    path: String,
+    onOpen: () -> Unit,
+    onTranscribe: (() -> Unit)? = null,
+    isTranscribing: Boolean = false,
+) {
     WantSurface(
         onClick = onOpen,
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Icon(Icons.Outlined.PlayCircle, contentDescription = null)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     "点击用系统播放器打开",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (onTranscribe != null) {
+                WantTextButton(
+                    onClick = onTranscribe,
+                    enabled = !isTranscribing,
+                ) {
+                    Text(if (isTranscribing) "转录中…" else "语音转录")
+                }
             }
         }
     }

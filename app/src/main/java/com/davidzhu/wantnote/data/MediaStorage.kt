@@ -69,6 +69,36 @@ class MediaStorage(private val context: Context) {
         return relPath
     }
 
+    /** 0.25.1：流式保存大体积音频/视频附件至媒体目录，超出 maxBytes 或为空时自动清理并返回 null。 */
+    fun saveStream(input: java.io.InputStream, extension: String, maxBytes: Long): String? {
+        val (relPath, dest) = createNewMediaFile(extension)
+        var total = 0L
+        return try {
+            dest.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        dest.delete()
+                        return null
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            if (total <= 0L) {
+                dest.delete()
+                null
+            } else {
+                relPath
+            }
+        } catch (_: Exception) {
+            runCatching { dest.delete() }
+            null
+        }
+    }
+
     private fun copyRaw(uri: Uri, extension: String): String {
         val name = "${UUID.randomUUID()}.$extension"
         val dest = File(mediaDir, name)

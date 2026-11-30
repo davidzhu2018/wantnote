@@ -284,7 +284,25 @@ fun NoteDetailScreen(
                         scope.launch {
                             try {
                                 val config = sttVault.load()
-                                when (val res = SpeechToTextService.transcribe(media.fileFor(audioPath), config)) {
+                                val targetFile = media.fileFor(audioPath)
+                                val durationMs = runCatching {
+                                    val r = android.media.MediaMetadataRetriever()
+                                    try {
+                                        r.setDataSource(targetFile.absolutePath)
+                                        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                    } finally {
+                                        runCatching { r.release() }
+                                    }
+                                }.getOrDefault(0L)
+                                val (allowed, policyHint) = SpeechToTextService.checkDurationPolicy(config.provider, durationMs)
+                                if (!allowed) {
+                                    snackbar.showSnackbar(policyHint.orEmpty())
+                                    return@launch
+                                }
+                                if (!policyHint.isNullOrBlank()) {
+                                    scope.launch { snackbar.showSnackbar(policyHint) }
+                                }
+                                when (val res = SpeechToTextService.transcribe(targetFile, config)) {
                                     is TranscriptionResult.Success -> {
                                         val latestNote = repository.getById(noteId) ?: currentNote
                                         val latestContent = repository.loadContent(latestNote)

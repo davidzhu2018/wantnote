@@ -41,6 +41,8 @@ object SpeechToTextService {
     private const val SILICONFLOW_ENDPOINT = "https://api.siliconflow.cn/v1/audio/transcriptions"
     private const val GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
     private const val ALIYUN_FREE_TRIAL_EXPIRED = 40000010
+    const val SILICONFLOW_MAX_DURATION_MS = 60L * 60L * 1000L
+    val VIDEO_EXTENSIONS: Set<String> = setOf("mp4", "webm", "mov", "mkv", "m4v", "3gp", "avi")
 
     private val ALIYUN_FALLBACK_REGIONS = listOf("cn-shanghai", "cn-beijing", "cn-shenzhen")
 
@@ -64,6 +66,32 @@ object SpeechToTextService {
     fun isAudioPath(path: String): Boolean {
         val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return ext in AUDIO_EXTENSIONS
+    }
+
+    fun isVideoPath(path: String): Boolean {
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in VIDEO_EXTENSIONS
+    }
+
+    /**
+     * 0.25.1：时长策略校验。
+     * - 硅基流动：单个音频最长支持 1 小时（超过返回错误提示，不超返回提示文案）；
+     * - 阿里云 NLS：自动 50 秒切片，不受 1 小时时长限制。
+     */
+    fun checkDurationPolicy(provider: SttProviderType, durationMs: Long): Pair<Boolean, String?> {
+        return when (provider) {
+            SttProviderType.SILICONFLOW -> {
+                if (durationMs > SILICONFLOW_MAX_DURATION_MS) {
+                    false to "当前语音转录服务商为硅基流动，单个音频最长支持 1 小时；该文件已超过 1 小时，请切换为阿里云 NLS（不受 1 小时时长限制）后再转录。"
+                } else {
+                    true to "正在使用硅基流动转录（提示：单个音频最长支持 1 小时）…"
+                }
+            }
+            SttProviderType.ALIYUN_NLS -> {
+                true to "正在使用阿里云 NLS 转录（不受 1 小时时长限制）…"
+            }
+            else -> true to null
+        }
     }
 
     /** 将文件扩展名映射为阿里云 NLS `format` 参数。 */
@@ -317,14 +345,31 @@ object SpeechToTextService {
         apiKey: String,
         providerLabel: String,
     ): TranscriptionResult {
+        var tempWav: File? = null
         return try {
+            // 若输入为视频文件（如微信视频号），先在端侧提取音轨为 16kHz 单声道 WAV 再上传转录
+            val uploadFile = if (isVideoPath(file.name)) {
+                val pcm = AudioPcmDecoder.decodeTo16kMonoPcm(file)
+                if (pcm.isEmpty()) {
+                    return TranscriptionResult.Error("未能从视频中提取到有效音轨")
+                }
+                val wav = File.createTempFile("wantnote_vid_audio_", ".wav", file.parentFile)
+                wav.outputStream().use { out ->
+                    out.write(AudioPcmDecoder.buildWavHeader(pcm.size.toLong(), AudioPcmDecoder.TARGET_SAMPLE_RATE, 1))
+                    out.write(pcm)
+                }
+                tempWav = wav
+                wav
+            } else {
+                file
+            }
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("model", model)
                 .addFormDataPart(
                     "file",
-                    file.name,
-                    file.asRequestBody("application/octet-stream".toMediaType()),
+                    uploadFile.name,
+                    uploadFile.asRequestBody("application/octet-stream".toMediaType()),
                 )
                 .build()
             val req = Request.Builder()
@@ -346,6 +391,8 @@ object SpeechToTextService {
             }
         } catch (e: Exception) {
             TranscriptionResult.Error("$providerLabel 转录出错：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            runCatching { tempWav?.delete() }
         }
     }
 

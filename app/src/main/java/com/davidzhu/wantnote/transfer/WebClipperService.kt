@@ -1,9 +1,11 @@
 package com.davidzhu.wantnote.transfer
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.InputStream
 import java.net.URI
 import java.nio.charset.Charset
 import java.text.SimpleDateFormat
@@ -21,10 +23,45 @@ data class ClippedArticle(
 )
 
 /**
- * 0.25.0：多平台网页剪藏服务与剪贴板链接提取器。
+ * 0.25.1：已剪藏链接历史记录（用于进入剪藏界面时不再重复提醒已剪藏过的剪贴板链接）。
+ */
+class WebClipperHistoryStore(context: Context) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isClipped(url: String): Boolean {
+        val key = normalizeKey(url)
+        if (key.isEmpty()) return false
+        val set = prefs.getStringSet(KEY_CLIPPED_URLS, emptySet()).orEmpty()
+        return key in set
+    }
+
+    fun markClipped(url: String) {
+        val key = normalizeKey(url)
+        if (key.isEmpty()) return
+        val next = prefs.getStringSet(KEY_CLIPPED_URLS, emptySet()).orEmpty().toMutableSet()
+        next.add(key)
+        // 控制规模上限避免无限增长
+        val trimmed = if (next.size > MAX_HISTORY) next.toList().takeLast(MAX_HISTORY).toSet() else next
+        prefs.edit().putStringSet(KEY_CLIPPED_URLS, trimmed).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "wantnote_web_clipper_history"
+        private const val KEY_CLIPPED_URLS = "clipped_urls"
+        private const val MAX_HISTORY = 500
+
+        fun normalizeKey(url: String): String {
+            return url.trim().substringBefore('#').trimEnd('/')
+        }
+    }
+}
+
+/**
+ * 0.25.1：多平台网页剪藏服务与剪贴板链接提取器。
  *
- * 支持微信公众号文章与贴图、小红书、知乎、微博、今日头条、百度百家号、搜狐、酷安、
- * 豆瓣、少数派（自动携带对应平台 Referer 绕过防盗链），并支持抓取页面内的图片、音频与视频附件。
+ * 支持流式落盘大体积小宇宙音频（最高 120MB）与微信视频号视频（最高 150MB），
+ * 覆盖微信公众号文章/语音/贴图、微信视频号、小宇宙、小红书、知乎、微博、头条、百家号、搜狐、酷安、豆瓣、少数派。
  */
 object WebClipperService {
     const val DEFAULT_CLIP_BOX_NAME = "剪藏"
@@ -37,13 +74,13 @@ object WebClipperService {
     private const val MAX_IMAGES_PER_CLIP = 40
     private const val MAX_AUDIO_PER_CLIP = 10
     private const val MAX_VIDEO_PER_CLIP = 6
-    private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
-    private const val MAX_AUDIO_BYTES = 30 * 1024 * 1024
-    private const val MAX_VIDEO_BYTES = 45 * 1024 * 1024
+    private const val MAX_IMAGE_BYTES = 12L * 1024 * 1024
+    private const val MAX_AUDIO_BYTES = 120L * 1024 * 1024
+    private const val MAX_VIDEO_BYTES = 150L * 1024 * 1024
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -78,12 +115,12 @@ object WebClipperService {
     }
 
     /**
-     * 抓取并解析网页；传入 [saveLocalMedia] 后自动携带目标平台防盗链 Referer
-     * 下载文章内图片、音频与视频并保存为本机媒体附件。
+     * 抓取并解析网页；传入 [saveLocalStream] 后通过流式下载落盘图片、小宇宙音频、微信语音与视频号视频，
+     * 避免大体积音频/视频占用过多内存。
      */
     suspend fun clipUrl(
         rawUrl: String,
-        saveLocalMedia: ((bytes: ByteArray, ext: String) -> String)? = null,
+        saveLocalStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = null,
     ): Result<ClippedArticle> = withContext(Dispatchers.IO) {
         runCatching {
             val url = normalizeUrl(rawUrl) ?: throw IllegalArgumentException("请输入有效的网页链接（http/https）")
@@ -103,12 +140,12 @@ object WebClipperService {
                 val html = String(bytes, charset)
                 val finalUrl = resp.request.url.toString()
 
-                val imgResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                val imgResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->
                         cache[mediaUrl] ?: if (count < MAX_IMAGES_PER_CLIP) {
-                            downloadBinaryLocally(
+                            downloadStreamLocally(
                                 mediaUrl = mediaUrl,
                                 pageUrl = finalUrl,
                                 maxBytes = MAX_IMAGE_BYTES,
@@ -125,12 +162,12 @@ object WebClipperService {
                     }
                 }
 
-                val audioResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                val audioResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->
                         cache[mediaUrl] ?: if (count < MAX_AUDIO_PER_CLIP) {
-                            downloadBinaryLocally(
+                            downloadStreamLocally(
                                 mediaUrl = mediaUrl,
                                 pageUrl = finalUrl,
                                 maxBytes = MAX_AUDIO_BYTES,
@@ -147,12 +184,12 @@ object WebClipperService {
                     }
                 }
 
-                val videoResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                val videoResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->
                         cache[mediaUrl] ?: if (count < MAX_VIDEO_PER_CLIP) {
-                            downloadBinaryLocally(
+                            downloadStreamLocally(
                                 mediaUrl = mediaUrl,
                                 pageUrl = finalUrl,
                                 maxBytes = MAX_VIDEO_BYTES,
@@ -180,13 +217,13 @@ object WebClipperService {
         }
     }
 
-    private fun downloadBinaryLocally(
+    private fun downloadStreamLocally(
         mediaUrl: String,
         pageUrl: String,
-        maxBytes: Int,
+        maxBytes: Long,
         accept: String,
         extGuesser: (url: String, contentType: String?) -> String,
-        saver: (bytes: ByteArray, ext: String) -> String,
+        saver: (input: InputStream, ext: String, maxBytes: Long) -> String?,
     ): String? {
         return runCatching {
             val referer = WebClipperPlatformParsers.refererForMedia(mediaUrl, pageUrl)
@@ -200,10 +237,9 @@ object WebClipperService {
                 if (!resp.isSuccessful) return null
                 val contentLength = resp.header("Content-Length")?.toLongOrNull()
                 if (contentLength != null && contentLength > maxBytes) return null
-                val bytes = resp.body?.bytes() ?: return null
-                if (bytes.isEmpty() || bytes.size > maxBytes) return null
+                val bodyStream = resp.body?.byteStream() ?: return null
                 val ext = extGuesser(mediaUrl, resp.header("Content-Type"))
-                saver(bytes, ext)
+                saver(bodyStream, ext, maxBytes)
             }
         }.getOrNull()
     }
@@ -315,11 +351,6 @@ object WebClipperService {
         ).trim()
 
         val extras = buildString {
-            platform.extraImageUrls
-                .mapNotNull { resolveUrl(url, it) }
-                .filter { it !in seenImages }
-                .forEach { append(emitImage(it, "图片")) }
-
             platform.extraAudioUrls
                 .mapNotNull { (u, lbl) -> resolveUrl(url, u)?.let { it to lbl } }
                 .filter { it.first !in seenAudios }
@@ -329,18 +360,25 @@ object WebClipperService {
                 .mapNotNull { resolveUrl(url, it) }
                 .filter { it !in seenVideos }
                 .forEach { append(emitVideo(it)) }
+
+            platform.extraImageUrls
+                .mapNotNull { resolveUrl(url, it) }
+                .filter { it !in seenImages }
+                .forEach { append(emitImage(it, "图片")) }
         }.trim()
 
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))
         val fullMarkdown = buildString {
             append("> 来源：[").append(url).append("](").append(url).append(")\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
-            if (bodyMd.isNotBlank()) {
-                append(bodyMd)
-            }
-            if (extras.isNotBlank()) {
-                if (bodyMd.isNotBlank()) append("\n\n")
+            if (extras.isNotBlank() && bodyMd.isBlank()) {
                 append(extras)
+            } else {
+                if (bodyMd.isNotBlank()) append(bodyMd)
+                if (extras.isNotBlank()) {
+                    if (bodyMd.isNotBlank()) append("\n\n")
+                    append(extras)
+                }
             }
             if (bodyMd.isBlank() && extras.isBlank()) {
                 append("（未能从该网页提取到正文内容，可点击上方来源链接查看原文。）")
@@ -418,13 +456,11 @@ object WebClipperService {
         return body ?: cleaned
     }
 
-    /** 按标签深度配对提取 `<div ... id="<id>" ...>...</div>` 内部完整 HTML。 */
     internal fun extractDivById(html: String, id: String): String? {
         val openPattern = Regex("""<div\b[^>]*\bid=["']${Regex.escape(id)}["'][^>]*>""", RegexOption.IGNORE_CASE)
         return extractBalancedDiv(html, openPattern)
     }
 
-    /** 按标签深度配对提取 `<div ... class="...<className>..." ...>...</div>` 内部完整 HTML。 */
     internal fun extractDivByClass(html: String, className: String): String? {
         val openPattern = Regex(
             """<div\b[^>]*\bclass=["'][^"']*\b${Regex.escape(className)}[^"']*["'][^>]*>""",
@@ -463,7 +499,6 @@ object WebClipperService {
     ): String {
         var text = html
 
-        // Audio tags (<audio src="..."> or <audio><source src="..."></audio>)
         text = text.replace(
             Regex("""<audio\b[^>]*>.*?</audio>|<audio\b[^>]*/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         ) { match ->
@@ -479,7 +514,6 @@ object WebClipperService {
             }
         }
 
-        // Video tags (<video src="..."> or <video><source src="..."></video>)
         text = text.replace(
             Regex("""<video\b[^>]*>.*?</video>|<video\b[^>]*/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         ) { match ->
@@ -489,7 +523,6 @@ object WebClipperService {
             if (resolved != null) onVideo(resolved) else ""
         }
 
-        // Images (支持微信/知乎/少数派等 data-src / data-original / data-actualsrc / src)
         text = text.replace(
             Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE),
         ) { match ->
@@ -508,14 +541,12 @@ object WebClipperService {
             }
         }
 
-        // Headings
         for (level in 1..6) {
             val prefix = "#".repeat(level)
             text = text.replace(
                 Regex("""<h$level\b[^>]*>(.*?)</h$level>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
             ) { "\n\n$prefix ${stripTags(it.groupValues[1]).trim()}\n\n" }
         }
-        // Links
         text = text.replace(
             Regex("""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         ) {
@@ -527,7 +558,6 @@ object WebClipperService {
                 label
             }
         }
-        // Blockquotes & list items & paragraphs & breaks
         text = text.replace(
             Regex("""<blockquote\b[^>]*>(.*?)</blockquote>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         ) { "\n\n> ${stripTags(it.groupValues[1]).trim().replace("\n", "\n> ")}\n\n" }

@@ -1,6 +1,9 @@
 package com.davidzhu.wantnote.update
 
+import com.davidzhu.wantnote.audio.SpeechToTextService
+import com.davidzhu.wantnote.audio.SttProviderType
 import com.davidzhu.wantnote.data.MediaStorage
+import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
 import com.davidzhu.wantnote.transfer.WebClipperPlatformParsers
 import com.davidzhu.wantnote.transfer.WebClipperService
 import org.junit.Assert.assertEquals
@@ -129,5 +132,78 @@ class V025FeaturesTest {
         assertTrue(sspai.markdown.contains("![图片](media/sspai_hero.png)"))
         assertTrue(sspai.markdown.contains("[[file:media/sspai_pod.mp3|播客片段]]"))
         assertTrue(sspai.markdown.contains("[视频](media/sspai_demo.mp4)"))
+    }
+
+    @Test
+    fun webClipper_extractsWeChatJsVoiceXiaoyuzhouAndWeChatChannels() {
+        // 1. 微信 JS voice_encode_fileid
+        val wxJsVoice = """
+            <html><head><title>微信语音文章</title></head><body>
+              <div id="js_content"><p>听一下这段语音</p></div>
+              <script>var voice_in_appmsg = { voice_encode_fileid: 'MjM5OTAxMjM0NTY=' };</script>
+            </body></html>
+        """.trimIndent()
+        val wxRes = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://mp.weixin.qq.com/s/voice1",
+            html = wxJsVoice,
+            resolveAudioPath = { "media/wx_v1.mp3" },
+        )
+        assertEquals(1, wxRes.audioCount)
+        assertTrue(wxRes.markdown.contains("[[file:media/wx_v1.mp3|微信语音.mp3]]"))
+
+        // 2. 小宇宙播客单集
+        val xyzHtml = """
+            <html><head><meta property="og:title" content="小宇宙播客测试" /></head><body>
+              <script id="__NEXT_DATA__" type="application/json">
+                {"props":{"pageProps":{"episode":{"title":"第100期：AI 笔记革命","shownotes":"<p>本期节目讨论笔记工具演进。</p>","enclosure":{"url":"https://media.xyzcdn.net/ep100.m4a"}}}}}
+              </script>
+            </body></html>
+        """.trimIndent()
+        val xyzRes = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaoyuzhoufm.com/episode/abc123",
+            html = xyzHtml,
+            resolveAudioPath = { "media/xyz_ep100.m4a" },
+        )
+        assertEquals("第100期：AI 笔记革命", xyzRes.title)
+        assertEquals(1, xyzRes.audioCount)
+        assertTrue(xyzRes.markdown.contains("[[file:media/xyz_ep100.m4a|第100期：AI 笔记革命.m4a]]"))
+        assertTrue(xyzRes.markdown.contains("本期节目讨论笔记工具演进。"))
+
+        // 3. 微信视频号
+        val chHtml = """
+            <html><head>
+              <meta property="og:title" content="视频号干货分享" />
+              <meta property="og:description" content="三分钟讲清效率工作流" />
+              <meta property="og:video" content="https://finder.video.qq.com/251/demo.mp4" />
+            </head><body></body></html>
+        """.trimIndent()
+        val chRes = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://channels.weixin.qq.com/web/pages/feed?id=1",
+            html = chHtml,
+            resolveVideoPath = { "media/channels_1.mp4" },
+        )
+        assertEquals("视频号干货分享", chRes.title)
+        assertEquals(1, chRes.videoCount)
+        assertTrue(chRes.markdown.contains("[视频](media/channels_1.mp4)"))
+    }
+
+    @Test
+    fun sttDurationPolicy_andClipperHistoryNormalization() {
+        val (sfOk30m, sfHint30m) = SpeechToTextService.checkDurationPolicy(SttProviderType.SILICONFLOW, 30L * 60 * 1000)
+        assertTrue(sfOk30m)
+        assertTrue(sfHint30m!!.contains("1 小时"))
+
+        val (sfOk65m, sfErr65m) = SpeechToTextService.checkDurationPolicy(SttProviderType.SILICONFLOW, 65L * 60 * 1000)
+        assertFalse(sfOk65m)
+        assertTrue(sfErr65m!!.contains("阿里云 NLS"))
+
+        val (aliOk120m, aliHint) = SpeechToTextService.checkDurationPolicy(SttProviderType.ALIYUN_NLS, 120L * 60 * 1000)
+        assertTrue(aliOk120m)
+        assertTrue(aliHint!!.contains("不受 1 小时"))
+
+        assertEquals(
+            "https://mp.weixin.qq.com/s/abc",
+            WebClipperHistoryStore.normalizeKey("https://mp.weixin.qq.com/s/abc/#wechat_redirect"),
+        )
     }
 }

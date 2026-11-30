@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.1",
+            date = "2026-11-30",
+            items = listOf(
+                "修复微信公众号语音剪藏失败问题：同时解析跨行 <mpvoice>/<mp-common-mpaudio> 标签与 JS voice_in_appmsg 中的 voice_encode_fileid，并通过流式下载将语音落盘内嵌。",
+                "新增支持小宇宙播客音频与微信视频号视频剪藏，并为视频卡片新增手动「语音转录」按钮；转录时若服务商为硅基流动会提示单个音频最长支持 1 小时，阿里云 NLS 则支持自动分片、不受 1 小时时长限制。",
+                "新增已剪藏链接历史记录：进入剪藏界面时自动过滤已剪藏过的剪贴板链接，不再重复弹出提醒。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.0",
             date = "2026-11-30",
             items = listOf(

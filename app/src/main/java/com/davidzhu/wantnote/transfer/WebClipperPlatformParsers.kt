@@ -2,6 +2,7 @@ package com.davidzhu.wantnote.transfer
 
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.Locale
 
 internal data class PlatformExtractResult(
@@ -13,10 +14,10 @@ internal data class PlatformExtractResult(
 )
 
 /**
- * 0.25.0：多平台网页剪藏适配与防盗链 Referer 规则。
+ * 0.25.1：多平台网页剪藏适配与防盗链 Referer 规则。
  *
- * 覆盖：微信公众号文章、微信公众号贴图（小绿书/图片消息）、小红书、知乎、微博、
- * 今日头条、百度百家号、搜狐、酷安、豆瓣、少数派（防盗链），以及音视频直链提取。
+ * 覆盖：微信公众号文章（含语音修复）、微信公众号贴图（小绿书）、微信视频号、小宇宙播客、
+ * 小红书、知乎、微博、今日头条、百度百家号、搜狐、酷安、豆瓣、少数派（防盗链）。
  */
 internal object WebClipperPlatformParsers {
 
@@ -26,6 +27,10 @@ internal object WebClipperPlatformParsers {
         val pageHost = runCatching { URI(pageUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
         return when {
             "sspai.com" in host || "sspai.com" in pageHost -> "https://sspai.com/"
+            "xyzcdn.net" in host || "xiaoyuzhoufm.com" in pageHost || "xyzfm.link" in pageHost ->
+                "https://www.xiaoyuzhoufm.com/"
+            "finder.video.qq.com" in host || "channels.weixin.qq.com" in pageHost ->
+                "https://channels.weixin.qq.com/"
             "qpic.cn" in host || "qlogo.cn" in host || "wx.qq.com" in host || "mp.weixin.qq.com" in pageHost ->
                 "https://mp.weixin.qq.com/"
             "zhimg.com" in host || "zhihu.com" in pageHost -> "https://www.zhihu.com/"
@@ -47,6 +52,10 @@ internal object WebClipperPlatformParsers {
     fun extractPlatformSpecific(url: String, rawHtml: String, cleanedHtml: String): PlatformExtractResult {
         val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
         return when {
+            "xiaoyuzhoufm.com" in host || "xyzfm.link" in host -> extractXiaoyuzhou(rawHtml, cleanedHtml)
+            "channels.weixin.qq.com" in host || "finder.video.qq.com" in host ||
+                ("weixin.qq.com" in host && "/sph/" in url.lowercase(Locale.ROOT)) ->
+                extractWeChatChannels(rawHtml, cleanedHtml)
             "mp.weixin.qq.com" in host -> extractWeChat(rawHtml, cleanedHtml)
             "xiaohongshu.com" in host || "xhslink.com" in host -> extractXiaohongshu(rawHtml, cleanedHtml)
             "zhihu.com" in host -> extractZhihu(cleanedHtml)
@@ -61,13 +70,126 @@ internal object WebClipperPlatformParsers {
         }
     }
 
+    /** 小宇宙播客单集：从 __NEXT_DATA__ 与 og:audio 提取音频、封面、标题与 Shownotes。 */
+    private fun extractXiaoyuzhou(rawHtml: String, cleanedHtml: String): PlatformExtractResult {
+        val images = mutableListOf<String>()
+        val audios = mutableListOf<Pair<String, String>>()
+        var title: String? = null
+        var shownotesHtml: String? = null
+
+        val nextData = Regex(
+            """<script[^>]+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        ).find(rawHtml)?.groupValues?.get(1)
+
+        if (!nextData.isNullOrBlank()) {
+            title = Regex(""""title"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(nextData)?.groupValues?.get(1)
+                ?.let(::unescapeJsString)?.takeIf { it.isNotBlank() }
+            shownotesHtml = Regex(""""shownotes"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(nextData)?.groupValues?.get(1)
+                ?.let(::unescapeJsString)?.takeIf { it.isNotBlank() }
+            if (shownotesHtml.isNullOrBlank()) {
+                shownotesHtml = Regex(""""description"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(nextData)?.groupValues?.get(1)
+                    ?.let(::unescapeJsString)?.takeIf { it.isNotBlank() }
+                    ?.let { "<p>${it.replace("\n", "<br/>")}</p>" }
+            }
+            val enclosureUrl = Regex(""""enclosure"\s*:\s*\{[^}]*"url"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(nextData)
+                ?.groupValues?.get(1)?.let(::unescapeJsString)
+            if (!enclosureUrl.isNullOrBlank() && enclosureUrl.startsWith("http")) {
+                val ext = enclosureUrl.substringBefore('?').substringAfterLast('.', "m4a").lowercase(Locale.ROOT)
+                val safeExt = if (ext in setOf("m4a", "mp3", "aac", "wav", "ogg")) ext else "m4a"
+                val label = (title ?: "小宇宙播客").take(40) + ".$safeExt"
+                audios += (enclosureUrl to label)
+            }
+            Regex(""""(?:picUrl|largePicUrl|middlePicUrl)"\s*:\s*"(https?://[^"]+)"""")
+                .find(nextData)?.groupValues?.get(1)?.let(::unescapeJsString)?.let { images += it }
+        }
+
+        // 兜底：og:audio / og:image / og:description
+        if (audios.isEmpty()) {
+            val ogAudio = Regex(
+                """<meta[^>]+(?:property|name)=["']og:audio["'][^>]+content=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE,
+            ).find(rawHtml)?.groupValues?.get(1)?.let(WebClipperService::decodeEntities)?.trim()
+            if (!ogAudio.isNullOrBlank() && ogAudio.startsWith("http")) {
+                val ext = ogAudio.substringBefore('?').substringAfterLast('.', "m4a").lowercase(Locale.ROOT)
+                val safeExt = if (ext in setOf("m4a", "mp3", "aac", "wav", "ogg")) ext else "m4a"
+                val label = (title ?: "小宇宙播客").take(40) + ".$safeExt"
+                audios += (ogAudio to label)
+            }
+        }
+        if (images.isEmpty()) {
+            Regex("""<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(rawHtml)?.groupValues?.get(1)?.trim()?.takeIf { it.startsWith("http") }?.let { images += it }
+        }
+        if (shownotesHtml.isNullOrBlank()) {
+            shownotesHtml = Regex("""<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(rawHtml)?.groupValues?.get(1)?.let { "<p>$it</p>" }
+                ?: WebClipperService.extractDivByClass(cleanedHtml, "shownotes")
+        }
+
+        return PlatformExtractResult(
+            title = title,
+            contentHtml = shownotesHtml,
+            extraImageUrls = images.distinct(),
+            extraAudioUrls = audios.distinctBy { it.first },
+        )
+    }
+
+    /** 微信视频号分享页提取视频直链、封面与文案。 */
+    private fun extractWeChatChannels(rawHtml: String, cleanedHtml: String): PlatformExtractResult {
+        val images = mutableListOf<String>()
+        val videos = mutableListOf<String>()
+        var title: String? = null
+        var desc: String? = null
+
+        title = Regex("""<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(rawHtml)?.groupValues?.get(1)?.let(WebClipperService::decodeEntities)?.trim()
+        desc = Regex("""<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(rawHtml)?.groupValues?.get(1)?.let(WebClipperService::decodeEntities)?.trim()
+
+        // 提取视频直链：finder.video.qq.com / og:video / video_url / mp4
+        Regex("""<meta[^>]+(?:property|name)=["']og:video(?::url|:secure_url)?["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml)
+            .map { WebClipperService.decodeEntities(it.groupValues[1]).trim() }
+            .filter { it.startsWith("http") }
+            .forEach { videos += it }
+
+        Regex("""['"](https?:\\?/\\?/(?:finder\.video\.qq\.com|mpvideo\.qpic\.cn)[^'"\s]+)['"]""")
+            .findAll(rawHtml)
+            .map { unescapeJsString(it.groupValues[1]) }
+            .filter { it.startsWith("http") }
+            .forEach { videos += it }
+
+        Regex(""""(?:video_url|videoUrl|url)"\s*:\s*"(https?:\\?/\\?/[^"]+\.mp4[^"]*)"""")
+            .findAll(rawHtml)
+            .map { unescapeJsString(it.groupValues[1]) }
+            .forEach { videos += it }
+
+        Regex("""<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml)
+            .map { WebClipperService.decodeEntities(it.groupValues[1]).trim() }
+            .filter { it.startsWith("http") }
+            .forEach { images += it }
+
+        val contentHtml = desc?.takeIf { it.isNotBlank() }?.let { "<p>${it.replace("\n", "<br/>")}</p>" }
+            ?: WebClipperService.extractDivByClass(cleanedHtml, "finder-desc")
+
+        return PlatformExtractResult(
+            title = title ?: "微信视频号",
+            contentHtml = contentHtml,
+            extraImageUrls = images.distinct(),
+            extraVideoUrls = videos.distinct(),
+        )
+    }
+
+    /** 微信公众号文章、贴图（小绿书）、内嵌语音与内嵌视频号。 */
     private fun extractWeChat(rawHtml: String, cleanedHtml: String): PlatformExtractResult {
         val jsContent = WebClipperService.extractDivById(cleanedHtml, "js_content")
         val extraImages = mutableListOf<String>()
         val extraAudios = mutableListOf<Pair<String, String>>()
         val extraVideos = mutableListOf<String>()
 
-        // 1. 微信公众号贴图（小绿书 / 图片消息）：图片列表存在 window.picture_page_info_list 或 cdn_url 中
+        // 1. 微信公众号贴图（小绿书 / 图片消息）
         val picListBlock = Regex(
             """picture_page_info_list\s*=\s*\[(.*?)]\s*\.slice|picture_page_info_list\s*=\s*\[(.*?)]\s*;""",
             setOf(RegexOption.DOT_MATCHES_ALL),
@@ -79,7 +201,6 @@ internal object WebClipperPlatformParsers {
                 .filter { it.startsWith("http") }
                 .forEach { extraImages += it }
         }
-        // 兜底：部分贴图页只有 msg_cdn_url 或 share_imageinfo
         if (extraImages.isEmpty() && jsContent.isNullOrBlank()) {
             Regex("""(?:cdn_url|msg_cdn_url)\s*[:=]\s*['"](https?://mmbiz\.qpic\.cn[^'"]+)['"]""")
                 .findAll(rawHtml)
@@ -87,27 +208,49 @@ internal object WebClipperPlatformParsers {
                 .forEach { extraImages += it }
         }
 
-        // 2. 微信公众号内嵌音频 (<mpvoice> / <mp-common-mpaudio> 的 voice_encode_fileid)
-        Regex("""<mp(?:-common-mpaudio|voice)\b[^>]*>""", RegexOption.IGNORE_CASE)
+        // 2. 微信公众号内嵌语音修复：同时扫描 <mpvoice>/<mp-common-mpaudio>（支持跨行属性）与 JS voice_in_appmsg
+        val seenVoiceIds = mutableSetOf<String>()
+        fun registerVoice(rawId: String, rawName: String?) {
+            val cleanId = unescapeJsString(rawId).trim()
+            if (cleanId.isEmpty() || !seenVoiceIds.add(cleanId)) return
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val baseName = rawName?.let(::unescapeJsString)?.trim().orEmpty().ifBlank { "微信语音" }
+            val audioName = if (baseName.endsWith(".mp3", ignoreCase = true)) baseName else "$baseName.mp3"
+            extraAudios += ("https://res.wx.qq.com/voice/getvoice?mediaid=$encodedId" to audioName)
+        }
+
+        Regex("""<mp(?:-common-mpaudio|voice)\b[^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .findAll(rawHtml)
             .forEach { m ->
                 val tag = m.value
-                val fileId = WebClipperService.extractHtmlAttr(tag, "voice_encode_fileid")?.trim()
-                if (!fileId.isNullOrEmpty()) {
+                val fileId = WebClipperService.extractHtmlAttr(tag, "voice_encode_fileid")
+                if (!fileId.isNullOrBlank()) {
                     val name = WebClipperService.extractHtmlAttr(tag, "name")
-                        ?.let(WebClipperService::decodeEntities)
-                        ?.trim()
-                        .orEmpty()
-                        .ifBlank { "微信语音.mp3" }
-                    val audioName = if (name.endsWith(".mp3", ignoreCase = true)) name else "$name.mp3"
-                    extraAudios += ("https://res.wx.qq.com/voice/getvoice?mediaid=$fileId" to audioName)
+                        ?: WebClipperService.extractHtmlAttr(tag, "title")
+                    registerVoice(fileId, name)
+                }
+            }
+        // JS 对象里的 voice_encode_fileid（如 voice_in_appmsg / appmsg_voice_info）
+        Regex("""["']?voice_encode_fileid["']?\s*[:=]\s*(?:JsDecode\()?['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml)
+            .forEach { m ->
+                registerVoice(m.groupValues[1], null)
+            }
+        // 直接出现的 res.wx.qq.com/voice/getvoice 链接
+        Regex("""(https?://res\.wx\.qq\.com/voice/getvoice\?mediaid=[A-Za-z0-9_%+=-]+)""")
+            .findAll(rawHtml)
+            .forEach { m ->
+                val u = unescapeJsString(m.groupValues[1])
+                if (extraAudios.none { it.first == u }) {
+                    extraAudios += (u to "微信语音.mp3")
                 }
             }
 
-        // 3. 微信公众号视频直链（若有 mpvideo url）
-        Regex("""['"](https?://mpvideo\.qpic\.cn/[^'"]+\.mp4[^'"]*)['"]""")
+        // 3. 微信公众号内嵌视频 / 视频号直链
+        Regex("""['"](https?:\\?/\\?/(?:mpvideo\.qpic\.cn|finder\.video\.qq\.com)/[^'"\s]+)['"]""")
             .findAll(rawHtml)
             .map { unescapeJsString(it.groupValues[1]) }
+            .filter { it.startsWith("http") }
             .forEach { extraVideos += it }
 
         val descHtml = if (jsContent.isNullOrBlank()) {

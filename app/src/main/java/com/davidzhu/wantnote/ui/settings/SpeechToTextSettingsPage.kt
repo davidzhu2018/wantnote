@@ -185,7 +185,7 @@ fun SpeechToTextSettingsPage(
             SttProviderType.SILICONFLOW -> {
                 SectionTitle("硅基流动 SiliconFlow（免费推荐 · 国内直连）")
                 Text(
-                    text = "内置阿里开源 FunAudioLLM/SenseVoiceSmall 模型，免费额度充裕、国内直连无需代理，支持最长 1 小时音频。在 cloud.siliconflow.cn 获取 API Key 即可使用。",
+                    text = "内置阿里开源 FunAudioLLM/SenseVoiceSmall 模型，免费额度充裕、国内直连无需代理（提示：单个音频最长支持 1 小时）。在 cloud.siliconflow.cn 获取 API Key 即可使用。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -277,7 +277,7 @@ fun SpeechToTextSettingsPage(
             SttProviderType.ALIYUN_NLS -> {
                 SectionTitle("阿里云 NLS（智能语音交互）配置")
                 Text(
-                    text = "请确认控制台已开通「一句话识别」商用版（与实时/录音文件识别分开计费），并选择与项目一致的地域。遇到 40000010 时应用也会自动尝试上海/北京/深圳网关。",
+                    text = "支持自动分片转录，不受 1 小时时长限制。请确认控制台已开通「一句话识别」商用版（与实时/录音文件识别分开计费），并选择与项目一致的地域。遇到 40000010 时应用也会自动尝试上海/北京/深圳网关。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
