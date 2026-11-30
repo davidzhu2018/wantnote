@@ -208,15 +208,8 @@ internal object WebClipperPlatformParsers {
             setOf(RegexOption.DOT_MATCHES_ALL),
         ).find(rawHtml)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
         if (!picListBlock.isNullOrBlank()) {
-            // 0.26.1：剔除 watermark_info / 带水印字段，避免每张图重复出现无水印+带水印两份
-            val cleanPicBlock = picListBlock
-                .replace(Regex("""watermark_info\s*:\s*\{[^{}]*}""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
-                .replace(Regex("""(?:cdn_url_with_watermark|watermark_cdn_url|watermark_url)\s*:\s*(?:JsDecode\()?['"][^'"]+['"]\)?""", RegexOption.IGNORE_CASE), "")
-            Regex("""(?<![A-Za-z0-9_])cdn_url\s*:\s*(?:JsDecode\()?['"]([^'"]+)['"]""")
-                .findAll(cleanPicBlock)
-                .map { unescapeJsString(it.groupValues[1]) }
-                .filter { it.startsWith("http") }
-                .forEach { extraImages += it }
+            // 0.26.3：按大括号嵌套深度逐个解析顶层图集 item，仅取 depth==1 的主 cdn_url，彻底跳过 watermark_info 等嵌套水印图
+            extraImages += extractWeChatPictureListUrls(picListBlock)
         }
         if (extraImages.isEmpty() && jsContent.isNullOrBlank()) {
             Regex("""(?:cdn_url|msg_cdn_url)\s*[:=]\s*['"](https?://mmbiz\.qpic\.cn[^'"]+)['"]""")
@@ -482,6 +475,81 @@ internal object WebClipperPlatformParsers {
      * 小红书同一张图在 __INITIAL_STATE__ 中常同时出现无水印（nd_prv / urlPre）与带水印（nd_dft / urlDefault）两份，
      * 按图片核心资产 ID 分组后优先保留无水印版本，每张图仅保留 1 份。
      */
+    /**
+     * 0.26.3：按大括号深度提取小绿书 picture_page_info_list 每个顶层对象的主 cdn_url（depth == 1），
+     * 彻底避免 watermark_info 等嵌套子对象中的水印图被重复抓取（即使 watermark_info 内还有多层大括号）。
+     */
+    internal fun extractWeChatPictureListUrls(picListBlock: String): List<String> {
+        val result = mutableListOf<String>()
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var itemStart = -1
+
+        val topLevelObjects = mutableListOf<String>()
+        val topLevelCdnUrlOnly = mutableListOf<String>()
+        val topChars = StringBuilder()
+
+        for (i in picListBlock.indices) {
+            val c = picListBlock[i]
+            if (escaped) {
+                if (depth == 1) topChars.append(c)
+                escaped = false
+                continue
+            }
+            if ((inSingle || inDouble) && c == '\\') {
+                if (depth == 1) topChars.append(c)
+                escaped = true
+                continue
+            }
+            if (!inDouble && c == '\'') {
+                inSingle = !inSingle
+                if (depth == 1) topChars.append(c)
+                continue
+            }
+            if (!inSingle && c == '"') {
+                inDouble = !inDouble
+                if (depth == 1) topChars.append(c)
+                continue
+            }
+            if (inSingle || inDouble) {
+                if (depth == 1) topChars.append(c)
+                continue
+            }
+            when (c) {
+                '{' -> {
+                    depth += 1
+                    if (depth == 1) {
+                        itemStart = i
+                        topChars.clear()
+                    }
+                }
+                '}' -> {
+                    if (depth == 1 && itemStart >= 0) {
+                        topLevelObjects += topChars.toString()
+                        itemStart = -1
+                    }
+                    if (depth > 0) depth -= 1
+                }
+                else -> {
+                    if (depth == 1) topChars.append(c)
+                }
+            }
+        }
+
+        val cdnRegex = Regex("""(?<![A-Za-z0-9_])cdn_url\s*:\s*(?:JsDecode\()?['"]([^'"]+)['"]""")
+        for (objTopText in topLevelObjects) {
+            val url = cdnRegex.find(objTopText)?.groupValues?.get(1)
+                ?.let(::unescapeJsString)
+                ?.trim()
+            if (!url.isNullOrBlank() && url.startsWith("http")) {
+                result += url
+            }
+        }
+        return result
+    }
+
     internal fun deduplicateXiaohongshuImages(urls: List<String>): List<String> {
         val groups = LinkedHashMap<String, MutableList<String>>()
         for (raw in urls) {
@@ -493,11 +561,22 @@ internal object WebClipperPlatformParsers {
             groups.getOrPut(assetId) { mutableListOf() } += u
         }
         return groups.values.map { variants ->
-            val lowerList = variants.map { it to it.lowercase(Locale.ROOT) }
-            // 0.26.2：实测小红书 nd_prv 带小红书字样水印，nd_dft 为无水印原图，优先保留 nd_dft 且剔除带水印版本
-            lowerList.firstOrNull { (_, l) -> "nd_dft" in l && "watermark" !in l && "wm_" !in l }?.first
-                ?: lowerList.firstOrNull { (_, l) -> "nd_prv" !in l && "watermark" !in l && "wm_" !in l }?.first
-                ?: variants.first()
+            // 0.26.3：优先选择完全不带水印标志（wlteh / watermark / wm_）的版本；
+            // 若有多份候选，按 无水印(!无/wgth) > 无!后缀原图 > nd_dft > nd_prv 排序，彻底淘汰带“小红书”水印的图。
+            variants.minByOrNull { raw ->
+                val l = raw.lowercase(Locale.ROOT)
+                val hasWatermark = "wlteh" in l || "watermark" in l || "wm_" in l
+                val hasStyle = '!' in l
+                when {
+                    !hasWatermark && !hasStyle -> 0
+                    !hasWatermark && "nd_dft" in l -> 1
+                    !hasWatermark && "wgth" in l -> 2
+                    !hasWatermark && "nd_prv" !in l -> 3
+                    !hasWatermark -> 4
+                    "nd_dft" in l -> 5
+                    else -> 6
+                }
+            } ?: variants.first()
         }
     }
 

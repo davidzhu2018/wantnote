@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.26.3",
+            date = "2026-11-30",
+            items = listOf(
+                "彻底重构小绿书与小红书多图去重及去水印逻辑：小绿书按大括号深度仅提取顶层无水印主图（跳过多层嵌套 watermark_info 水印图），小红书优先剔除含 wlteh/watermark 标识的水印副本，每张图仅保留 1 份无水印原图",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.26.2",
             date = "2026-11-30",
             items = listOf(

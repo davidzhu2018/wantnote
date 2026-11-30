@@ -567,4 +567,54 @@ class V025FeaturesTest {
         assertEquals(fakeMp4.size, extracted!!.size)
         assertEquals("media/photo1.live.mp4", com.davidzhu.wantnote.media.LivePhotoHelper.companionVideoPath("media/photo1.jpg"))
     }
+
+    @Test
+    fun v0263_nestedWatermarkInfoAndWatermarkStyleEliminated() {
+        // 1. 小红书：带 wlteh（小红书字样水印）的图必须被淘汰，只留无水印版本
+        val xhsMixed = listOf(
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_prv_wlteh_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_dft_wgth_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831bbb!nd_dft_wlteh_webp_3",
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831bbb",
+        )
+        val xhsRes = com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.deduplicateXiaohongshuImages(xhsMixed)
+        assertEquals(2, xhsRes.size)
+        assertTrue(xhsRes.none { "wlteh" in it })
+        assertEquals("https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831aaa!nd_dft_wgth_webp_3", xhsRes[0])
+        assertEquals("https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831bbb", xhsRes[1])
+
+        // 2. 小绿书：即使 watermark_info 内部还有多层大括号嵌套，也只提取顶层无水印主 cdn_url
+        val nestedWxHtml = """
+            <html><head><title>小绿书嵌套水印测试</title></head><body>
+            <script>
+            var picture_page_info_list = [
+              {
+                cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/clean_1/0?wx_fmt=jpeg'),
+                theme_color: { r: 255, g: 255, b: 255 },
+                watermark_info: {
+                  meta: { tag: 'xhs' },
+                  cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/watermarked_1/0?wx_fmt=jpeg')
+                }
+              },
+              {
+                watermark_info: {
+                  meta: { tag: 'xhs' },
+                  cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/watermarked_2/0?wx_fmt=jpeg')
+                },
+                cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/clean_2/0?wx_fmt=jpeg')
+              }
+            ];
+            </script></body></html>
+        """.trimIndent()
+        val wxClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://mp.weixin.qq.com/s/nestedpic",
+            html = nestedWxHtml,
+            resolveImagePath = { u -> "media/${u.substringBefore('?').substringAfter("mmbiz_jpg/").replace('/', '_')}.jpg" },
+        )
+        assertEquals(2, wxClip.imageCount)
+        assertTrue(wxClip.markdown.contains("clean_1"))
+        assertTrue(wxClip.markdown.contains("clean_2"))
+        assertTrue(!wxClip.markdown.contains("watermarked_1"))
+        assertTrue(!wxClip.markdown.contains("watermarked_2"))
+    }
 }
