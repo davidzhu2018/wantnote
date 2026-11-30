@@ -48,8 +48,37 @@ data class NoteWithDetails(
             .filter { it.blockType == BlockType.VIDEO && it.mediaPath.isNotBlank() }
             .minByOrNull { it.sortOrder }
 
+    val galleryImagePaths: List<String>
+        get() {
+            val fromBlocks = blocks.asSequence()
+                .filter { it.blockType == BlockType.CODE && com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.isGalleryCodeBlock(it.text) }
+                .sortedBy { it.sortOrder }
+                .flatMap { com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.parseImagePaths(it.text).asSequence() }
+                .toList()
+            if (fromBlocks.isNotEmpty()) return fromBlocks.distinct()
+            val bodyRegex = Regex("(?s)```gallery\\s*\\n(.*?)\\n```")
+            return bodyRegex.findAll(note.body)
+                .flatMap { m -> m.groupValues[1].lineSequence().map { it.trim() }.filter { it.isNotEmpty() } }
+                .distinct()
+                .toList()
+        }
+
     val firstMedia: NoteBlock?
-        get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder } ?: firstAudioBlock
+        get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder }
+            ?: galleryImagePaths.firstOrNull()?.let { firstPath ->
+                NoteBlock(
+                    id = "${note.id}_gallery_cover",
+                    noteId = note.id,
+                    type = BlockType.IMAGE.name,
+                    text = "",
+                    indent = 0,
+                    checked = false,
+                    fontSize = "NORMAL",
+                    mediaPath = firstPath,
+                    sortOrder = -1,
+                )
+            }
+            ?: firstAudioBlock
 
     val hasImage: Boolean
         get() = blocks.any {

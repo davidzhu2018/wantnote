@@ -364,15 +364,22 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
     ) {
         items(items, key = { it.note.id }) { item ->
             NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
-                val media = item.firstMedia
-                if (media != null) {
-                    NoteMediaThumb(
-                        media = media,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(4f / 3f),
-                        corner = 0.dp,
-                    )
+                val galleryImages = item.galleryImagePaths.take(9)
+                if (galleryImages.isNotEmpty()) {
+                    Box(modifier = Modifier.padding(start = 10.dp, top = 10.dp, end = 10.dp)) {
+                        MomentsNineGrid(images = galleryImages)
+                    }
+                } else {
+                    val media = item.firstMedia
+                    if (media != null) {
+                        NoteMediaThumb(
+                            media = media,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(4f / 3f),
+                            corner = 0.dp,
+                        )
+                    }
                 }
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -463,16 +470,23 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
                 else -> 2
             }
             NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
-                val media = item.firstMedia
-                if (media != null) {
-                    val ratio = if (media.blockType.name == "VIDEO") 16f / 9f else 1f
-                    NoteMediaThumb(
-                        media = media,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(ratio),
-                        corner = 0.dp,
-                    )
+                val galleryImages = item.galleryImagePaths.take(9)
+                if (galleryImages.isNotEmpty()) {
+                    Box(modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp)) {
+                        MomentsNineGrid(images = galleryImages)
+                    }
+                } else {
+                    val media = item.firstMedia
+                    if (media != null) {
+                        val ratio = if (media.blockType.name == "VIDEO") 16f / 9f else 1f
+                        NoteMediaThumb(
+                            media = media,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(ratio),
+                            corner = 0.dp,
+                        )
+                    }
                 }
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -689,8 +703,9 @@ private fun TimestampNoteRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.Top,
         ) {
+            val galleryImages = item.galleryImagePaths.take(9)
             val media = item.firstMedia
-            if (media != null) {
+            if (galleryImages.isEmpty() && media != null) {
                 NoteMediaThumb(
                     media = media,
                     modifier = Modifier
@@ -725,6 +740,10 @@ private fun TimestampNoteRow(
                     linkTitles = linkTitles,
                     maxLines = 2,
                 )
+                if (galleryImages.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    MomentsNineGrid(images = galleryImages)
+                }
                 TagChipRow(tags = item.tags, modifier = Modifier.padding(top = 6.dp), max = 3)
                 NoteLinkFooter(
                     noteId = item.note.id,
@@ -944,6 +963,7 @@ private fun MomentsView(
 /** 从块列表与正文 Markdown / HTML `<img>` 中提取最多 9 张图片路径或 URL。 */
 internal fun extractMomentImages(item: NoteWithDetails): List<String> {
     val result = LinkedHashSet<String>()
+    item.galleryImagePaths.forEach { result += it }
     item.blocks
         .filter { it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank() }
         .forEach { result += it.mediaPath.trim() }
@@ -962,7 +982,8 @@ internal fun extractMomentImages(item: NoteWithDetails): List<String> {
 
 /** 提取正文前 200 字（剥离图片源码与块级前缀，保留可读文字）。 */
 internal fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
-    val cleaned = body.trim().lineSequence()
+    val withoutGallery = body.replace(Regex("(?s)```gallery\\b.*?```"), "")
+    val cleaned = withoutGallery.trim().lineSequence()
         .map { line ->
             var text = line.trim()
             text = text.removePrefix("[x] ").removePrefix("[ ] ")

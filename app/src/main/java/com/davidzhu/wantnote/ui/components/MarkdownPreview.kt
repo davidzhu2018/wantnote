@@ -80,12 +80,14 @@ fun MarkdownPreview(
     scrollable: Boolean = true,
 ) {
     val blocks = remember(content) {
-        MarkdownCodec.parseMarkdown(
+        val parsed = MarkdownCodec.parseMarkdown(
             content,
             fallbackTitle = "",
             resolveMedia = { it },
             consumeLeadingTitle = false,
         ).blocks
+        val galleries = parsed.filter { it.type == BlockType.CODE && PhotoGalleryCodec.isGalleryCodeBlock(it.text) }
+        if (galleries.isEmpty()) parsed else galleries + parsed.filterNot { it.type == BlockType.CODE && PhotoGalleryCodec.isGalleryCodeBlock(it.text) }
     }
     val linkColor = MaterialTheme.colorScheme.primary
     val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)

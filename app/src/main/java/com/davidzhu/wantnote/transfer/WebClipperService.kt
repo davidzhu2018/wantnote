@@ -398,22 +398,38 @@ object WebClipperService {
                     "xiaohongshu.com" in lowerUrl ||
                     "xhslink.com" in lowerUrl
                 )
+            if (!isGalleryPost) {
+                extraImgs.forEach { append(emitImage(it, "图片")) }
+            }
+        }.trim()
+
+        val gallerySection = run {
+            val extraImgs = platform.extraImageUrls
+                .mapNotNull { resolveUrl(url, it) }
+                .filter { it !in seenImages }
+            val lowerUrl = url.lowercase(Locale.ROOT)
+            val isGalleryPost = extraImgs.size >= 2 && (
+                "mp.weixin.qq.com" in lowerUrl ||
+                    "xiaohongshu.com" in lowerUrl ||
+                    "xhslink.com" in lowerUrl
+                )
             if (isGalleryPost) {
                 val galleryTargets = extraImgs.map { imgUrl ->
                     seenImages += imgUrl
                     imageCount += 1
                     resolveImagePath?.invoke(imgUrl) ?: imgUrl
                 }
-                append("\n\n")
-                append(com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets))
-                append("\n\n")
+                com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets)
             } else {
-                extraImgs.forEach { append(emitImage(it, "图片")) }
+                ""
             }
-        }.trim()
+        }
 
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))
         val fullMarkdown = buildString {
+            if (gallerySection.isNotBlank()) {
+                append(gallerySection).append("\n\n")
+            }
             append("> 来源：[").append(url).append("](").append(url).append(")\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
             if (extras.isNotBlank() && bodyMd.isBlank()) {
@@ -425,7 +441,7 @@ object WebClipperService {
                     append(extras)
                 }
             }
-            if (bodyMd.isBlank() && extras.isBlank()) {
+            if (bodyMd.isBlank() && extras.isBlank() && gallerySection.isBlank()) {
                 append("（未能从该网页提取到正文内容，可点击上方来源链接查看原文。）")
             }
         }

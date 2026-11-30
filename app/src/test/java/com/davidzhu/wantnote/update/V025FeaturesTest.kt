@@ -403,4 +403,66 @@ class V025FeaturesTest {
         val formatted = com.davidzhu.wantnote.transfer.MarkdownCodec.render(doc.title, doc.blocks)
         assertTrue(formatted.contains("```gallery\nmedia/pic1.jpg\nmedia/pic2.jpg\nmedia/pic3.jpg\n```"))
     }
+
+    @Test
+    fun v0258_galleryPlacedAtTopAndExposedAsNineGridAndCover() {
+        val xhsHtml = """
+            <html><head><title>小红书置顶图集</title></head><body>
+            <script>window.__INITIAL_STATE__={
+              "note":{"noteDetailMap":{"n1":{"note":{
+                "title":"京都秋日",
+                "desc":"红叶与寺庙",
+                "imageList":[
+                  {"urlDefault":"https://sns-webpic-qc.xhscdn.com/a1.jpg"},
+                  {"urlDefault":"https://sns-webpic-qc.xhscdn.com/a2.jpg"},
+                  {"urlDefault":"https://sns-webpic-qc.xhscdn.com/a3.jpg"},
+                  {"urlDefault":"https://sns-webpic-qc.xhscdn.com/a4.jpg"}
+                ]
+              }}}}
+            }</script></body></html>
+        """.trimIndent()
+        val clipped = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaohongshu.com/explore/top1",
+            html = xhsHtml,
+            resolveImagePath = { u -> "media/${u.substringAfterLast('/')}" },
+        )
+        // 图集必须位于整篇笔记最顶部
+        assertTrue(clipped.markdown.trimStart().startsWith("```gallery\n"))
+
+        val note = com.davidzhu.wantnote.data.Note(
+            id = "n_gallery",
+            title = clipped.title,
+            body = clipped.markdown,
+            createdAt = 1L,
+            updatedAt = 2L,
+        )
+        val galleryBlock = com.davidzhu.wantnote.data.NoteBlock(
+            id = "b_g",
+            noteId = "n_gallery",
+            type = "CODE",
+            text = "gallery\nmedia/a1.jpg\nmedia/a2.jpg\nmedia/a3.jpg\nmedia/a4.jpg",
+            indent = 0,
+            checked = false,
+            fontSize = "NORMAL",
+            mediaPath = "",
+            sortOrder = 0,
+        )
+        val details = com.davidzhu.wantnote.data.NoteWithDetails(
+            note = note,
+            blocks = listOf(galleryBlock),
+            tags = emptyList(),
+            noteBox = null,
+        )
+        assertEquals(
+            listOf("media/a1.jpg", "media/a2.jpg", "media/a3.jpg", "media/a4.jpg"),
+            details.galleryImagePaths,
+        )
+        // 极简视图通过 firstMedia 拿到首图
+        assertEquals("media/a1.jpg", details.firstMedia?.mediaPath)
+        // 朋友圈/九宫格提取包含全部图集图片
+        assertEquals(
+            listOf("media/a1.jpg", "media/a2.jpg", "media/a3.jpg", "media/a4.jpg"),
+            com.davidzhu.wantnote.ui.home.extractMomentImages(details),
+        )
+    }
 }
