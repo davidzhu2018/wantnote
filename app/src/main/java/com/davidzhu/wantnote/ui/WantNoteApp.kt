@@ -62,6 +62,9 @@ import androidx.compose.runtime.LaunchedEffect
 import com.davidzhu.wantnote.update.UpdateCheck
 import com.davidzhu.wantnote.update.UpdateCheckResult
 import com.davidzhu.wantnote.update.UpdateInfo
+import com.davidzhu.wantnote.sync.AutoCloudSyncStore
+import com.davidzhu.wantnote.sync.CloudSyncCoordinator
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +156,47 @@ fun WantNoteApp() {
     }
 
     val context = LocalContext.current
+    val sync = LocalSync.current
+    val allNotesForAutoSync by notes.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val latestLocalUpdatedAt = remember(allNotesForAutoSync) {
+        allNotesForAutoSync.maxOfOrNull { it.updatedAt } ?: 0L
+    }
+    var baselineLocalUpdatedAt by remember { mutableStateOf<Long?>(null) }
+
+    // 0.25.5：启动时应用定时云同步调度，并在开启「变更检测自动同步」时主动检测云端变更自动下载。
+    LaunchedEffect(Unit) {
+        val autoStore = AutoCloudSyncStore(context)
+        val cfg = autoStore.load()
+        CloudSyncCoordinator.applySchedule(context, cfg)
+        if (cfg.changeSyncEnabled) {
+            val localLatest = runCatching { notes.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L }.getOrDefault(0L)
+            CloudSyncCoordinator.syncIfRemoteOrLocalChanged(
+                context = context,
+                sync = sync,
+                latestLocalUpdatedAt = localLatest,
+                forceCheckRemote = true,
+            )
+        }
+    }
+
+    // 0.25.5：监听本地笔记变更（防抖 5 秒），若开启「变更检测自动同步」则自动上传。
+    LaunchedEffect(latestLocalUpdatedAt) {
+        if (latestLocalUpdatedAt <= 0L) return@LaunchedEffect
+        val prev = baselineLocalUpdatedAt
+        if (prev == null) {
+            baselineLocalUpdatedAt = latestLocalUpdatedAt
+            return@LaunchedEffect
+        }
+        if (latestLocalUpdatedAt > prev) {
+            baselineLocalUpdatedAt = latestLocalUpdatedAt
+            delay(5_000L)
+            CloudSyncCoordinator.autoUploadOnLocalChange(
+                context = context,
+                sync = sync,
+                latestLocalUpdatedAt = latestLocalUpdatedAt,
+            )
+        }
+    }
     val media = LocalMedia.current
     val boxes by notes.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
     var creatingNote by remember { mutableStateOf(false) }
@@ -241,6 +285,7 @@ fun WantNoteApp() {
                     onSearch = { nav.navigate("search") },
                     onCreate = { createAndOpen() },
                     availableUpdate = availableUpdate,
+                    onUpdateAvailable = { availableUpdate = it },
                 )
             }
             composable("calendar") {

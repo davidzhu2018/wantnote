@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
@@ -65,6 +66,8 @@ fun InlineVideoPlayerCard(
     var playingInline by remember(path) { mutableStateOf(false) }
     var videoViewRef by remember(path) { mutableStateOf<VideoView?>(null) }
     var playError by remember(path) { mutableStateOf<String?>(null) }
+    var fullscreenOpen by remember(path) { mutableStateOf(false) }
+    var resumePositionMs by remember(path) { mutableStateOf(0) }
 
     val thumb by produceState<Bitmap?>(initialValue = null, key1 = path) {
         value = withContext(Dispatchers.IO) { media.decodeVideoThumbnail(path, maxSide = 720) }
@@ -104,6 +107,9 @@ fun InlineVideoPlayerCard(
                             setVideoPath(file.absolutePath)
                             setOnPreparedListener { mp ->
                                 mp.isLooping = false
+                                if (resumePositionMs > 0) {
+                                    seekTo(resumePositionMs)
+                                }
                                 start()
                             }
                             setOnCompletionListener {
@@ -200,6 +206,21 @@ fun InlineVideoPlayerCard(
                     Text("停止", modifier = Modifier.padding(start = 4.dp))
                 }
             }
+            WantTextButton(
+                onClick = {
+                    if (!file.exists()) {
+                        playError = "视频文件不存在"
+                    } else {
+                        resumePositionMs = runCatching { videoViewRef?.currentPosition ?: 0 }.getOrDefault(0)
+                        runCatching { videoViewRef?.stopPlayback() }
+                        playingInline = false
+                        fullscreenOpen = true
+                    }
+                },
+            ) {
+                Icon(Icons.Outlined.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("全屏", modifier = Modifier.padding(start = 4.dp))
+            }
             if (onTranscribe != null) {
                 WantButton(
                     onClick = onTranscribe,
@@ -217,5 +238,16 @@ fun InlineVideoPlayerCard(
                 }
             }
         }
+    }
+
+    if (fullscreenOpen && file.exists()) {
+        FullscreenVideoPlayerDialog(
+            file = file,
+            initialPositionMs = resumePositionMs,
+            onDismiss = { lastPos ->
+                resumePositionMs = lastPos
+                fullscreenOpen = false
+            },
+        )
     }
 }

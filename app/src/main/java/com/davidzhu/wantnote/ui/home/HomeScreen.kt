@@ -83,6 +83,14 @@ import com.davidzhu.wantnote.ui.components.WantTextButton
 import com.davidzhu.wantnote.ui.components.WantTopBar
 import com.davidzhu.wantnote.ui.components.liquidGlassSurface
 import com.davidzhu.wantnote.update.UpdateInfo
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.davidzhu.wantnote.sync.CloudSyncCoordinator
+import com.davidzhu.wantnote.ui.LocalSync
+import com.davidzhu.wantnote.ui.components.AnimatedCloudSyncIcon
+import com.davidzhu.wantnote.update.UpdateCheck
+import com.davidzhu.wantnote.update.UpdateCheckResult
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -108,6 +116,7 @@ private data class SendQueueProgress(
     val currentTitle: String,
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onOpenNote: (String) -> Unit,
@@ -115,6 +124,7 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onCreate: () -> Unit,
     availableUpdate: UpdateInfo? = null,
+    onUpdateAvailable: (UpdateInfo) -> Unit = {},
     vm: HomeViewModel = viewModel(),
 ) {
     val repository = LocalNotes.current
@@ -152,6 +162,11 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var sendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var freshUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    val effectiveUpdate = freshUpdate ?: availableUpdate
+    val sync = LocalSync.current
+    val isCloudSyncing by CloudSyncCoordinator.isSyncing.collectAsStateWithLifecycle()
+    var isPullRefreshing by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf("") }
@@ -254,13 +269,52 @@ fun HomeScreen(
         }
     }
 
+    fun triggerPullRefresh(checkUpdate: Boolean) {
+        if (isPullRefreshing) return
+        scope.launch {
+            isPullRefreshing = true
+            try {
+                val syncJob = async {
+                    val latestLocal = runCatching {
+                        repository.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L
+                    }.getOrDefault(0L)
+                    CloudSyncCoordinator.syncIfRemoteOrLocalChanged(
+                        context = context,
+                        sync = sync,
+                        latestLocalUpdatedAt = latestLocal,
+                        forceCheckRemote = true,
+                    )
+                }
+                val updateJob = if (checkUpdate) {
+                    async { runCatching { UpdateCheck.check() }.getOrNull() }
+                } else {
+                    null
+                }
+                val syncMsg = syncJob.await()
+                val updateRes = updateJob?.await()
+                if (updateRes is UpdateCheckResult.Available) {
+                    freshUpdate = updateRes.info
+                    onUpdateAvailable(updateRes.info)
+                    showUpdateDialog = true
+                }
+                if (!syncMsg.isNullOrBlank()) {
+                    snackbar.showSnackbar(syncMsg)
+                } else if (!checkUpdate) {
+                    snackbar.showSnackbar("请先在「设置 → 云同步」配置 WebDAV 或 S3")
+                }
+            } finally {
+                isPullRefreshing = false
+            }
+        }
+    }
+
     WantScaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             WantTopBar(
                 title = if (multiSelectMode) "已选 ${selectedIds.size} 篇" else "想记",
-                navigationIcon = if (!multiSelectMode && availableUpdate != null) {
+                navigationIcon = if (!multiSelectMode && effectiveUpdate != null) {
                     {
                         IconButton(onClick = { showUpdateDialog = true }) {
                             Box(
@@ -272,7 +326,7 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ArrowUpward,
-                                    contentDescription = "发现新版本 ${availableUpdate.versionName}",
+                                    contentDescription = "发现新版本 ${effectiveUpdate.versionName}",
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -291,6 +345,10 @@ fun HomeScreen(
                             Text("完成")
                         }
                     } else {
+                        AnimatedCloudSyncIcon(
+                            syncing = isCloudSyncing,
+                            onClick = { triggerPullRefresh(checkUpdate = false) },
+                        )
                         IconButton(onClick = onSearch) {
                             Icon(Icons.Outlined.Search, contentDescription = "搜索")
                         }
@@ -416,43 +474,57 @@ fun HomeScreen(
                     }
                 }
 
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = if (totalAllNotesCount == 0) {
-                            "还没有笔记。点中间的加号就可以开始写，不必先起标题。"
-                        } else {
-                            "当前筛选条件下没有笔记。"
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .padding(horizontal = 24.dp, vertical = 24.dp)
-                            .clickable(onClick = onCreate),
-                    )
-                } else {
-                    val hasMoreFromDb = if (filter == HomeFilter.All) {
-                        filtered.size < totalAllNotesCount
+                PullToRefreshBox(
+                    isRefreshing = isPullRefreshing,
+                    onRefresh = { triggerPullRefresh(checkUpdate = true) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (filtered.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = if (totalAllNotesCount == 0) {
+                                    "还没有笔记。点中间的加号就可以开始写，不必先起标题。"
+                                } else {
+                                    "当前筛选条件下没有笔记。"
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(horizontal = 24.dp, vertical = 24.dp)
+                                    .clickable(onClick = onCreate),
+                            )
+                        }
                     } else {
-                        filtered.size >= pageLimit
+                        val hasMoreFromDb = if (filter == HomeFilter.All) {
+                            filtered.size < totalAllNotesCount
+                        } else {
+                            filtered.size >= pageLimit
+                        }
+                        NoteCollection(
+                            items = filtered,
+                            links = allLinks,
+                            viewMode = viewMode,
+                            externalHasMore = hasMoreFromDb,
+                            externalTotalCount = if (filter == HomeFilter.All) totalAllNotesCount else null,
+                            onExternalLoadMore = { pageLimit += 50 },
+                            onOpenNote = onOpenNote,
+                            onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
+                            profileNickname = settings.profileNickname,
+                            profileAvatarPath = settings.profileAvatarPath,
+                            multiSelectMode = multiSelectMode,
+                            selectedIds = selectedIds,
+                            onToggleSelect = { id ->
+                                if (sendQueue == null) {
+                                    vm.toggleSelect(id)
+                                }
+                            },
+                        )
                     }
-                    NoteCollection(
-                        items = filtered,
-                        links = allLinks,
-                        viewMode = viewMode,
-                        externalHasMore = hasMoreFromDb,
-                        externalTotalCount = if (filter == HomeFilter.All) totalAllNotesCount else null,
-                        onExternalLoadMore = { pageLimit += 50 },
-                        onOpenNote = onOpenNote,
-                        onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
-                        profileNickname = settings.profileNickname,
-                        profileAvatarPath = settings.profileAvatarPath,
-                        multiSelectMode = multiSelectMode,
-                        selectedIds = selectedIds,
-                        onToggleSelect = { id ->
-                            if (sendQueue == null) {
-                                vm.toggleSelect(id)
-                            }
-                        },
-                    )
                 }
             }
 
@@ -577,14 +649,14 @@ fun HomeScreen(
         }
     }
 
-    if (showUpdateDialog && availableUpdate != null) {
+    if (showUpdateDialog && effectiveUpdate != null) {
         WantAlertDialog(
             onDismissRequest = { showUpdateDialog = false },
-            title = { Text("发现新版本 ${availableUpdate.versionName}") },
+            title = { Text("发现新版本 ${effectiveUpdate.versionName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("GitHub 上的 ${availableUpdate.releaseName} 新于当前的 ${BuildConfig.VERSION_NAME}。要立即下载更新吗？")
-                    val notesText = availableUpdate.releaseNotes.ifBlank { "本次更新包含功能优化与问题修复，点击下载升级即可体验。" }
+                    Text("GitHub 上的 ${effectiveUpdate.releaseName} 新于当前的 ${BuildConfig.VERSION_NAME}。要立即下载更新吗？")
+                    val notesText = effectiveUpdate.releaseNotes.ifBlank { "本次更新包含功能优化与问题修复，点击下载升级即可体验。" }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -595,7 +667,7 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "v${availableUpdate.versionName} 更新日志",
+                            text = "v${effectiveUpdate.versionName} 更新日志",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -620,7 +692,7 @@ fun HomeScreen(
                     onClick = {
                         runCatching {
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdate.apkUrl ?: availableUpdate.htmlUrl)),
+                                Intent(Intent.ACTION_VIEW, Uri.parse(effectiveUpdate.apkUrl ?: effectiveUpdate.htmlUrl)),
                             )
                         }
                         showUpdateDialog = false

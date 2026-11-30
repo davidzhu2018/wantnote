@@ -96,6 +96,18 @@ class CloudSyncService(
         }
     }
 
+    /** 0.25.5：校验当前配置是否具备可用的云同步凭据。 */
+    fun isConfigured(settings: AppSettings): Boolean = runCatching { validate(settings) }.isSuccess
+
+    /** 0.25.5：轻量拉取云端 wantnote/manifest.json 的 exportedAt 时间戳，用于检测云端变更。 */
+    suspend fun fetchRemoteManifestTimestamp(): Long = withContext(Dispatchers.IO) {
+        val settings = resolvedSettings()
+        if (!isConfigured(settings)) return@withContext 0L
+        val backend = clientFor(settings)
+        val text = runCatching { backend.getText("wantnote/manifest.json") }.getOrNull() ?: return@withContext 0L
+        CloudSyncCoordinator.parseManifestExportedAt(text)
+    }
+
     suspend fun testAndSave(
         draft: AppSettings,
         onProgress: (Float, String) -> Unit = { _, _ -> },

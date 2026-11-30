@@ -42,6 +42,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.SyncMethod
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalContext
+import com.davidzhu.wantnote.sync.AutoCloudSyncConfig
+import com.davidzhu.wantnote.sync.AutoCloudSyncStore
+import com.davidzhu.wantnote.sync.CloudSyncCoordinator
+import com.davidzhu.wantnote.ui.components.WantSwitch
 import com.davidzhu.wantnote.ui.LocalBackup
 import com.davidzhu.wantnote.ui.LocalSettings
 import com.davidzhu.wantnote.ui.LocalSync
@@ -265,6 +274,7 @@ private fun BackupTab(snackbar: SnackbarHostState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudSyncTab(snackbar: SnackbarHostState) {
     val settingsRepo = LocalSettings.current
@@ -450,6 +460,79 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        SectionTitle("自动云同步")
+        run {
+            val ctx = LocalContext.current
+            val autoStore = remember(ctx) { AutoCloudSyncStore(ctx) }
+            val autoConfig by autoStore.configFlow.collectAsStateWithLifecycle()
+            fun updateAuto(transform: (AutoCloudSyncConfig) -> AutoCloudSyncConfig) {
+                val next = transform(autoConfig)
+                autoStore.save(next)
+                CloudSyncCoordinator.applySchedule(ctx, next)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("定时自动云同步", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "按设定的时间间隔自动检测并执行云同步（可与变更检测并存）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WantSwitch(
+                        checked = autoConfig.intervalSyncEnabled,
+                        onCheckedChange = { enabled ->
+                            updateAuto { it.copy(intervalSyncEnabled = enabled) }
+                        },
+                    )
+                }
+                if (autoConfig.intervalSyncEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AutoCloudSyncConfig.INTERVAL_OPTIONS_MINUTES.forEach { mins ->
+                            WantFilterChip(
+                                selected = autoConfig.intervalMinutes == mins,
+                                onClick = { updateAuto { it.copy(intervalMinutes = mins) } },
+                                label = { Text(AutoCloudSyncConfig.intervalLabel(mins)) },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("变更检测自动同步", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "本地有更新自动上传，云端有更新自动下载（可与定时同步并存）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WantSwitch(
+                        checked = autoConfig.changeSyncEnabled,
+                        onCheckedChange = { enabled ->
+                            updateAuto { it.copy(changeSyncEnabled = enabled) }
+                        },
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(24.dp))
     }

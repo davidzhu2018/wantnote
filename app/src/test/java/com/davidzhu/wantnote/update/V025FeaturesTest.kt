@@ -272,4 +272,67 @@ class V025FeaturesTest {
         assertEquals(listOf("备份与同步", "数据管理", "AI设置"), groups[3].entries.map { it.title })
         assertEquals(listOf("关于"), groups[4].entries.map { it.title })
     }
+
+    @Test
+    fun v0255_photoGalleryCodec_roundTrips() {
+        val md = com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(
+            listOf("media/img1.jpg", "media/img2.png", "  ", "media/img3.webp")
+        )
+        assertTrue(md.startsWith("```gallery\n"))
+        val inner = md.removePrefix("```").removeSuffix("```").trim()
+        assertTrue(com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.isGalleryCodeBlock(inner))
+        assertEquals(
+            listOf("media/img1.jpg", "media/img2.png", "media/img3.webp"),
+            com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.parseImagePaths(inner),
+        )
+    }
+
+    @Test
+    fun v0255_autoCloudSync_configAndManifestTimestampParsing() {
+        val cfg = com.davidzhu.wantnote.sync.AutoCloudSyncConfig(
+            intervalSyncEnabled = true,
+            intervalMinutes = 60,
+            changeSyncEnabled = true,
+        )
+        assertTrue(cfg.intervalSyncEnabled && cfg.changeSyncEnabled)
+        assertEquals("1小时", com.davidzhu.wantnote.sync.AutoCloudSyncConfig.intervalLabel(60))
+        assertEquals("30分钟", com.davidzhu.wantnote.sync.AutoCloudSyncConfig.intervalLabel(30))
+        assertEquals(
+            1732980000123L,
+            com.davidzhu.wantnote.sync.CloudSyncCoordinator.parseManifestExportedAt(
+                """{"schemaVersion":2,"exportedAt":1732980000123}"""
+            ),
+        )
+        assertEquals(0L, com.davidzhu.wantnote.sync.CloudSyncCoordinator.parseManifestExportedAt(""))
+    }
+
+    @Test
+    fun v0255_noteWithDetails_exposesVideoAndAudioFirstMedia() {
+        val note = com.davidzhu.wantnote.data.Note(
+            id = "n1",
+            title = "音频笔记",
+            body = "",
+            createdAt = 1L,
+            updatedAt = 2L,
+        )
+        val audioBlock = com.davidzhu.wantnote.data.NoteBlock(
+            id = "b1",
+            noteId = "n1",
+            type = "FILE",
+            text = "",
+            indent = 0,
+            checked = false,
+            fontSize = "NORMAL",
+            mediaPath = "media/voice.m4a",
+            sortOrder = 0,
+        )
+        val details = com.davidzhu.wantnote.data.NoteWithDetails(
+            note = note,
+            blocks = listOf(audioBlock),
+            tags = emptyList(),
+            noteBox = null,
+        )
+        assertEquals(audioBlock, details.firstAudioBlock)
+        assertEquals(audioBlock, details.firstMedia)
+    }
 }

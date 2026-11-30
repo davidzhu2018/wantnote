@@ -120,7 +120,9 @@ fun MarkdownPreview(
                     onOpenNote = onOpenNote,
                 )
                 BlockType.CODE -> {
-                    if (MermaidParser.isMermaidCodeBlock(block.text)) {
+                    if (PhotoGalleryCodec.isGalleryCodeBlock(block.text)) {
+                        PhotoGalleryCarousel(imagePaths = PhotoGalleryCodec.parseImagePaths(block.text))
+                    } else if (MermaidParser.isMermaidCodeBlock(block.text)) {
                         PreviewMermaid(block)
                     } else {
                         PreviewCode(block)

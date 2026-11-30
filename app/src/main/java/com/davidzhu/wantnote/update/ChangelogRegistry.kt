@@ -32,6 +32,17 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.5",
+            date = "2026-11-30",
+            items = listOf(
+                "笔记内视频播放支持全屏（最大化）与横竖屏翻转，附件管理视频点击默认全屏播放并支持横竖屏翻转",
+                "主页 5 种视图（卡片、瀑布流、极简、时间轴、朋友圈）全面支持视频与音频缩略图外露",
+                "剪藏小绿书（微信图文贴图）采用照片图集 SVG 风格滑动组件，支持左右滑动切换图片",
+                "云同步新增「自动云同步」：定时自动同步与变更检测自动同步（本地更新自动上传、云端更新自动下载）可独立开关并存",
+                "主页新增下拉刷新：同步检测云端变更并触发云同步，同时检查新版本并弹出更新弹窗；右上角新增旋转云同步动态图标（下拉刷新与定时/自动同步时实时旋转）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.4",
             date = "2026-11-30",
             items = listOf(

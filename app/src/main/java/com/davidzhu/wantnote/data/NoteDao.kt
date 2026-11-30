@@ -33,8 +33,23 @@ data class NoteWithDetails(
     )
     val tags: List<Tag>,
 ) {
+    val firstAudioBlock: NoteBlock?
+        get() = blocks.asSequence()
+            .filter {
+                it.blockType == BlockType.FILE && (
+                    com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(it.mediaPath) ||
+                        com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(it.text)
+                    )
+            }
+            .minByOrNull { it.sortOrder }
+
+    val firstVideoBlock: NoteBlock?
+        get() = blocks.asSequence()
+            .filter { it.blockType == BlockType.VIDEO && it.mediaPath.isNotBlank() }
+            .minByOrNull { it.sortOrder }
+
     val firstMedia: NoteBlock?
-        get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder }
+        get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder } ?: firstAudioBlock
 
     val hasImage: Boolean
         get() = blocks.any { it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank() }

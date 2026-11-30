@@ -389,10 +389,22 @@ object WebClipperService {
                 }
             }
 
-            platform.extraImageUrls
+            val extraImgs = platform.extraImageUrls
                 .mapNotNull { resolveUrl(url, it) }
                 .filter { it !in seenImages }
-                .forEach { append(emitImage(it, "图片")) }
+            val isWeChatPicPost = "mp.weixin.qq.com" in url.lowercase(Locale.ROOT) && extraImgs.size >= 2
+            if (isWeChatPicPost) {
+                val galleryTargets = extraImgs.map { imgUrl ->
+                    seenImages += imgUrl
+                    imageCount += 1
+                    resolveImagePath?.invoke(imgUrl) ?: imgUrl
+                }
+                append("\n\n")
+                append(com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets))
+                append("\n\n")
+            } else {
+                extraImgs.forEach { append(emitImage(it, "图片")) }
+            }
         }.trim()
 
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))

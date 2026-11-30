@@ -65,6 +65,7 @@ import com.davidzhu.wantnote.data.MediaStorage
 import com.davidzhu.wantnote.ui.LocalMedia
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.LocalSettings
+import com.davidzhu.wantnote.ui.components.FullscreenVideoPlayerDialog
 import com.davidzhu.wantnote.ui.components.WantAlertDialog
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.components.WantSwitch
@@ -589,59 +590,11 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
         )
     }
 
-    // 视频内嵌直接播放弹窗
+    // 0.25.5：附件管理点击视频默认全屏播放，支持横竖屏翻转
     playingVideoItem?.let { item ->
-        WantAlertDialog(
-            onDismissRequest = { playingVideoItem = null },
-            title = { Text("视频播放") },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (item.file.exists()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    val controller = MediaController(ctx)
-                                    controller.setAnchorView(this)
-                                    setMediaController(controller)
-                                    setVideoPath(item.file.absolutePath)
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = false
-                                        start()
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(240.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black),
-                        )
-                    } else {
-                        Text("视频文件不存在", color = MaterialTheme.colorScheme.error)
-                    }
-                    Text(
-                        text = "${formatSize(item.size)} · ${referenceLabel(item)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                WantTextButton(onClick = { playingVideoItem = null }) { Text("关闭") }
-            },
-            dismissButton = {
-                WantTextButton(
-                    onClick = {
-                        playingVideoItem = null
-                        openAttachmentWithSystem(context, item.file) { msg ->
-                            scope.launch { snackbar.showSnackbar(msg) }
-                        }
-                    },
-                ) { Text("系统播放") }
-            },
+        FullscreenVideoPlayerDialog(
+            file = item.file,
+            onDismiss = { playingVideoItem = null },
         )
     }
 

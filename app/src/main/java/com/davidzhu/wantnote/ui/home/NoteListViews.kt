@@ -550,6 +550,7 @@ private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: 
                             modifier = Modifier
                                 .padding(end = 12.dp)
                                 .size(40.dp),
+                            compact = true,
                             corner = 6.dp,
                         )
                     }
@@ -869,6 +870,28 @@ private fun MomentsView(
                         if (images.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             MomentsNineGrid(images = images)
+                        }
+                        val videoBlock = item.firstVideoBlock
+                        if (videoBlock != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            NoteMediaThumb(
+                                media = videoBlock,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        }
+                        val audioBlock = item.firstAudioBlock
+                        if (audioBlock != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            NoteMediaThumb(
+                                media = audioBlock,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(68.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
                         }
                         TagChipRow(tags = item.tags, modifier = Modifier.padding(top = 8.dp), max = 3)
                         if (item.note.locationName.isNotBlank()) {
