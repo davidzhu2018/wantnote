@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.23.1",
+            date = "2026-11-30",
+            items = listOf(
+                "修复「设置 → 通用设置」主题列表单行溢出导致新增的 5 套主题（天真蓝、梦幻紫、清新绿、复古红、高级灰）无法显示的问题，改为多行流式排布。",
+                "检查更新弹窗（主页与关于页）同步展示新版本的更新日志内容。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.23.0",
             date = "2026-11-30",
             items = listOf(

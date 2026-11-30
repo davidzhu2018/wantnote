@@ -273,7 +273,33 @@ fun AboutScreen(
         WantAlertDialog(
             onDismissRequest = { prompt = null },
             title = { Text("发现新版本 ${info.versionName}") },
-            text = { Text("GitHub 上的 ${info.releaseName} 新于当前的 ${BuildConfig.VERSION_NAME}。要下载吗？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("GitHub 上的 ${info.releaseName} 新于当前的 ${BuildConfig.VERSION_NAME}。要下载吗？")
+                    if (info.releaseNotes.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "更新日志",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = info.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 WantTextButton(
                     onClick = {

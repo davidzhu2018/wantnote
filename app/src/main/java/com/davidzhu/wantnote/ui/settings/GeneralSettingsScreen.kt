@@ -1,6 +1,10 @@
 package com.davidzhu.wantnote.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -28,6 +32,7 @@ import com.davidzhu.wantnote.data.ThemePalette
 import com.davidzhu.wantnote.ui.LocalSettings
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GeneralSettingsScreen(onBack: () -> Unit) {
     val settingsRepo = LocalSettings.current
@@ -53,7 +58,11 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(20.dp))
             SectionTitle("主题")
-            ChipRow {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 ThemePalette.entries.forEach { palette ->
                     WantFilterChip(
                         selected = settings.palette == palette,

@@ -16,6 +16,7 @@ data class UpdateInfo(
     val releaseName: String,
     val htmlUrl: String,
     val apkUrl: String?,
+    val releaseNotes: String = "",
 )
 
 sealed class UpdateCheckResult {
@@ -106,6 +107,7 @@ object UpdateCheck {
                 releaseName = obj.optString("name").ifBlank { tag },
                 htmlUrl = obj.optString("html_url").ifBlank { RELEASES_PAGE },
                 apkUrl = apk,
+                releaseNotes = obj.optString("body").trim(),
             )
         }
         return items.maxWithOrNull { a, b -> compareVersions(a.versionName, b.versionName) }
