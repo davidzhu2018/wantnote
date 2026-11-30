@@ -66,7 +66,6 @@ import com.davidzhu.wantnote.ui.settings.GeneralSettingsScreen
 import com.davidzhu.wantnote.ui.settings.ImportExportScreen
 import com.davidzhu.wantnote.ui.settings.SettingsScreen
 import com.davidzhu.wantnote.ui.settings.TagManagementScreen
-import com.davidzhu.wantnote.ui.settings.ThemeEditorScreen
 import kotlinx.coroutines.launch
 
 private enum class MainTab(
@@ -192,9 +191,6 @@ fun WantNoteApp() {
             }
             composable("settings/general") {
                 GeneralSettingsScreen(onBack = { nav.popBackStack() })
-            }
-            composable("settings/themes") {
-                ThemeEditorScreen(onBack = { nav.popBackStack() })
             }
             composable("settings/editor") {
                 EditorSettingsScreen(onBack = { nav.popBackStack() })

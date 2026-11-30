@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.23.3",
+            date = "2026-11-30",
+            items = listOf(
+                "将设置页的「主题定制」合并进「通用设置」，移除独立主题定制入口，在同一页面即可切换内置/自建主题并展开定制 11 项配色、另存为新主题或一键重置。",
+                "修复自定义内置主题配色时二次保存会覆盖原有自定义色值的问题。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.23.2",
             date = "2026-11-30",
             items = listOf(

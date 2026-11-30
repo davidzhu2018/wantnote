@@ -4,17 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import com.davidzhu.wantnote.ui.components.WantFilterChip
 import androidx.compose.material3.MaterialTheme
-import com.davidzhu.wantnote.ui.components.WantTextButton
-import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,9 +25,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.AppStorage
 import com.davidzhu.wantnote.data.DayNightMode
+import com.davidzhu.wantnote.data.ThemeCustoms
 import com.davidzhu.wantnote.data.ThemePalette
 import com.davidzhu.wantnote.ui.LocalSettings
+import com.davidzhu.wantnote.ui.components.WantFilterChip
+import com.davidzhu.wantnote.ui.components.WantTextButton
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Text
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -41,6 +42,8 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var storageTick by remember { mutableStateOf(0) }
     val hasStorageAccess = remember(storageTick) { AppStorage.hasStorageAccess(context) }
+    val customs = remember(settings.themeCustomJson) { ThemeCustoms.parse(settings.themeCustomJson) }
+    val userThemeKeys = remember(customs) { customs.keys.filter { ThemeCustoms.isUserTheme(it) } }
 
     SettingsSubScaffold(title = "通用设置", onBack = onBack) { padding ->
         Column(
@@ -65,14 +68,28 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
             ) {
                 ThemePalette.entries.forEach { palette ->
                     WantFilterChip(
-                        selected = settings.palette == palette,
+                        selected = settings.themeName == palette.name,
                         onClick = {
                             scope.launch { settingsRepo.update { it.copy(themeName = palette.name) } }
                         },
                         label = { Text(palette.label) },
                     )
                 }
+                userThemeKeys.forEach { key ->
+                    WantFilterChip(
+                        selected = settings.themeName == key,
+                        onClick = {
+                            scope.launch { settingsRepo.update { it.copy(themeName = key) } }
+                        },
+                        label = { Text(ThemeCustoms.displayName(key)) },
+                    )
+                }
             }
+            Spacer(modifier = Modifier.height(14.dp))
+            ThemeCustomizationSection(
+                settings = settings,
+                customs = customs,
+            )
             Spacer(modifier = Modifier.height(20.dp))
             SectionTitle("日夜")
             ChipRow {
@@ -132,6 +149,7 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
                     Text("去授权存储")
                 }
             }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

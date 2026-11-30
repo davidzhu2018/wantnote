@@ -30,13 +30,13 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 17)
-        assertEquals("0.23.2", releases.first().version)
+        assertEquals("0.23.3", releases.first().version)
         assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.23.2"))
-        assertTrue(md.contains("渲染"))
+        assertTrue(md.startsWith("## 0.23.3"))
+        assertTrue(md.contains("主题定制"))
     }
 
     @Test
@@ -106,5 +106,14 @@ class V021FeaturesTest {
         assertTrue(!cleaned.contains("##"))
         assertTrue(!cleaned.contains("**"))
         assertEquals("", UpdateCheck.formatReleaseNotes("null"))
+    }
+
+    @Test
+    fun settingsEntries_mergesThemeCustomizationIntoGeneralSettings() {
+        val entries = com.davidzhu.wantnote.ui.settings.SettingsEntries
+        assertFalse(entries.any { it.route == "settings/themes" || it.title == "主题定制" })
+        val general = entries.first { it.route == "settings/general" }
+        assertEquals("通用设置", general.title)
+        assertTrue(general.subtitle.contains("主题"))
     }
 }

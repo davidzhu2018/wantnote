@@ -1,43 +1,33 @@
 package com.davidzhu.wantnote.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.davidzhu.wantnote.ui.components.WantAlertDialog
-import com.davidzhu.wantnote.ui.components.WantButton
-import com.davidzhu.wantnote.ui.components.WantFilterChip
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import com.davidzhu.wantnote.ui.components.WantTextButton
-import com.davidzhu.wantnote.ui.components.WantTextField
-import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.Tag
@@ -45,31 +35,40 @@ import com.davidzhu.wantnote.data.ThemeColorSet
 import com.davidzhu.wantnote.data.ThemeCustoms
 import com.davidzhu.wantnote.data.ThemePalette
 import com.davidzhu.wantnote.ui.LocalSettings
+import com.davidzhu.wantnote.ui.components.WantAlertDialog
+import com.davidzhu.wantnote.ui.components.WantButton
+import com.davidzhu.wantnote.ui.components.WantTextButton
+import com.davidzhu.wantnote.ui.components.WantTextField
 import com.davidzhu.wantnote.ui.theme.builtinColorSet
 import com.davidzhu.wantnote.ui.theme.colorFromArgb
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Text
 
 /**
- * 0.9.0 主题定制：
+ * 0.23.3：原「主题定制」页合并进「通用设置」内的可展开定制区块。
  *
- * - 内置主题（纸色/墨色/青松/暮粉）的 11 个颜色都可以覆盖，
- *   「重置此主题」一键恢复出厂色。
- * - 可以把当前配色「另存为新主题」；自建主题可以删除。
- * - 全部持久化在 AppSettings.themeCustomJson（ThemeCustoms 序列化），
- *   立即全局生效（WantNoteTheme 每次从设置解析）。
+ * - 支持覆盖当前选中内置主题的 11 项颜色，并可一键「重置此主题」恢复出厂色；
+ * - 支持将当前配色「另存为新主题」，自建主题可直接编辑或删除；
+ * - 全部持久化在 AppSettings.themeCustomJson（ThemeCustoms 序列化），保存即刻全局生效。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ThemeEditorScreen(onBack: () -> Unit) {
+fun ThemeCustomizationSection(
+    settings: AppSettings,
+    customs: Map<String, ThemeColorSet>,
+) {
     val settingsRepo = LocalSettings.current
-    val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val scope = rememberCoroutineScope()
+    val selected = settings.themeName
+    val isUserTheme = ThemeCustoms.isUserTheme(selected)
+    val themeTitle = if (isUserTheme) {
+        ThemeCustoms.displayName(selected)
+    } else {
+        ThemePalette.fromStorage(selected).label
+    }
+
+    var expanded by remember { mutableStateOf(false) }
     val snackbarMessage = remember { mutableStateOf<String?>(null) }
-
-    val customs = remember(settings.themeCustomJson) { ThemeCustoms.parse(settings.themeCustomJson) }
-    var selected by remember(settings.themeName) { mutableStateOf(settings.themeName) }
-
-    // 当前主题生效色的草稿（field → ARGB），保存时与出厂色对比生成覆盖。
     val draft = remember { mutableStateMapOf<String, Long>() }
     var editingField by remember { mutableStateOf<String?>(null) }
     var saveAsDialog by remember { mutableStateOf(false) }
@@ -78,6 +77,8 @@ fun ThemeEditorScreen(onBack: () -> Unit) {
         val builtIn = builtinColorSet(ThemePalette.fromStorage(key))
         return (customs[key] ?: builtIn).mergedOver(builtIn)
     }
+
+    val currentEffective = remember(selected, customs) { effectiveSet(selected) }
 
     LaunchedEffect(selected, settings.themeCustomJson) {
         val set = effectiveSet(selected)
@@ -94,75 +95,82 @@ fun ThemeEditorScreen(onBack: () -> Unit) {
         }
     }
 
-    SettingsSubScaffold(title = "主题定制", onBack = onBack) { padding ->
-        LazyColumn(
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .border(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
         ) {
-                item {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    UiStyleDropdownRow(
-                        selected = settings.uiStyleOption,
-                        onSelect = { style ->
-                            scope.launch { settingsRepo.update { it.copy(uiStyle = style.name) } }
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                }
-                item {
-                    Text(
-                        "选择主题",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    ) {
-                        ThemePalette.entries.forEach { palette ->
-                            WantFilterChip(
-                                selected = selected == palette.name,
-                                onClick = { selected = palette.name },
-                                label = { Text(palette.label) },
-                            )
-                        }
-                        customs.keys.filter { ThemeCustoms.isUserTheme(it) }.forEach { key ->
-                            WantFilterChip(
-                                selected = selected == key,
-                                onClick = { selected = key },
-                                label = { Text(ThemeCustoms.displayName(key)) },
-                            )
-                        }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "主题定制",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (isUserTheme) {
+                        "自定义「$themeTitle」（自建主题）"
+                    } else {
+                        "自定义「$themeTitle」配色、另存为新主题与重置"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 6.dp),
+                ) {
+                    listOfNotNull(
+                        currentEffective.lightBg,
+                        currentEffective.lightInk,
+                        currentEffective.highlight,
+                        currentEffective.darkBg,
+                    ).forEach { argb ->
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .background(colorFromArgb(argb), CircleShape)
+                                .border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                        )
                     }
                 }
-                item {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    val isUser = ThemeCustoms.isUserTheme(selected)
-                    Text(
-                        if (isUser) {
-                            "编辑「${ThemeCustoms.displayName(selected)}」（自建主题）"
-                        } else {
-                            "自定义「${ThemePalette.fromStorage(selected).label}」（内置主题，可重置）"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                items(ThemeColorSet.FIELDS.size) { index ->
-                    val (field, getter) = ThemeColorSet.FIELDS[index]
-                    val value = draft[field] ?: getter(effectiveSet(selected)) ?: 0xFF000000L
+            }
+            WantTextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "收起" else "展开定制")
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+            ) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                ThemeColorSet.FIELDS.forEach { (field, getter) ->
+                    val value = draft[field] ?: getter(currentEffective) ?: 0xFF000000L
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .background(colorFromArgb(value), CircleShape)
                                 .border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
                         )
@@ -182,65 +190,79 @@ fun ThemeEditorScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                item {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                    ) {
-                        WantButton(onClick = {
-                            val base = effectiveSet(selected)
-                            val updated = customs.toMutableMap()
-                            // 只保存与出厂色不同的字段（覆盖语义）。
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    WantButton(onClick = {
+                        val updated = customs.toMutableMap()
+                        if (isUserTheme) {
                             updated[selected] = ThemeColorSet(
-                                lightBg = draft["lightBg"]?.takeIf { it != base.lightBg },
-                                lightInk = draft["lightInk"]?.takeIf { it != base.lightInk },
-                                lightMuted = draft["lightMuted"]?.takeIf { it != base.lightMuted },
-                                lightVariant = draft["lightVariant"]?.takeIf { it != base.lightVariant },
-                                lightOutline = draft["lightOutline"]?.takeIf { it != base.lightOutline },
-                                darkBg = draft["darkBg"]?.takeIf { it != base.darkBg },
-                                darkInk = draft["darkInk"]?.takeIf { it != base.darkInk },
-                                darkMuted = draft["darkMuted"]?.takeIf { it != base.darkMuted },
-                                darkVariant = draft["darkVariant"]?.takeIf { it != base.darkVariant },
-                                darkOutline = draft["darkOutline"]?.takeIf { it != base.darkOutline },
-                                highlight = draft["highlight"]?.takeIf { it != base.highlight },
+                                lightBg = draft["lightBg"],
+                                lightInk = draft["lightInk"],
+                                lightMuted = draft["lightMuted"],
+                                lightVariant = draft["lightVariant"],
+                                lightOutline = draft["lightOutline"],
+                                darkBg = draft["darkBg"],
+                                darkInk = draft["darkInk"],
+                                darkMuted = draft["darkMuted"],
+                                darkVariant = draft["darkVariant"],
+                                darkOutline = draft["darkOutline"],
+                                highlight = draft["highlight"],
                             )
-                            persist(updated)
-                            snackbarMessage.value = "已保存并应用"
-                        }) {
-                            Text("保存修改")
-                        }
-                        WantTextButton(onClick = { saveAsDialog = true }) {
-                            Text("另存为新主题")
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp),
-                    ) {
-                        if (!ThemeCustoms.isUserTheme(selected)) {
-                            WantTextButton(onClick = {
-                                val updated = customs.toMutableMap()
-                                updated.remove(selected)
-                                persist(updated)
-                                snackbarMessage.value = "已重置为出厂配色"
-                            }) {
-                                Text("重置此主题")
-                            }
                         } else {
-                            WantTextButton(onClick = {
-                                val updated = customs.toMutableMap()
-                                updated.remove(selected)
-                                persist(updated, themeName = ThemePalette.PAPER.name)
-                                selected = ThemePalette.PAPER.name
-                                snackbarMessage.value = "已删除主题"
-                            }) {
-                                Text("删除此主题")
-                            }
+                            // 与出厂配色对比，只保存覆盖项。
+                            val factory = builtinColorSet(ThemePalette.fromStorage(selected))
+                            updated[selected] = ThemeColorSet(
+                                lightBg = draft["lightBg"]?.takeIf { it != factory.lightBg },
+                                lightInk = draft["lightInk"]?.takeIf { it != factory.lightInk },
+                                lightMuted = draft["lightMuted"]?.takeIf { it != factory.lightMuted },
+                                lightVariant = draft["lightVariant"]?.takeIf { it != factory.lightVariant },
+                                lightOutline = draft["lightOutline"]?.takeIf { it != factory.lightOutline },
+                                darkBg = draft["darkBg"]?.takeIf { it != factory.darkBg },
+                                darkInk = draft["darkInk"]?.takeIf { it != factory.darkInk },
+                                darkMuted = draft["darkMuted"]?.takeIf { it != factory.darkMuted },
+                                darkVariant = draft["darkVariant"]?.takeIf { it != factory.darkVariant },
+                                darkOutline = draft["darkOutline"]?.takeIf { it != factory.darkOutline },
+                                highlight = draft["highlight"]?.takeIf { it != factory.highlight },
+                            )
+                        }
+                        persist(updated)
+                        snackbarMessage.value = "已保存并应用"
+                    }) {
+                        Text("保存修改")
+                    }
+                    WantTextButton(onClick = { saveAsDialog = true }) {
+                        Text("另存为新主题")
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (!isUserTheme) {
+                        WantTextButton(onClick = {
+                            val updated = customs.toMutableMap()
+                            updated.remove(selected)
+                            persist(updated)
+                            snackbarMessage.value = "已重置为出厂配色"
+                        }) {
+                            Text("重置此主题")
+                        }
+                    } else {
+                        WantTextButton(onClick = {
+                            val updated = customs.toMutableMap()
+                            updated.remove(selected)
+                            persist(updated, themeName = ThemePalette.PAPER.name)
+                            snackbarMessage.value = "已删除主题"
+                        }) {
+                            Text("删除此主题")
                         }
                     }
                 }
             }
+        }
     }
 
     // 单个颜色的编辑弹窗：预设色板 + 任意十六进制值。
@@ -342,7 +364,6 @@ fun ThemeEditorScreen(onBack: () -> Unit) {
                         highlight = draft["highlight"],
                     )
                     persist(updated, themeName = key)
-                    selected = key
                     saveAsDialog = false
                     snackbarMessage.value = "已创建主题：$clean"
                 }) { Text("创建") }
