@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.6",
+            date = "2026-11-30",
+            items = listOf(
+                "剪藏小红书多图文章（xiaohongshu.com / xhslink.com）自动采用照片图集 SVG 风格滑动组件，支持左右滑动切换图片",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.5",
             date = "2026-11-30",
             items = listOf(

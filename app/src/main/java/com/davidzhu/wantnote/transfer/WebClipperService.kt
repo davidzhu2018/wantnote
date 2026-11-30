@@ -392,8 +392,13 @@ object WebClipperService {
             val extraImgs = platform.extraImageUrls
                 .mapNotNull { resolveUrl(url, it) }
                 .filter { it !in seenImages }
-            val isWeChatPicPost = "mp.weixin.qq.com" in url.lowercase(Locale.ROOT) && extraImgs.size >= 2
-            if (isWeChatPicPost) {
+            val lowerUrl = url.lowercase(Locale.ROOT)
+            val isGalleryPost = extraImgs.size >= 2 && (
+                "mp.weixin.qq.com" in lowerUrl ||
+                    "xiaohongshu.com" in lowerUrl ||
+                    "xhslink.com" in lowerUrl
+                )
+            if (isGalleryPost) {
                 val galleryTargets = extraImgs.map { imgUrl ->
                     seenImages += imgUrl
                     imageCount += 1

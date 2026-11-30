@@ -335,4 +335,45 @@ class V025FeaturesTest {
         assertEquals(audioBlock, details.firstAudioBlock)
         assertEquals(audioBlock, details.firstMedia)
     }
+
+    @Test
+    fun v0256_xiaohongshuMultiImage_rendersPhotoGalleryBlock() {
+        val xhsMultiImgHtml = """
+            <html><head><title>小红书多图笔记</title></head><body>
+            <script>window.__INITIAL_STATE__={
+              "note":{
+                "noteDetailMap":{
+                  "n1":{
+                    "note":{
+                      "title":"周末咖啡探店",
+                      "desc":"三家宝藏咖啡馆分享",
+                      "imageList":[
+                        {"urlDefault":"https://sns-webpic-qc.xhscdn.com/pic1.jpg"},
+                        {"urlDefault":"https://sns-webpic-qc.xhscdn.com/pic2.jpg"},
+                        {"urlDefault":"https://sns-webpic-qc.xhscdn.com/pic3.jpg"}
+                      ]
+                    }
+                  }
+                }
+              }
+            }</script></body></html>
+        """.trimIndent()
+        val clipped = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaohongshu.com/explore/multi123",
+            html = xhsMultiImgHtml,
+            resolveImagePath = { u -> "media/${u.substringAfterLast('/')}" },
+        )
+        assertEquals(3, clipped.imageCount)
+        assertTrue(clipped.markdown.contains("```gallery"))
+        assertTrue(clipped.markdown.contains("media/pic1.jpg"))
+        assertTrue(clipped.markdown.contains("media/pic2.jpg"))
+        assertTrue(clipped.markdown.contains("media/pic3.jpg"))
+
+        val shortLinkClipped = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://xhslink.com/a/demo123",
+            html = xhsMultiImgHtml,
+            resolveImagePath = { u -> "media/${u.substringAfterLast('/')}" },
+        )
+        assertTrue(shortLinkClipped.markdown.contains("```gallery"))
+    }
 }
