@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.24.1",
+            date = "2026-11-30",
+            items = listOf(
+                "重做长按主页底部「+」号快捷菜单：改为悬浮在底部胶囊上方的 4 按钮横向图标栏（速记/笔、录音/麦克风、剪藏/剪刀、上传文件/上传按钮），弹出时底部胶囊保持显示。",
+                "彻底修复阿里云 NLS 语音转录报 HTTP 400 的问题：录音升级为标准 16kHz 单声道 WAV，并在转录前将所有音频（WAV/MP3/AAC/M4A 等）端侧统一解码重采样为 16kHz 16-bit 单声道 PCM 且按 50 秒自动分片发送。",
+                "修复点击「剪藏」时因弹窗内嵌套 verticalScroll 导致的立即闪退问题。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.24.0",
             date = "2026-11-30",
             items = listOf(

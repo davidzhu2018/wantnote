@@ -29,12 +29,13 @@ sealed interface TranscriptionResult {
 }
 
 /**
- * 0.24.0：语音转录服务。
+ * 0.24.1：语音转录服务。
  *
- * 默认使用阿里云 NLS（智能语音交互）一句话识别 REST API：
- * - 支持自动使用 AccessKey ID / Secret 调用 POP API `CreateToken` 获取并缓存 NLS Token；
- * - 也支持直接填写手动 Token；
- * - 原生支持 aac / mp3 / wav / pcm / opus / amr 等音频格式。
+ * 默认使用阿里云 NLS（智能语音交互）一句话识别 RESTful API：
+ * - 自动将任意音频（WAV/MP3/AAC/M4A 等）在端侧解码为标准 16kHz 16-bit 单声道 PCM，
+ *   并按 50 秒自动分片调用 `format=pcm&sample_rate=16000`；
+ * - 显式使用 `ByteArray.toRequestBody(...)` 保证精确 `Content-Length`；
+ * - 自动用 AccessKey ID/Secret 调 POP API `CreateToken` 获取并缓存 Token，也支持手动 Token。
  * 同时兼容 OpenAI Whisper `/audio/transcriptions` 接口。
  */
 object SpeechToTextService {
@@ -69,7 +70,7 @@ object SpeechToTextService {
             "opus" -> "opus"
             "amr" -> "amr"
             "aac", "m4a" -> "aac"
-            else -> "aac"
+            else -> "pcm"
         }
     }
 
@@ -118,8 +119,13 @@ object SpeechToTextService {
                 accessKeySecret = config.aliyunAccessKeySecret,
                 forceRefresh = false,
             )
+            // 统一解码为 16kHz / 16-bit / 单声道 PCM，并按 50 秒切片，彻底规避格式/采样率/超长引发的 HTTP 400
+            val pcmChunks = AudioPcmDecoder.decodeTo16kMonoPcmChunks(file)
+            if (pcmChunks.isEmpty()) {
+                return TranscriptionResult.Error("音频解码结果为空，请确认文件未损坏")
+            }
+
             val region = config.aliyunRegion.trim().ifBlank { "cn-shanghai" }
-            val format = aliyunFormatFor(file.name)
             val gateway = if (region.startsWith("http://") || region.startsWith("https://")) {
                 region.trimEnd('/')
             } else {
@@ -128,35 +134,46 @@ object SpeechToTextService {
             val url = buildString {
                 append(gateway)
                 append("?appkey=").append(percentEncode(config.aliyunAppKey.trim()))
-                append("&format=").append(format)
-                append("&sample_rate=16000")
+                append("&format=pcm")
+                append("&sample_rate=").append(AudioPcmDecoder.TARGET_SAMPLE_RATE)
                 append("&enable_punctuation_prediction=true")
                 append("&enable_inverse_text_normalization=true")
             }
-            val body = file.asRequestBody("application/octet-stream".toMediaType())
-            val req = Request.Builder()
-                .url(url)
-                .header("X-NLS-Token", token)
-                .header("Content-Type", "application/octet-stream")
-                .post(body)
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return TranscriptionResult.Error("阿里云 NLS 请求失败（HTTP ${resp.code}）：${raw.take(200)}")
+
+            val results = mutableListOf<String>()
+            val octetStream = "application/octet-stream".toMediaType()
+            for (chunk in pcmChunks) {
+                val body = chunk.toRequestBody(octetStream)
+                val req = Request.Builder()
+                    .url(url)
+                    .header("X-NLS-Token", token)
+                    .post(body)
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(raw) }.getOrNull()
+                    val nlsStatus = json?.optInt("status", -1) ?: -1
+                    val nlsMsg = json?.optString("message", "").orEmpty()
+                    if (!resp.isSuccessful || nlsStatus != 20000000) {
+                        val detail = when {
+                            nlsStatus > 0 && nlsMsg.isNotBlank() -> "错误码 $nlsStatus：$nlsMsg"
+                            raw.isNotBlank() -> raw.take(220)
+                            else -> "无响应正文"
+                        }
+                        return TranscriptionResult.Error("阿里云 NLS 转录失败（HTTP ${resp.code}）：$detail")
+                    }
+                    val part = json?.optString("result", "").orEmpty().trim()
+                    if (part.isNotEmpty()) {
+                        results += part
+                    }
                 }
-                val json = JSONObject(raw)
-                val status = json.optInt("status", -1)
-                if (status != 20000000) {
-                    val msg = json.optString("message", raw.take(200))
-                    return TranscriptionResult.Error("阿里云 NLS 识别失败（$status）：$msg")
-                }
-                val text = json.optString("result", "").trim()
-                if (text.isEmpty()) {
-                    TranscriptionResult.Error("未识别到有效语音内容，请确认录音清晰或时长不超过 60 秒")
-                } else {
-                    TranscriptionResult.Success(text = text, providerLabel = SttProviderType.ALIYUN_NLS.label)
-                }
+            }
+
+            val merged = results.joinToString("\n").trim()
+            if (merged.isEmpty()) {
+                TranscriptionResult.Error("未识别到有效语音内容，请确认录音清晰")
+            } else {
+                TranscriptionResult.Success(text = merged, providerLabel = SttProviderType.ALIYUN_NLS.label)
             }
         } catch (e: Exception) {
             TranscriptionResult.Error("阿里云 NLS 转录出错：${e.message ?: e.javaClass.simpleName}")

@@ -18,15 +18,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.transfer.LocalFileImportService
 import com.davidzhu.wantnote.ui.components.AudioRecorderDialog
-import com.davidzhu.wantnote.ui.components.WantDropdownMenu
-import com.davidzhu.wantnote.ui.components.WantDropdownMenuItem
 import com.davidzhu.wantnote.ui.components.WebClipperDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,7 +69,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -188,6 +203,7 @@ fun WantNoteApp() {
                 WantNoteBottomBar(
                     currentRoute = currentRoute,
                     onTab = { route ->
+                        plusMenuOpen = false
                         nav.navigate(route) {
                             popUpTo(nav.graph.findStartDestination().id) {
                                 saveState = true
@@ -196,34 +212,27 @@ fun WantNoteApp() {
                             restoreState = true
                         }
                     },
-                    onPlus = { createAndOpen() },
-                    onPlusLongPress = { plusMenuOpen = true },
-                    plusMenuExpanded = plusMenuOpen,
-                    onDismissPlusMenu = { plusMenuOpen = false },
-                    onQuickNote = {
-                        plusMenuOpen = false
-                        createAndOpen()
+                    onPlus = {
+                        if (plusMenuOpen) {
+                            plusMenuOpen = false
+                        } else {
+                            createAndOpen()
+                        }
                     },
-                    onRecordAudio = {
-                        plusMenuOpen = false
-                        recorderDialogOpen = true
-                    },
-                    onWebClip = {
-                        plusMenuOpen = false
-                        clipperDialogOpen = true
-                    },
-                    onUploadFile = {
-                        plusMenuOpen = false
-                        filePickerLauncher.launch(LocalFileImportService.PICKER_MIME_TYPES)
-                    },
+                    onPlusLongPress = { plusMenuOpen = !plusMenuOpen },
                 )
             }
         },
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding()),
+        ) {
         NavHost(
             navController = nav,
             startDestination = "home",
-            modifier = Modifier.padding(bottom = padding.calculateBottomPadding()),
+            modifier = Modifier.fillMaxSize(),
         ) {
             composable("home") {
                 HomeScreen(
@@ -337,6 +346,54 @@ fun WantNoteApp() {
                 )
             }
         }
+
+        // 0.24.1：长按底部「+」弹出的 4 按钮悬浮快捷栏（位于底部胶囊上方，不隐藏底部胶囊）。
+        AnimatedVisibility(
+            visible = plusMenuOpen && showBar,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.18f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { plusMenuOpen = false },
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            visible = plusMenuOpen && showBar,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            QuickCreateActionBar(
+                onQuickNote = {
+                    plusMenuOpen = false
+                    createAndOpen()
+                },
+                onRecordAudio = {
+                    plusMenuOpen = false
+                    recorderDialogOpen = true
+                },
+                onWebClip = {
+                    plusMenuOpen = false
+                    clipperDialogOpen = true
+                },
+                onUploadFile = {
+                    plusMenuOpen = false
+                    filePickerLauncher.launch(LocalFileImportService.PICKER_MIME_TYPES)
+                },
+            )
+        }
+        }
     }
 
     if (recorderDialogOpen) {
@@ -383,17 +440,100 @@ fun WantNoteApp() {
 }
 
 @Composable
+private fun QuickCreateActionBar(
+    onQuickNote: () -> Unit,
+    onRecordAudio: () -> Unit,
+    onWebClip: () -> Unit,
+    onUploadFile: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(24.dp),
+                role = LiquidGlassSurfaceRole.CARD,
+                baseColor = MaterialTheme.colorScheme.surface,
+                elevationOverride = 14.dp,
+            )
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QuickCreateActionItem(
+            icon = Icons.Outlined.Edit,
+            label = "速记",
+            onClick = onQuickNote,
+            modifier = Modifier.weight(1f),
+        )
+        QuickCreateActionItem(
+            icon = Icons.Outlined.Mic,
+            label = "录音",
+            onClick = onRecordAudio,
+            modifier = Modifier.weight(1f),
+        )
+        QuickCreateActionItem(
+            icon = Icons.Outlined.ContentCut,
+            label = "剪藏",
+            onClick = onWebClip,
+            modifier = Modifier.weight(1f),
+        )
+        QuickCreateActionItem(
+            icon = Icons.Outlined.FileUpload,
+            label = "上传文件",
+            onClick = onUploadFile,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun QuickCreateActionItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun WantNoteBottomBar(
     currentRoute: String?,
     onTab: (String) -> Unit,
     onPlus: () -> Unit,
     onPlusLongPress: () -> Unit,
-    plusMenuExpanded: Boolean,
-    onDismissPlusMenu: () -> Unit,
-    onQuickNote: () -> Unit,
-    onRecordAudio: () -> Unit,
-    onWebClip: () -> Unit,
-    onUploadFile: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -442,31 +582,7 @@ private fun WantNoteBottomBar(
                     modifier = Modifier.size(28.dp),
                 )
             }
-            WantDropdownMenu(
-                expanded = plusMenuExpanded,
-                onDismissRequest = onDismissPlusMenu,
-            ) {
-                WantDropdownMenuItem(
-                    text = { Text("速记") },
-                    leadingIcon = { Icon(Icons.Outlined.EditNote, contentDescription = null) },
-                    onClick = onQuickNote,
-                )
-                WantDropdownMenuItem(
-                    text = { Text("录音") },
-                    leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null) },
-                    onClick = onRecordAudio,
-                )
-                WantDropdownMenuItem(
-                    text = { Text("剪藏") },
-                    leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null) },
-                    onClick = onWebClip,
-                )
-                WantDropdownMenuItem(
-                    text = { Text("上传本地文件") },
-                    leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
-                    onClick = onUploadFile,
-                )
-            }
+
         }
         WantNavigationBarItem(
             selected = currentRoute == MainTab.Insights.route,

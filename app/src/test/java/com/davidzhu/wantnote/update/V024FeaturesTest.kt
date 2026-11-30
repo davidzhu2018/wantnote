@@ -1,5 +1,6 @@
 package com.davidzhu.wantnote.update
 
+import com.davidzhu.wantnote.audio.AudioPcmDecoder
 import com.davidzhu.wantnote.audio.SpeechToTextService
 import com.davidzhu.wantnote.audio.SttConfig
 import com.davidzhu.wantnote.audio.SttProviderType
@@ -118,5 +119,31 @@ class V024FeaturesTest {
         assertTrue(article.markdown.contains("# 核心特性"))
         assertTrue(article.markdown.contains("- 阿里云 NLS 默认支持"))
         assertFalse(article.markdown.contains("导航栏忽略"))
+    }
+
+    @Test
+    fun audioPcmDecoder_buildsAndParsesWavResamplesAndChunks() {
+        val pcm16kMono = ByteArray(32000) { (it % 127).toByte() } // 1s of 16kHz 16-bit mono
+        val wavHeader = AudioPcmDecoder.buildWavHeader(pcm16kMono.size.toLong(), 16000, 1)
+        assertEquals(44, wavHeader.size)
+        val wavBytes = wavHeader + pcm16kMono
+
+        val parsed = AudioPcmDecoder.parseWavPcmIfStandard(wavBytes)
+        assertNotNull(parsed)
+        assertEquals(16000, parsed!!.sampleRate)
+        assertEquals(1, parsed.channels)
+        assertEquals(pcm16kMono.size, parsed.pcm16.size)
+
+        // Stereo 32kHz -> Mono 16kHz should shrink by 4x (2 channels * 2x sample rate)
+        val stereo32k = ByteArray(64000)
+        val converted = AudioPcmDecoder.convertTo16kMono(stereo32k, 32000, 2)
+        assertEquals(16000, converted.size)
+
+        // Chunking 120KB into 50KB chunks -> 3 chunks
+        val chunks = AudioPcmDecoder.splitPcmChunks(ByteArray(120_000), maxChunkBytes = 50_000)
+        assertEquals(3, chunks.size)
+        assertEquals(50_000, chunks[0].size)
+        assertEquals(50_000, chunks[1].size)
+        assertEquals(20_000, chunks[2].size)
     }
 }

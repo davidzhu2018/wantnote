@@ -68,7 +68,7 @@ fun AudioRecorderDialog(
     fun beginRecording() {
         errorMessage = null
         runCatching {
-            val (relPath, file) = media.createNewMediaFile("aac")
+            val (relPath, file) = media.createNewMediaFile("wav")
             recorder.start(file)
             currentRelPath = relPath
             elapsedSeconds = 0

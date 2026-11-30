@@ -54,7 +54,7 @@ object LocalFileImportService {
         val titleTime = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(nowMs))
         val fileTime = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(nowMs))
         val title = "录音 $titleTime"
-        val fileLabel = "录音_$fileTime.aac"
+        val fileLabel = "录音_$fileTime.wav"
         val markdown = buildString {
             append(attachmentDoubleLink(relativePath, fileLabel))
             append("\n\n> 点击上方音频卡片可播放录音，或点击「语音转录」将录音转为文字。")
