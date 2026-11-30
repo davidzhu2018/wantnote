@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.2",
+            date = "2026-11-30",
+            items = listOf(
+                "遇到微信视频号链接（如 https://weixin.qq.com/sph/...）时直接拦截并提示「暂不支持剪藏微信视频号链接」。",
+                "优化小红书视频剪藏：支持解码 \\u002F 转义、提取无水印 originVideoKey、masterUrl（兼容无 .mp4 后缀直链）及 backupUrls 备用地址，自动依次尝试下载直到成功。",
+                "修复小宇宙播客正文出现 \\u003c / \\u003e 乱码的问题：完整解码 Next.js JSON 中的全部 Unicode 转义并将时间戳锚点格式化为加粗时间戳（如 **23:00** | 段落描述）。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.1",
             date = "2026-11-30",
             items = listOf(

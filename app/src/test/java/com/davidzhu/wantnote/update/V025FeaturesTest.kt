@@ -206,4 +206,55 @@ class V025FeaturesTest {
             WebClipperHistoryStore.normalizeKey("https://mp.weixin.qq.com/s/abc/#wechat_redirect"),
         )
     }
+
+    @Test
+    fun v0252_wechatChannelsRejectedXiaoyuzhouUnicodeDecodedXiaohongshuVideoEnhanced() {
+        // 1. 微信视频号直接提示不支持剪藏
+        assertEquals(
+            "暂不支持剪藏微信视频号链接",
+            WebClipperPlatformParsers.unsupportedReasonFor("https://weixin.qq.com/sph/AbCdEfGh123"),
+        )
+        assertEquals(
+            "暂不支持剪藏微信视频号链接",
+            WebClipperPlatformParsers.unsupportedReasonFor("https://channels.weixin.qq.com/web/pages/feed?id=1"),
+        )
+        assertEquals(null, WebClipperPlatformParsers.unsupportedReasonFor("https://mp.weixin.qq.com/s/normal"))
+
+        // 2. 小宇宙 \u003c / \u003e 时间戳乱码解析
+        val xyzUnicodeHtml = """
+            <html><body>
+              <script id="__NEXT_DATA__" type="application/json">
+                {"props":{"pageProps":{"episode":{"title":"AI 对话","shownotes":"\u003cspan\u003e\u003ca class=\"timestamp\" data-timestamp=\"1380\"\u003e23:00\u003c/a\u003e | AI不是另一个人类\u003c/span\u003e\u003cbr\u003e\u003cspan\u003e\u003ca class=\"timestamp\" data-timestamp=\"1578\"\u003e26:18\u003c/a\u003e | AI冲击最大的\u003c/span\u003e","enclosure":{"url":"https://media.xyzcdn.net/ep.m4a"}}}}}
+              </script>
+            </body></html>
+        """.trimIndent()
+        val xyz = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaoyuzhoufm.com/episode/xyz999",
+            html = xyzUnicodeHtml,
+            resolveAudioPath = { "media/xyz.m4a" },
+        )
+        assertFalse(xyz.markdown.contains("\\u003"))
+        assertFalse(xyz.markdown.contains("u003e"))
+        assertTrue(xyz.markdown.contains("**23:00** | AI不是另一个人类"))
+        assertTrue(xyz.markdown.contains("**26:18** | AI冲击最大的"))
+
+        // 3. 小红书 originVideoKey + backupUrls + \u002F 视频提取
+        val xhsVidHtml = """
+            <html><body>
+              <script>window.__INITIAL_STATE__={"note":{"title":"小红书视频测试","desc":"视频说明","video":{"consumer":{"originVideoKey":"spectrum/1040g00g_demo"},"media":{"stream":{"h264":[{"masterUrl":"https:\u002F\u002Fsns-video-hw.xhscdn.com\u002Fstream\u002Fabc","backupUrls":["https:\u002F\u002Fsns-video-qc.xhscdn.com\u002Fstream\u002Fabc"]}]}}}}}</script>
+            </body></html>
+        """.trimIndent()
+        val tried = mutableListOf<String>()
+        val xhs = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaohongshu.com/explore/vid123",
+            html = xhsVidHtml,
+            resolveVideoPath = { u ->
+                tried += u
+                if ("sns-video-hw" in u) "media/xhs_ok.mp4" else null
+            },
+        )
+        assertEquals(1, xhs.videoCount)
+        assertTrue(tried.any { it.contains("spectrum/1040g00g_demo") })
+        assertTrue(xhs.markdown.contains("[视频](media/xhs_ok.mp4)"))
+    }
 }

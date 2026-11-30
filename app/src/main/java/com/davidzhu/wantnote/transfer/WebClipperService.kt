@@ -124,6 +124,9 @@ object WebClipperService {
     ): Result<ClippedArticle> = withContext(Dispatchers.IO) {
         runCatching {
             val url = normalizeUrl(rawUrl) ?: throw IllegalArgumentException("请输入有效的网页链接（http/https）")
+            WebClipperPlatformParsers.unsupportedReasonFor(url)?.let { reason ->
+                throw IllegalArgumentException(reason)
+            }
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_UA)
@@ -139,6 +142,9 @@ object WebClipperService {
                 val charset = detectCharset(resp.header("Content-Type"), bytes)
                 val html = String(bytes, charset)
                 val finalUrl = resp.request.url.toString()
+                WebClipperPlatformParsers.unsupportedReasonFor(finalUrl)?.let { reason ->
+                    throw IllegalArgumentException(reason)
+                }
 
                 val imgResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
@@ -356,10 +362,32 @@ object WebClipperService {
                 .filter { it.first !in seenAudios }
                 .forEach { (u, lbl) -> append(emitAudio(u, lbl)) }
 
-            platform.extraVideoUrls
+            val candidateVideos = platform.extraVideoUrls
                 .mapNotNull { resolveUrl(url, it) }
                 .filter { it !in seenVideos }
-                .forEach { append(emitVideo(it)) }
+            if (candidateVideos.isNotEmpty()) {
+                val isSingleVideoHost = "xiaohongshu.com" in url.lowercase(Locale.ROOT) ||
+                    "xhslink.com" in url.lowercase(Locale.ROOT)
+                if (isSingleVideoHost && resolveVideoPath != null) {
+                    var downloadedLocal: String? = null
+                    for (cand in candidateVideos) {
+                        val local = resolveVideoPath.invoke(cand)
+                        if (local != null) {
+                            downloadedLocal = local
+                            seenVideos += cand
+                            videoCount += 1
+                            break
+                        }
+                    }
+                    if (downloadedLocal != null) {
+                        append("\n\n[视频](").append(downloadedLocal).append(")\n\n")
+                    } else {
+                        append(emitVideo(candidateVideos.first()))
+                    }
+                } else {
+                    candidateVideos.forEach { append(emitVideo(it)) }
+                }
+            }
 
             platform.extraImageUrls
                 .mapNotNull { resolveUrl(url, it) }
@@ -547,6 +575,11 @@ object WebClipperService {
                 Regex("""<h$level\b[^>]*>(.*?)</h$level>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
             ) { "\n\n$prefix ${stripTags(it.groupValues[1]).trim()}\n\n" }
         }
+        // Xiaoyuzhou timestamp anchors (<a class="timestamp" data-timestamp="1380">23:00</a>)
+        text = text.replace(
+            Regex("""<a\b[^>]*class=["'][^"']*timestamp[^"']*["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        ) { "**${stripTags(it.groupValues[1]).trim()}**" }
+
         text = text.replace(
             Regex("""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         ) {

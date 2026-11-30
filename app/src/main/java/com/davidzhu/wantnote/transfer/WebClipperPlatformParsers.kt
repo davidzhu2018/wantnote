@@ -21,6 +21,19 @@ internal data class PlatformExtractResult(
  */
 internal object WebClipperPlatformParsers {
 
+    /** 0.25.2：检测明确不支持剪藏的链接（如微信视频号），返回中文提示；支持则返回 null。 */
+    fun unsupportedReasonFor(url: String): String? {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        if ("channels.weixin.qq.com" in host ||
+            "finder.video.qq.com" in host ||
+            (("weixin.qq.com" in host) && "/sph/" in lower)
+        ) {
+            return "暂不支持剪藏微信视频号链接"
+        }
+        return null
+    }
+
     /** 针对常见国内内容平台 CDN 的防盗链 Referer 映射。 */
     fun refererForMedia(mediaUrl: String, pageUrl: String): String {
         val host = runCatching { URI(mediaUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -274,22 +287,58 @@ internal object WebClipperPlatformParsers {
         var title: String? = null
         var desc: String? = null
 
-        val stateMatch = Regex("""window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>""", RegexOption.DOT_MATCHES_ALL)
+        val rawState = Regex("""window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>""", RegexOption.DOT_MATCHES_ALL)
             .find(rawHtml)?.groupValues?.get(1)
-        if (!stateMatch.isNullOrBlank()) {
-            title = Regex(""""title"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(stateMatch)?.groupValues?.get(1)
+        if (!rawState.isNullOrBlank()) {
+            // 先解码 \u002F 等 Unicode 转义，避免 URL 与正文无法被正则命中
+            val state = decodeUnicodeEscapes(rawState)
+            title = Regex(""""title"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(state)?.groupValues?.get(1)
                 ?.let(::unescapeJsString)?.takeIf { it.isNotBlank() }
-            desc = Regex(""""desc"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(stateMatch)?.groupValues?.get(1)
+            desc = Regex(""""desc"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""").find(state)?.groupValues?.get(1)
                 ?.let(::unescapeJsString)?.takeIf { it.isNotBlank() }
-            Regex(""""(?:urlDefault|urlPre|infoListUrl|url)"\s*:\s*"(https?:\\?/\\?/[^"]*xhscdn\.com[^"]+)"""")
-                .findAll(stateMatch)
+
+            // 1. 优先提取无水印 originVideoKey（直连 sns-video-bd.xhscdn.com）
+            Regex(""""originVideoKey"\s*:\s*"([^"\\]+)"""")
+                .findAll(state)
+                .map { unescapeJsString(it.groupValues[1]).trim().trimStart('/') }
+                .filter { it.isNotEmpty() }
+                .forEach { key ->
+                    videos += if (key.startsWith("http")) key else "https://sns-video-bd.xhscdn.com/$key"
+                }
+
+            // 2. 提取 stream 内的 masterUrl（不强依赖 .mp4 后缀，小红书部分直链无后缀）
+            Regex(""""(?:masterUrl|originVideoKeyUrl)"\s*:\s*"(https?:\\?/\\?/[^"]+)"""")
+                .findAll(state)
                 .map { unescapeJsString(it.groupValues[1]) }
-                .forEach { images += it }
-            Regex(""""(?:masterUrl|originVideoKeyUrl|backupUrls)"\s*:\s*"(https?:\\?/\\?/[^"]*\.mp4[^"]*)"""")
-                .findAll(stateMatch)
-                .map { unescapeJsString(it.groupValues[1]) }
+                .filter { it.startsWith("http") }
                 .forEach { videos += it }
+
+            // 3. 提取 backupUrls 数组中的备用视频直链
+            Regex(""""backupUrls"\s*:\s*\[([^\]]+)]""")
+                .findAll(state)
+                .forEach { arrMatch ->
+                    Regex(""""(https?:\\?/\\?/[^"]+)"""")
+                        .findAll(arrMatch.groupValues[1])
+                        .map { unescapeJsString(it.groupValues[1]) }
+                        .filter { it.startsWith("http") }
+                        .forEach { videos += it }
+                }
+
+            // 4. 提取图片列表（跳过视频直链）
+            Regex(""""(?:urlDefault|urlPre|infoListUrl|url)"\s*:\s*"(https?:\\?/\\?/[^"]*xhscdn\.com[^"]+)"""")
+                .findAll(state)
+                .map { unescapeJsString(it.groupValues[1]) }
+                .filter { "sns-video" !in it.lowercase(Locale.ROOT) }
+                .forEach { images += it }
         }
+
+        // 兜底 og:video / og:image / description
+        Regex("""<meta[^>]+(?:property|name)=["']og:video(?::url|:secure_url)?["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml)
+            .map { WebClipperService.decodeEntities(it.groupValues[1]).trim() }
+            .filter { it.startsWith("http") }
+            .forEach { videos += it }
+
         if (images.isEmpty()) {
             Regex("""<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .findAll(rawHtml)
@@ -402,14 +451,22 @@ internal object WebClipperPlatformParsers {
         return PlatformExtractResult(contentHtml = content)
     }
 
+    internal fun decodeUnicodeEscapes(raw: String): String {
+        var out = Regex("""\\u([0-9a-fA-F]{4})""").replace(raw) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
+        out = Regex("""\\x([0-9a-fA-F]{2})""").replace(out) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
+        return out
+    }
+
     internal fun unescapeJsString(raw: String): String {
-        return raw
+        return decodeUnicodeEscapes(raw)
             .replace("\\/", "/")
-            .replace("\\u0026", "&")
-            .replace("\\x26amp;", "&")
-            .replace("\\x26", "&")
             .replace("\\n", "\n")
             .replace("\\r", "")
+            .replace("\\t", " ")
             .replace("\\\"", "\"")
             .replace("\\'", "'")
             .replace("\\\\", "\\")

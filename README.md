@@ -2,6 +2,11 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.25.2
+- 遇到微信视频号链接（如 https://weixin.qq.com/sph/...）时直接拦截并提示「暂不支持剪藏微信视频号链接」。
+- 优化小红书视频剪藏：支持解码 \u002F 转义、提取无水印 originVideoKey、masterUrl（兼容无 .mp4 后缀直链）及 backupUrls 备用地址，自动依次尝试下载直到成功。
+- 修复小宇宙播客正文出现 \u003c / \u003e 乱码的问题：完整解码 Next.js JSON 中的全部 Unicode 转义并将时间戳锚点格式化为加粗时间戳（如 **23:00** | 段落描述）。
+
 ## 0.25.1
 - 修复微信公众号语音剪藏失败问题：同时解析跨行 <mpvoice>/<mp-common-mpaudio> 标签与 JS voice_in_appmsg 中的 voice_encode_fileid，并通过流式下载将语音落盘内嵌。
 - 新增支持小宇宙播客音频与微信视频号视频剪藏，并为视频卡片新增手动「语音转录」按钮；转录时若服务商为硅基流动会提示单个音频最长支持 1 小时，阿里云 NLS 则支持自动分片、不受 1 小时时长限制。
