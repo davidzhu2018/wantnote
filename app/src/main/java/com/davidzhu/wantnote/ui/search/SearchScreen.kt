@@ -254,6 +254,8 @@ fun SearchScreen(
                 viewMode = settings.homeViewMode,
                 onOpenNote = onOpenNote,
                 emptyText = emptyText,
+                profileNickname = settings.profileNickname,
+                profileAvatarPath = settings.profileAvatarPath,
             )
         }
     }

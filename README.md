@@ -2,6 +2,10 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.25.7
+- 修复小绿书和小红书多图剪藏后照片图集 SVG 组件未生效、图片未渲染的问题（MarkdownCodec 完整保留 gallery 代码块，图集内图片自适应完整显示）
+- 修复搜索界面在朋友圈视图下无法显示用户头像和昵称的问题
+
 ## 0.25.6
 - 剪藏小红书多图文章（xiaohongshu.com / xhslink.com）自动采用照片图集 SVG 风格滑动组件，支持左右滑动切换图片
 

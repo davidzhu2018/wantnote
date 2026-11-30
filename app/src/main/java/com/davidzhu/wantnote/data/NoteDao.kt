@@ -52,7 +52,10 @@ data class NoteWithDetails(
         get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder } ?: firstAudioBlock
 
     val hasImage: Boolean
-        get() = blocks.any { it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank() }
+        get() = blocks.any {
+            (it.blockType == BlockType.IMAGE && it.mediaPath.isNotBlank()) ||
+                (it.blockType == BlockType.CODE && com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.isGalleryCodeBlock(it.text))
+        }
 
     val hasVideo: Boolean
         get() = blocks.any { it.blockType == BlockType.VIDEO && it.mediaPath.isNotBlank() }

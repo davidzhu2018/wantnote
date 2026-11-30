@@ -376,4 +376,31 @@ class V025FeaturesTest {
         )
         assertTrue(shortLinkClipped.markdown.contains("```gallery"))
     }
+
+    @Test
+    fun v0257_markdownCodec_preservesGalleryCodeBlockRoundTrip() {
+        val raw = """
+            # 小红书多图笔记
+
+            正文介绍
+
+            ```gallery
+            media/pic1.jpg
+            media/pic2.jpg
+            media/pic3.jpg
+            ```
+        """.trimIndent()
+        val doc = com.davidzhu.wantnote.transfer.MarkdownCodec.parseDocument(raw, fallbackTitle = "测试", isHtml = false)
+        val galleryBlock = doc.blocks.firstOrNull {
+            it.type == com.davidzhu.wantnote.data.BlockType.CODE &&
+                com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.isGalleryCodeBlock(it.text)
+        }
+        assertTrue(galleryBlock != null)
+        assertEquals(
+            listOf("media/pic1.jpg", "media/pic2.jpg", "media/pic3.jpg"),
+            com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.parseImagePaths(galleryBlock!!.text),
+        )
+        val formatted = com.davidzhu.wantnote.transfer.MarkdownCodec.render(doc.title, doc.blocks)
+        assertTrue(formatted.contains("```gallery\nmedia/pic1.jpg\nmedia/pic2.jpg\nmedia/pic3.jpg\n```"))
+    }
 }

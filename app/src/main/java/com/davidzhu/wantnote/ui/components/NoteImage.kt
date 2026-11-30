@@ -33,6 +33,7 @@ fun NoteImage(
     modifier: Modifier = Modifier,
     maxSide: Int = 1080,
     fallbackLabel: String = "图片无法显示",
+    contentScale: ContentScale = ContentScale.FillWidth,
 ) {
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, path, maxSide) {
@@ -46,7 +47,7 @@ fun NoteImage(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp)),
-            contentScale = ContentScale.FillWidth,
+            contentScale = contentScale,
         )
     } else {
         Box(

@@ -1,6 +1,7 @@
 package com.davidzhu.wantnote.transfer
 
 import com.davidzhu.wantnote.data.BlockType
+import com.davidzhu.wantnote.ui.components.PhotoGalleryCodec
 
 /**
  * 与 Android/Compose 无关的轻量块模型：Markdown 导入解析和导出渲染都只
@@ -192,6 +193,7 @@ object MarkdownCodec {
         var fenceIndent = 0
         var fenceLang = ""
         val mermaidBuffer = ArrayList<String>()
+        val galleryBuffer = ArrayList<String>()
 
         val lines = normalized.split('\n')
         var index = 0
@@ -205,6 +207,7 @@ object MarkdownCodec {
                     fenceIndent = indentOf(rawLine.takeWhile { it.isWhitespace() })
                     fenceLang = fence.groupValues[2].trim().lowercase()
                     mermaidBuffer.clear()
+                    galleryBuffer.clear()
                 } else {
                     if (fenceLang == "mermaid" || fenceLang.startsWith("mermaid ")) {
                         val body = mermaidBuffer.joinToString("\n").trim()
@@ -216,6 +219,16 @@ object MarkdownCodec {
                             )
                         }
                         mermaidBuffer.clear()
+                    } else if (fenceLang == "gallery" || fenceLang.startsWith("gallery ")) {
+                        val body = galleryBuffer.joinToString("\n").trim()
+                        if (body.isNotEmpty()) {
+                            blocks += MarkdownBlock(
+                                type = BlockType.CODE,
+                                text = "gallery\n$body",
+                                indent = fenceIndent,
+                            )
+                        }
+                        galleryBuffer.clear()
                     }
                     inFence = false
                     fenceLang = ""
@@ -226,6 +239,8 @@ object MarkdownCodec {
             if (inFence) {
                 if (fenceLang == "mermaid" || fenceLang.startsWith("mermaid ")) {
                     mermaidBuffer += rawLine
+                } else if (fenceLang == "gallery" || fenceLang.startsWith("gallery ")) {
+                    galleryBuffer += rawLine
                 } else {
                     blocks += MarkdownBlock(
                         type = BlockType.CODE,
@@ -558,15 +573,25 @@ object MarkdownCodec {
             val text = block.text.replace('\n', ' ').trim()
             when (block.type) {
                 BlockType.CODE -> {
+                    val isSpecialBlock: (MarkdownBlock) -> Boolean = { b ->
+                        b.type == BlockType.CODE && b.text.contains('\n') && (
+                            MermaidParser.isMermaidCodeBlock(b.text) ||
+                                PhotoGalleryCodec.isGalleryCodeBlock(b.text)
+                            )
+                    }
                     if (MermaidParser.isMermaidCodeBlock(block.text) && block.text.contains('\n')) {
                         if (index > 0) out.append('\n')
                         val body = MermaidParser.stripLanguageHeader(block.text)
                         out.append("```mermaid\n").append(body).append("\n```")
+                    } else if (PhotoGalleryCodec.isGalleryCodeBlock(block.text) && block.text.contains('\n')) {
+                        if (index > 0) out.append('\n')
+                        val paths = PhotoGalleryCodec.parseImagePaths(block.text)
+                        out.append(PhotoGalleryCodec.encodeGalleryBlock(paths))
                     } else {
                         val previousCode = index > 0 && blocks[index - 1].type == BlockType.CODE &&
-                            !(MermaidParser.isMermaidCodeBlock(blocks[index - 1].text) && blocks[index - 1].text.contains('\n'))
+                            !isSpecialBlock(blocks[index - 1])
                         val nextCode = index + 1 < blocks.size && blocks[index + 1].type == BlockType.CODE &&
-                            !(MermaidParser.isMermaidCodeBlock(blocks[index + 1].text) && blocks[index + 1].text.contains('\n'))
+                            !isSpecialBlock(blocks[index + 1])
                         if (!previousCode) {
                             if (index > 0) out.append('\n')
                             out.append("```\n")

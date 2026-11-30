@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.7",
+            date = "2026-11-30",
+            items = listOf(
+                "修复小绿书和小红书多图剪藏后照片图集 SVG 组件未生效、图片未渲染的问题（MarkdownCodec 完整保留 gallery 代码块，图集内图片自适应完整显示）",
+                "修复搜索界面在朋友圈视图下无法显示用户头像和昵称的问题",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.6",
             date = "2026-11-30",
             items = listOf(
