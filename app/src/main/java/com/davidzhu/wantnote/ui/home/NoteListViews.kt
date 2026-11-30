@@ -217,6 +217,9 @@ fun NoteCollection(
     multiSelectMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelect: (String) -> Unit = {},
+    externalHasMore: Boolean? = null,
+    externalTotalCount: Int? = null,
+    onExternalLoadMore: (() -> Unit)? = null,
 ) {
     if (items.isEmpty()) {
         if (emptyText != null) {
@@ -228,29 +231,37 @@ fun NoteCollection(
         }
         return
     }
-    val ordered = remember(items) {
-        items.sortedWith(compareByDescending<NoteWithDetails> { it.note.pinned }.thenByDescending { it.note.updatedAt })
+    val ordered = if (onExternalLoadMore != null) {
+        items // SQLite 已按 pinned DESC, updatedAt DESC 排好序，跳过主线程重排
+    } else {
+        remember(items) {
+            items.sortedWith(compareByDescending<NoteWithDetails> { it.note.pinned }.thenByDescending { it.note.updatedAt })
+        }
     }
-    // 0.20.0：主页卡片懒加载分页，默认先加载 50 条，向上滑动时边滑边加载后续批次。
     val pageSize = 50
     var loadedCount by remember(viewMode) { mutableIntStateOf(pageSize) }
-    val visibleItems = remember(ordered, loadedCount) {
-        ordered.take(loadedCount.coerceAtMost(ordered.size))
+    val visibleItems = if (onExternalLoadMore != null) {
+        ordered
+    } else {
+        remember(ordered, loadedCount) {
+            ordered.take(loadedCount.coerceAtMost(ordered.size))
+        }
     }
-    val hasMore = visibleItems.size < ordered.size
-    val loadMore: () -> Unit = {
+    val effectiveTotal = externalTotalCount ?: ordered.size
+    val hasMore = externalHasMore ?: (visibleItems.size < ordered.size)
+    val loadMore: () -> Unit = onExternalLoadMore ?: {
         if (loadedCount < ordered.size) {
             loadedCount = (loadedCount + pageSize).coerceAtMost(ordered.size)
         }
     }
     when (viewMode) {
-        HomeViewMode.CARD -> CardView(visibleItems, ordered.size, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.WATERFALL -> WaterfallView(visibleItems, ordered.size, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.MINIMAL -> MinimalView(visibleItems, ordered.size, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.TIMESTAMP -> TimestampView(visibleItems, ordered.size, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+        HomeViewMode.CARD -> CardView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+        HomeViewMode.WATERFALL -> WaterfallView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+        HomeViewMode.MINIMAL -> MinimalView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+        HomeViewMode.TIMESTAMP -> TimestampView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
         HomeViewMode.MOMENTS -> MomentsView(
             items = visibleItems,
-            totalCount = ordered.size,
+            totalCount = effectiveTotal,
             hasMore = hasMore,
             onLoadMore = loadMore,
             onOpenNote = onOpenNote,
@@ -280,8 +291,9 @@ private fun NoteLinkFooter(
     linkTitles: Map<String, String>,
     onOpenNote: (String) -> Unit,
 ) {
-    val outgoing = links.filter { it.sourceNoteId == noteId }
-    val incoming = links.filter { it.targetNoteId == noteId }
+    if (links.isEmpty()) return
+    val outgoing = remember(noteId, links) { links.filter { it.sourceNoteId == noteId } }
+    val incoming = remember(noteId, links) { links.filter { it.targetNoteId == noteId } }
     if (outgoing.isEmpty() && incoming.isEmpty()) return
     Column(
         modifier = Modifier.padding(top = 6.dp),
@@ -341,7 +353,7 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
             .distinctUntilChanged()
             .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
     }
-    val linkTitles = items.associate { it.note.id to SearchText.displayTitle(it.note) }
+    val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(2),
@@ -377,7 +389,7 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
                         )
                         NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
                     }
-                    val preview = SearchText.previewMarkdown(item.note)
+                    val preview = remember(item.note.id, item.note.updatedAt) { SearchText.previewMarkdown(item.note) }
                     PreviewText(
                         text = preview,
                         linkTitles = linkTitles,
@@ -433,7 +445,7 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
             .distinctUntilChanged()
             .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
     }
-    val linkTitles = items.associate { it.note.id to SearchText.displayTitle(it.note) }
+    val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalStaggeredGrid(
         state = staggeredState,
         columns = StaggeredGridCells.Fixed(2),
@@ -443,7 +455,7 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
         verticalItemSpacing = 12.dp,
     ) {
         items(items, key = { it.note.id }) { item ->
-            val preview = SearchText.previewMarkdown(item.note)
+            val preview = remember(item.note.id, item.note.updatedAt) { SearchText.previewMarkdown(item.note) }
             val maxLines = when {
                 preview.length > 120 -> 8
                 preview.length > 60 -> 5
@@ -516,7 +528,7 @@ private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: 
             .distinctUntilChanged()
             .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
     }
-    val linkTitles = items.associate { it.note.id to SearchText.displayTitle(it.note) }
+    val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -594,7 +606,7 @@ private fun TimestampView(
     onToggleSelect: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val linkTitles = items.associate { it.note.id to SearchText.displayTitle(it.note) }
+    val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     val pinnedNotes = items.filter { it.note.pinned }
     val normalNotes = items.filter { !it.note.pinned }
     val grouped = normalNotes.groupBy { Dates.dayKey(it.note.updatedAt) }
@@ -706,7 +718,7 @@ private fun TimestampNoteRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
-                val preview = SearchText.previewMarkdown(item.note)
+                val preview = remember(item.note.id, item.note.updatedAt) { SearchText.previewMarkdown(item.note) }
                 PreviewText(
                     text = preview,
                     linkTitles = linkTitles,

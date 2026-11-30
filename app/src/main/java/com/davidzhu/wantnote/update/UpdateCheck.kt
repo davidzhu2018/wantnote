@@ -107,7 +107,7 @@ object UpdateCheck {
                 releaseName = obj.optString("name").ifBlank { tag },
                 htmlUrl = obj.optString("html_url").ifBlank { RELEASES_PAGE },
                 apkUrl = apk,
-                releaseNotes = obj.optString("body").trim(),
+                releaseNotes = formatReleaseNotes(if (obj.isNull("body")) "" else obj.optString("body", "")),
             )
         }
         return items.maxWithOrNull { a, b -> compareVersions(a.versionName, b.versionName) }
@@ -131,5 +131,23 @@ object UpdateCheck {
             if (da != db) return da.compareTo(db)
         }
         return 0
+    }
+
+    internal fun formatReleaseNotes(raw: String): String {
+        val clean = raw.replace("\r\n", "\n").trim()
+        if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return ""
+        return clean.lines()
+            .map { line ->
+                line.trimEnd()
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace("**", "")
+                    .replace("`", "")
+            }
+            .filterIndexed { idx, line ->
+                !(idx == 0 && line.isBlank())
+            }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 }

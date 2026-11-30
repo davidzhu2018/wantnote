@@ -350,6 +350,18 @@ class NoteRepository(
 
     fun observeAllWithDetails(): Flow<List<NoteWithDetails>> = notes.observeAllWithDetails()
 
+    fun observeTotalCount(): Flow<Int> = notes.observeTotalCount()
+
+    fun observePagedWithDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observePagedWithDetails(limit)
+
+    fun observePinnedWithDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observePinnedWithDetails(limit)
+
+    fun observeStarredWithDetails(limit: Int): Flow<List<NoteWithDetails>> = notes.observeStarredWithDetails(limit)
+
+    fun observeByBoxWithDetails(boxId: String, limit: Int): Flow<List<NoteWithDetails>> = notes.observeByBoxWithDetails(boxId, limit)
+
+    fun observeByTagWithDetails(tagId: String, limit: Int): Flow<List<NoteWithDetails>> = notes.observeByTagWithDetails(tagId, limit)
+
     fun observeAllTags(): Flow<List<Tag>> = tags.observeAll()
 
     fun observeTagsForNote(noteId: String): Flow<List<Tag>> = tags.observeForNote(noteId)

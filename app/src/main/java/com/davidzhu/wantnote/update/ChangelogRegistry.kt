@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.23.2",
+            date = "2026-11-30",
+            items = listOf(
+                "主页加载与渲染大幅提速：升级为 SQLite 数据库级 50 条真分页查询（冷启动不再一次性拉取全部 2000+ 笔记与块），并缓存预览文本与双链查询消除重组卡顿。",
+                "修复检查更新弹窗更新日志展示：自动清洗 Markdown 标记并以独立可滚动卡片呈现新版本更新说明。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.23.1",
             date = "2026-11-30",
             items = listOf(

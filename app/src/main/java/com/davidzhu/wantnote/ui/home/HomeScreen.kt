@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,7 +121,23 @@ fun HomeScreen(
     val settingsRepo = LocalSettings.current
     val ai = LocalAi.current
     val dinox = LocalDinox.current
-    val items by repository.observeAllWithDetails().collectAsStateWithLifecycle(initialValue = emptyList())
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val multiSelectMode = uiState.multiSelectMode
+    val selectedIds = uiState.selectedIds
+    val filter = uiState.filter
+    var pageLimit by remember(filter) { mutableIntStateOf(50) }
+    val totalAllNotesCount by repository.observeTotalCount().collectAsStateWithLifecycle(initialValue = 0)
+    val pagedFlow = remember(filter, pageLimit) {
+        when (val f = filter) {
+            HomeFilter.All -> repository.observePagedWithDetails(pageLimit)
+            HomeFilter.Pinned -> repository.observePinnedWithDetails(pageLimit)
+            HomeFilter.Starred -> repository.observeStarredWithDetails(pageLimit)
+            HomeFilter.Unassigned -> repository.observeByBoxWithDetails("", pageLimit)
+            is HomeFilter.ByBox -> repository.observeByBoxWithDetails(f.boxId, pageLimit)
+            is HomeFilter.ByTag -> repository.observeByTagWithDetails(f.tagId, pageLimit)
+        }
+    }
+    val items by pagedFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val allLinks by repository.observeAllLinks().collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val boxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -135,11 +154,7 @@ fun HomeScreen(
     var busyLabel by remember { mutableStateOf("") }
     var aiCardResult by remember { mutableStateOf<AiCardResult?>(null) }
 
-    // 0.23.0（P0 架构）：通过 HomeViewModel 持有筛选与多选状态，旋转/配置变更不丢状态
-    val uiState by vm.uiState.collectAsStateWithLifecycle()
-    val multiSelectMode = uiState.multiSelectMode
-    val selectedIds = uiState.selectedIds
-    val filter = uiState.filter
+
     var showBatchBoxDialog by remember { mutableStateOf(false) }
     var showBatchTagDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
@@ -147,17 +162,7 @@ fun HomeScreen(
     var sendQueue by remember { mutableStateOf<SendQueueProgress?>(null) }
 
 
-    val filtered = remember(items, filter) {
-        val current = filter
-        when (current) {
-            HomeFilter.All -> items
-            HomeFilter.Pinned -> NoteRepository.filterNotes(items, pinnedOnly = true)
-            HomeFilter.Starred -> NoteRepository.filterNotes(items, starredOnly = true)
-            HomeFilter.Unassigned -> NoteRepository.filterNotes(items, boxId = "")
-            is HomeFilter.ByBox -> NoteRepository.filterNotes(items, boxId = current.boxId)
-            is HomeFilter.ByTag -> NoteRepository.filterNotes(items, tagIds = setOf(current.tagId))
-        }
-    }
+    val filtered = items
 
     val selectedNotes = remember(items, selectedIds) {
         items.filter { it.note.id in selectedIds }
@@ -410,7 +415,7 @@ fun HomeScreen(
 
                 if (filtered.isEmpty()) {
                     Text(
-                        text = if (items.isEmpty()) {
+                        text = if (totalAllNotesCount == 0) {
                             "还没有笔记。点中间的加号就可以开始写，不必先起标题。"
                         } else {
                             "当前筛选条件下没有笔记。"
@@ -421,10 +426,18 @@ fun HomeScreen(
                             .clickable(onClick = onCreate),
                     )
                 } else {
+                    val hasMoreFromDb = if (filter == HomeFilter.All) {
+                        filtered.size < totalAllNotesCount
+                    } else {
+                        filtered.size >= pageLimit
+                    }
                     NoteCollection(
                         items = filtered,
                         links = allLinks,
                         viewMode = viewMode,
+                        externalHasMore = hasMoreFromDb,
+                        externalTotalCount = if (filter == HomeFilter.All) totalAllNotesCount else null,
+                        onExternalLoadMore = { pageLimit += 50 },
                         onOpenNote = onOpenNote,
                         onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
                         profileNickname = settings.profileNickname,
@@ -568,23 +581,30 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("GitHub 上的 ${availableUpdate.releaseName} 新于当前的 ${BuildConfig.VERSION_NAME}。要立即下载更新吗？")
-                    if (availableUpdate.releaseNotes.isNotBlank()) {
+                    val notesText = availableUpdate.releaseNotes.ifBlank { "本次更新包含功能优化与问题修复，点击下载升级即可体验。" }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                            .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "v${availableUpdate.versionName} 更新日志",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
                         ) {
                             Text(
-                                text = "更新日志",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = availableUpdate.releaseNotes,
+                                text = notesText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )

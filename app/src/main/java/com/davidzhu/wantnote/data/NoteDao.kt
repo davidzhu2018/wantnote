@@ -34,7 +34,7 @@ data class NoteWithDetails(
     val tags: List<Tag>,
 ) {
     val firstMedia: NoteBlock?
-        get() = blocks.sortedBy { it.sortOrder }.firstOrNull { it.isMedia }
+        get() = blocks.asSequence().filter { it.isMedia }.minByOrNull { it.sortOrder }
 }
 
 @Dao
@@ -49,6 +49,37 @@ interface NoteDao {
     @Transaction
     @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC")
     fun observeAllWithDetails(): Flow<List<NoteWithDetails>>
+    @Query("SELECT COUNT(*) FROM notes")
+    fun observeTotalCount(): Flow<Int>
+
+    @Transaction
+    @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    fun observePagedWithDetails(limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query("SELECT * FROM notes WHERE pinned = 1 ORDER BY updatedAt DESC LIMIT :limit")
+    fun observePinnedWithDetails(limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query("SELECT * FROM notes WHERE starred = 1 ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    fun observeStarredWithDetails(limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query("SELECT * FROM notes WHERE boxId = :boxId ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    fun observeByBoxWithDetails(boxId: String, limit: Int): Flow<List<NoteWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT notes.* FROM notes
+        INNER JOIN note_tags ON notes.id = note_tags.noteId
+        WHERE note_tags.tagId = :tagId
+        ORDER BY notes.pinned DESC, notes.updatedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeByTagWithDetails(tagId: String, limit: Int): Flow<List<NoteWithDetails>>
+
 
     @Transaction
     @Query("SELECT * FROM notes WHERE id = :id")

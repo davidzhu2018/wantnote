@@ -30,13 +30,13 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 17)
-        assertEquals("0.23.1", releases.first().version)
+        assertEquals("0.23.2", releases.first().version)
         assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.23.1"))
-        assertTrue(md.contains("主题"))
+        assertTrue(md.startsWith("## 0.23.2"))
+        assertTrue(md.contains("渲染"))
     }
 
     @Test
@@ -96,5 +96,15 @@ class V021FeaturesTest {
         // Auto-play intervals include 3s, 5s, 10s, 20s
         val secs = ReviewAutoPlayInterval.entries.map { it.seconds }
         assertEquals(listOf(0, 3, 5, 10, 20), secs)
+    }
+
+    @Test
+    fun updateCheck_formatsReleaseNotesCleanly() {
+        val cleaned = UpdateCheck.formatReleaseNotes("## 想记 0.23.2\n\n- **优化** 主页渲染速度\n- 修复更新日志")
+        assertTrue(cleaned.contains("想记 0.23.2"))
+        assertTrue(cleaned.contains("优化 主页渲染速度"))
+        assertTrue(!cleaned.contains("##"))
+        assertTrue(!cleaned.contains("**"))
+        assertEquals("", UpdateCheck.formatReleaseNotes("null"))
     }
 }
