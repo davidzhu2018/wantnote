@@ -202,18 +202,16 @@ internal object WebClipperPlatformParsers {
         val extraAudios = mutableListOf<Pair<String, String>>()
         val extraVideos = mutableListOf<String>()
 
-        // 1. 微信公众号贴图（小绿书 / 图片消息）
-        val picListBlock = Regex(
-            """picture_page_info_list\s*=\s*\[(.*?)]\s*\.slice|picture_page_info_list\s*=\s*\[(.*?)]\s*;""",
-            setOf(RegexOption.DOT_MATCHES_ALL),
-        ).find(rawHtml)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+        // 1. 微信公众号贴图（小绿书 / 图片消息）：用括号深度配对精确提取 picture_page_info_list 完整数组
+        val picListBlock = extractJsBracketArray(rawHtml, "picture_page_info_list")
         if (!picListBlock.isNullOrBlank()) {
-            // 0.26.3：按大括号嵌套深度逐个解析顶层图集 item，仅取 depth==1 的主 cdn_url，彻底跳过 watermark_info 等嵌套水印图
+            // 仅提取每个顶层元素 depth==1 的主 cdn_url，彻底跳过 watermark_info 等嵌套水印图与首图重复
             extraImages += extractWeChatPictureListUrls(picListBlock)
         }
         if (extraImages.isEmpty() && jsContent.isNullOrBlank()) {
-            Regex("""(?:cdn_url|msg_cdn_url)\s*[:=]\s*['"](https?://mmbiz\.qpic\.cn[^'"]+)['"]""")
-                .findAll(rawHtml)
+            val cleanedRaw = stripJsObjectProperty(rawHtml, "watermark_info")
+            Regex("""(?<![A-Za-z0-9_])cdn_url\s*[:=]\s*(?:JsDecode\()?['"](https?://mmbiz\.qpic\.cn[^'"]+)['"]""")
+                .findAll(cleanedRaw)
                 .map { unescapeJsString(it.groupValues[1]) }
                 .forEach { extraImages += it }
         }
@@ -550,6 +548,96 @@ internal object WebClipperPlatformParsers {
         return result
     }
 
+    /**
+     * 0.26.4：用方括号深度配对精确提取 `varName = [ ... ]` 的完整数组体（避免内部嵌套 `[...]` 导致正则提前截断）。
+     */
+    internal fun extractJsBracketArray(raw: String, varName: String): String? {
+        val m = Regex("""\b$varName\s*=\s*\[""").find(raw) ?: return null
+        val start = m.range.last + 1
+        var depth = 1
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for (i in start until raw.length) {
+            val c = raw[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if ((inSingle || inDouble) && c == '\\') {
+                escaped = true
+                continue
+            }
+            if (!inDouble && c == '\'') {
+                inSingle = !inSingle
+                continue
+            }
+            if (!inSingle && c == '"') {
+                inDouble = !inDouble
+                continue
+            }
+            if (inSingle || inDouble) continue
+            when (c) {
+                '[' -> depth += 1
+                ']' -> {
+                    depth -= 1
+                    if (depth == 0) {
+                        return raw.substring(start, i)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    /** 0.26.4：按大括号深度剥离指定子对象（如 watermark_info: { ... }），支持任意多层嵌套。 */
+    internal fun stripJsObjectProperty(raw: String, propName: String): String {
+        val regex = Regex("""\b$propName\s*:\s*\{""")
+        var current = raw
+        while (true) {
+            val m = regex.find(current) ?: break
+            val openBrace = m.range.last
+            var depth = 1
+            var inSingle = false
+            var inDouble = false
+            var escaped = false
+            var endIdx = -1
+            for (i in (openBrace + 1) until current.length) {
+                val c = current[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if ((inSingle || inDouble) && c == '\\') {
+                    escaped = true
+                    continue
+                }
+                if (!inDouble && c == '\'') {
+                    inSingle = !inSingle
+                    continue
+                }
+                if (!inSingle && c == '"') {
+                    inDouble = !inDouble
+                    continue
+                }
+                if (inSingle || inDouble) continue
+                when (c) {
+                    '{' -> depth += 1
+                    '}' -> {
+                        depth -= 1
+                        if (depth == 0) {
+                            endIdx = i
+                            break
+                        }
+                    }
+                }
+            }
+            if (endIdx < 0) break
+            current = current.removeRange(m.range.first, endIdx + 1)
+        }
+        return current
+    }
+
     internal fun deduplicateXiaohongshuImages(urls: List<String>): List<String> {
         val groups = LinkedHashMap<String, MutableList<String>>()
         for (raw in urls) {
@@ -561,23 +649,42 @@ internal object WebClipperPlatformParsers {
             groups.getOrPut(assetId) { mutableListOf() } += u
         }
         return groups.values.map { variants ->
-            // 0.26.3：优先选择完全不带水印标志（wlteh / watermark / wm_）的版本；
-            // 若有多份候选，按 无水印(!无/wgth) > 无!后缀原图 > nd_dft > nd_prv 排序，彻底淘汰带“小红书”水印的图。
             variants.minByOrNull { raw ->
                 val l = raw.lowercase(Locale.ROOT)
                 val hasWatermark = "wlteh" in l || "watermark" in l || "wm_" in l
                 val hasStyle = '!' in l
                 when {
                     !hasWatermark && !hasStyle -> 0
-                    !hasWatermark && "nd_dft" in l -> 1
-                    !hasWatermark && "wgth" in l -> 2
-                    !hasWatermark && "nd_prv" !in l -> 3
+                    !hasWatermark && "wgth" in l -> 1
+                    !hasWatermark && "nd_prv" in l -> 2
+                    !hasWatermark && "nd_dft" in l -> 3
                     !hasWatermark -> 4
-                    "nd_dft" in l -> 5
+                    "nd_prv" in l -> 5
                     else -> 6
                 }
             } ?: variants.first()
         }
+    }
+
+    /**
+     * 0.26.4：为小红书带样式水印的图片 URL 构造无水印原图下载候选列表（先试无水印直链，失败再回退原 URL）。
+     */
+    internal fun xhsWatermarkFreeCandidates(imgUrl: String): List<String> {
+        val lower = imgUrl.lowercase(Locale.ROOT)
+        if ("xhscdn.com" !in lower) return listOf(imgUrl)
+        val noQuery = imgUrl.substringBefore('?')
+        val noStyle = noQuery.substringBefore('!')
+        val assetId = noStyle.substringAfterLast('/').trim()
+        val out = LinkedHashSet<String>()
+        if ("wlteh" in lower || "watermark" in lower) {
+            if (noStyle != noQuery) out += noStyle
+            if (assetId.isNotBlank()) {
+                out += "https://sns-img-bd.xhscdn.com/$assetId"
+                out += "https://ci.xiaohongshu.com/$assetId"
+            }
+        }
+        out += imgUrl
+        return out.toList()
     }
 
     /**

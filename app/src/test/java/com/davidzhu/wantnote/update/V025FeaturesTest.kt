@@ -520,7 +520,7 @@ class V025FeaturesTest {
         )
         val cleanXhs = com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.deduplicateXiaohongshuImages(xhsUrls)
         assertEquals(2, cleanXhs.size)
-        assertTrue(cleanXhs.all { "nd_dft" in it && "nd_prv" !in it })
+        assertTrue(cleanXhs.all { "nd_prv" in it && "nd_dft" !in it })
 
         // 2. 小绿书去重：剔除 watermark_info 内的水印图，只保留干净原图
         val wxHtml = """
@@ -616,5 +616,41 @@ class V025FeaturesTest {
         assertTrue(wxClip.markdown.contains("clean_2"))
         assertTrue(!wxClip.markdown.contains("watermarked_1"))
         assertTrue(!wxClip.markdown.contains("watermarked_2"))
+    }
+
+    @Test
+    fun v0264_wechatBracketArrayAndXhsWatermarkFreeCandidates() {
+        val itemsJs = (1..10).joinToString(",") { idx ->
+            """
+            {
+              cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/clean_$idx/0?wx_fmt=jpeg'),
+              tags: ['a', 'b'],
+              watermark_info: {
+                cdn_url: JsDecode('https://mmbiz.qpic.cn/mmbiz_jpg/wm_$idx/0?wx_fmt=jpeg')
+              }
+            }
+            """.trimIndent()
+        }
+        val wxHtml = """
+            <html><head><title>小绿书10图测试</title></head><body>
+            <script>
+            var msg_cdn_url = 'https://mmbiz.qpic.cn/mmbiz_jpg/clean_1/0?wx_fmt=jpeg';
+            var picture_page_info_list = [$itemsJs].slice(0, 20);
+            </script></body></html>
+        """.trimIndent()
+        val wxClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://mp.weixin.qq.com/s/tenpics",
+            html = wxHtml,
+            resolveImagePath = { u -> "media/${u.substringBefore('?').substringAfter("mmbiz_jpg/").replace('/', '_')}.jpg" },
+        )
+        assertEquals(10, wxClip.imageCount)
+        assertTrue(!wxClip.markdown.contains("wm_"))
+
+        val cands = com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.xhsWatermarkFreeCandidates(
+            "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831xyz!nd_dft_wlteh_webp_3",
+        )
+        assertTrue(cands.first() == "https://sns-webpic-qc.xhscdn.com/20261130/sig/1040g00831xyz")
+        assertTrue("https://sns-img-bd.xhscdn.com/1040g00831xyz" in cands)
+        assertTrue(cands.last().endsWith("!nd_dft_wlteh_webp_3"))
     }
 }

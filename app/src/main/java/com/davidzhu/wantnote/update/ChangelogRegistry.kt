@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.26.4",
+            date = "2026-11-30",
+            items = listOf(
+                "修复小绿书多图剪藏因数组内嵌套方括号导致截取失败、进而触发全局匹配变成 21 张图（首图重复+带水印图混入）的问题，确保 10 张图严格去重为 10 张无水印原图",
+                "升级小红书多图去水印逻辑：去重后优先尝试下载无水印直链（去除 wlteh 水印样式 / sns-img-bd 原图），彻底剔除图片中间带“小红书”三字的水印版本",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.26.3",
             date = "2026-11-30",
             items = listOf(

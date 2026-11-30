@@ -319,10 +319,20 @@ object WebClipperService {
         val seenAudios = mutableSetOf<String>()
         val seenVideos = mutableSetOf<String>()
 
+        fun resolveBestImage(imgUrl: String): String {
+            val resolver = resolveImagePath ?: return imgUrl
+            val candidates = WebClipperPlatformParsers.xhsWatermarkFreeCandidates(imgUrl)
+            for (cand in candidates) {
+                val local = resolver.invoke(cand)
+                if (!local.isNullOrBlank()) return local
+            }
+            return imgUrl
+        }
+
         fun emitImage(imgUrl: String, alt: String): String {
             seenImages += imgUrl
             imageCount += 1
-            val target = resolveImagePath?.invoke(imgUrl) ?: imgUrl
+            val target = resolveBestImage(imgUrl)
             return "\n\n![$alt]($target)\n\n"
         }
 
@@ -428,7 +438,7 @@ object WebClipperService {
             val galleryTargets = remainingExtraImgs.map { imgUrl ->
                 seenImages += imgUrl
                 imageCount += 1
-                resolveImagePath?.invoke(imgUrl) ?: imgUrl
+                resolveBestImage(imgUrl)
             }
             com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets)
         } else {
