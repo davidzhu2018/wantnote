@@ -312,7 +312,7 @@ class MediaStorage(private val context: Context) {
         dest.outputStream().use { output -> input.copyTo(output) }
     }
 
-    enum class AttachmentKind { FILE, IMAGE, VIDEO }
+    enum class AttachmentKind { FILE, IMAGE, AUDIO, VIDEO }
 
     data class StoredAttachment(
         val relativePath: String,
@@ -321,12 +321,16 @@ class MediaStorage(private val context: Context) {
         val size: Long,
         val referenced: Boolean,
         val noteIds: List<String>,
+        val protectedByProfile: Boolean = false,
     )
 
     companion object {
         fun kindOf(relativePath: String, blockType: String? = null): AttachmentKind {
             if (blockType == BlockType.IMAGE.name) return AttachmentKind.IMAGE
             if (blockType == BlockType.VIDEO.name) return AttachmentKind.VIDEO
+            if (com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(relativePath)) {
+                return AttachmentKind.AUDIO
+            }
             if (blockType == BlockType.FILE.name) return AttachmentKind.FILE
             val ext = relativePath.substringAfterLast('.', "").lowercase()
             return when (ext) {
@@ -334,6 +338,17 @@ class MediaStorage(private val context: Context) {
                 "mp4", "webm", "3gp", "mkv", "mov", "avi", "m4v" -> AttachmentKind.VIDEO
                 else -> AttachmentKind.FILE
             }
+        }
+
+        /** 0.25.0：判断某媒体路径是否为用户头像（保护不被「清理未引用附件」误删）。 */
+        fun isAvatarProtected(relativePath: String, avatarPath: String): Boolean {
+            val cleanAvatar = avatarPath.trim()
+            if (cleanAvatar.isEmpty()) return false
+            val cleanRel = relativePath.trim()
+            if (cleanRel == cleanAvatar) return true
+            val relName = cleanRel.substringAfterLast('/')
+            val avatarName = cleanAvatar.substringAfterLast('/')
+            return relName.isNotEmpty() && relName == avatarName
         }
     }
 

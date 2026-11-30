@@ -96,7 +96,7 @@ fun WebClipperDialog(
         scope.launch {
             val result = WebClipperService.clipUrl(
                 rawUrl = normalized,
-                saveLocalImage = { bytes, ext -> media.saveBytes(bytes, ext) },
+                saveLocalMedia = { bytes, ext -> media.saveBytes(bytes, ext) },
             )
             clipping = false
             result.onSuccess { article ->
@@ -259,7 +259,7 @@ fun WebClipperDialog(
                 if (clipping) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "正在抓取网页正文与图片…",
+                        text = "正在抓取网页正文、图片与音视频…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

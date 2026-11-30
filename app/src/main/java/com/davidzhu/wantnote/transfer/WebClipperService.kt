@@ -16,10 +16,15 @@ data class ClippedArticle(
     val title: String,
     val markdown: String,
     val imageCount: Int = 0,
+    val audioCount: Int = 0,
+    val videoCount: Int = 0,
 )
 
 /**
- * 0.24.2：网页剪藏服务与剪贴板链接提取器（含微信公众号文章正文与图片抓取，纯 JVM 可单测）。
+ * 0.25.0：多平台网页剪藏服务与剪贴板链接提取器。
+ *
+ * 支持微信公众号文章与贴图、小红书、知乎、微博、今日头条、百度百家号、搜狐、酷安、
+ * 豆瓣、少数派（自动携带对应平台 Referer 绕过防盗链），并支持抓取页面内的图片、音频与视频附件。
  */
 object WebClipperService {
     const val DEFAULT_CLIP_BOX_NAME = "剪藏"
@@ -29,12 +34,16 @@ object WebClipperService {
 
     private val urlRegex = Regex("""https?://[^\s<>"{}|\\^`\[\]（）【】「」『』《》，。；！？、]+""", RegexOption.IGNORE_CASE)
     private val trailingPunct = setOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"')
-    private const val MAX_IMAGES_PER_CLIP = 30
-    private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+    private const val MAX_IMAGES_PER_CLIP = 40
+    private const val MAX_AUDIO_PER_CLIP = 10
+    private const val MAX_VIDEO_PER_CLIP = 6
+    private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
+    private const val MAX_AUDIO_BYTES = 30 * 1024 * 1024
+    private const val MAX_VIDEO_BYTES = 45 * 1024 * 1024
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -69,18 +78,19 @@ object WebClipperService {
     }
 
     /**
-     * 抓取并解析网页；若提供 [saveLocalImage]，会自动携带 Referer 下载文章内图片
-     * （兼容微信公众号 `data-src` 与 `mmbiz.qpic.cn` 防盗链）并落盘为本地媒体附件。
+     * 抓取并解析网页；传入 [saveLocalMedia] 后自动携带目标平台防盗链 Referer
+     * 下载文章内图片、音频与视频并保存为本机媒体附件。
      */
     suspend fun clipUrl(
         rawUrl: String,
-        saveLocalImage: ((bytes: ByteArray, ext: String) -> String)? = null,
+        saveLocalMedia: ((bytes: ByteArray, ext: String) -> String)? = null,
     ): Result<ClippedArticle> = withContext(Dispatchers.IO) {
         runCatching {
             val url = normalizeUrl(rawUrl) ?: throw IllegalArgumentException("请输入有效的网页链接（http/https）")
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_UA)
+                .header("Referer", WebClipperPlatformParsers.refererForMedia(url, url))
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .build()
@@ -93,13 +103,64 @@ object WebClipperService {
                 val html = String(bytes, charset)
                 val finalUrl = resp.request.url.toString()
 
-                val resolver: ((String) -> String?)? = saveLocalImage?.let { saver ->
-                    val downloaded = mutableMapOf<String, String>()
+                val imgResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                    val cache = mutableMapOf<String, String>()
                     var count = 0
-                    { imageUrl: String ->
-                        downloaded[imageUrl] ?: if (count < MAX_IMAGES_PER_CLIP) {
-                            downloadImageLocally(imageUrl, referer = finalUrl, saver = saver)?.also { localPath ->
-                                downloaded[imageUrl] = localPath
+                    { mediaUrl: String ->
+                        cache[mediaUrl] ?: if (count < MAX_IMAGES_PER_CLIP) {
+                            downloadBinaryLocally(
+                                mediaUrl = mediaUrl,
+                                pageUrl = finalUrl,
+                                maxBytes = MAX_IMAGE_BYTES,
+                                accept = "image/webp,image/apng,image/*,*/*;q=0.8",
+                                extGuesser = ::guessImageExtension,
+                                saver = saver,
+                            )?.also { localPath ->
+                                cache[mediaUrl] = localPath
+                                count += 1
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+
+                val audioResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                    val cache = mutableMapOf<String, String>()
+                    var count = 0
+                    { mediaUrl: String ->
+                        cache[mediaUrl] ?: if (count < MAX_AUDIO_PER_CLIP) {
+                            downloadBinaryLocally(
+                                mediaUrl = mediaUrl,
+                                pageUrl = finalUrl,
+                                maxBytes = MAX_AUDIO_BYTES,
+                                accept = "audio/*,*/*;q=0.8",
+                                extGuesser = ::guessAudioExtension,
+                                saver = saver,
+                            )?.also { localPath ->
+                                cache[mediaUrl] = localPath
+                                count += 1
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+
+                val videoResolver: ((String) -> String?)? = saveLocalMedia?.let { saver ->
+                    val cache = mutableMapOf<String, String>()
+                    var count = 0
+                    { mediaUrl: String ->
+                        cache[mediaUrl] ?: if (count < MAX_VIDEO_PER_CLIP) {
+                            downloadBinaryLocally(
+                                mediaUrl = mediaUrl,
+                                pageUrl = finalUrl,
+                                maxBytes = MAX_VIDEO_BYTES,
+                                accept = "video/*,*/*;q=0.8",
+                                extGuesser = ::guessVideoExtension,
+                                saver = saver,
+                            )?.also { localPath ->
+                                cache[mediaUrl] = localPath
                                 count += 1
                             }
                         } else {
@@ -111,29 +172,37 @@ object WebClipperService {
                 parseHtmlToClippedArticle(
                     url = finalUrl,
                     html = html,
-                    resolveImagePath = resolver,
+                    resolveImagePath = imgResolver,
+                    resolveAudioPath = audioResolver,
+                    resolveVideoPath = videoResolver,
                 )
             }
         }
     }
 
-    private fun downloadImageLocally(
-        imageUrl: String,
-        referer: String,
+    private fun downloadBinaryLocally(
+        mediaUrl: String,
+        pageUrl: String,
+        maxBytes: Int,
+        accept: String,
+        extGuesser: (url: String, contentType: String?) -> String,
         saver: (bytes: ByteArray, ext: String) -> String,
     ): String? {
         return runCatching {
+            val referer = WebClipperPlatformParsers.refererForMedia(mediaUrl, pageUrl)
             val req = Request.Builder()
-                .url(imageUrl)
+                .url(mediaUrl)
                 .header("User-Agent", MOBILE_UA)
                 .header("Referer", referer)
-                .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
+                .header("Accept", accept)
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
+                val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                if (contentLength != null && contentLength > maxBytes) return null
                 val bytes = resp.body?.bytes() ?: return null
-                if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return null
-                val ext = guessImageExtension(imageUrl, resp.header("Content-Type"))
+                if (bytes.isEmpty() || bytes.size > maxBytes) return null
+                val ext = extGuesser(mediaUrl, resp.header("Content-Type"))
                 saver(bytes, ext)
             }
         }.getOrNull()
@@ -159,37 +228,132 @@ object WebClipperService {
         return "jpg"
     }
 
-    /** 将 HTML 清洗并转换为可读 Markdown（支持微信公众号正文与 `data-src` 图片，纯函数便于单测）。 */
+    internal fun guessAudioExtension(url: String, contentType: String?): String {
+        val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
+        when {
+            "wav" in ct -> return "wav"
+            "aac" in ct -> return "aac"
+            "mp4" in ct || "m4a" in ct -> return "m4a"
+            "ogg" in ct -> return "ogg"
+            "mpeg" in ct || "mp3" in ct -> return "mp3"
+        }
+        val pathExt = url.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (pathExt in setOf("mp3", "wav", "aac", "m4a", "ogg", "flac", "amr", "opus")) return pathExt
+        return "mp3"
+    }
+
+    internal fun guessVideoExtension(url: String, contentType: String?): String {
+        val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
+        when {
+            "webm" in ct -> return "webm"
+            "quicktime" in ct -> return "mov"
+            "mp4" in ct -> return "mp4"
+        }
+        val pathExt = url.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (pathExt in setOf("mp4", "webm", "mov", "mkv", "m4v", "3gp")) return pathExt
+        return "mp4"
+    }
+
+    /** 将 HTML 清洗并转换为可读 Markdown（支持多平台贴图、图片、音频与视频，纯函数便于单测）。 */
     fun parseHtmlToClippedArticle(
         url: String,
         html: String,
         clippedAt: Long = System.currentTimeMillis(),
         resolveImagePath: ((resolvedUrl: String) -> String?)? = null,
+        resolveAudioPath: ((resolvedUrl: String) -> String?)? = null,
+        resolveVideoPath: ((resolvedUrl: String) -> String?)? = null,
     ): ClippedArticle {
-        val title = extractTitle(html).ifBlank {
+        val cleaned = stripNoiseTags(html)
+        val platform = WebClipperPlatformParsers.extractPlatformSpecific(url, html, cleaned)
+        val title = (platform.title ?: extractTitle(html)).ifBlank {
             runCatching { URI(url).host }.getOrNull().orEmpty().ifBlank { "网页剪藏" }
         }
-        val bodyHtml = extractMainContentHtml(html)
+        val bodyHtml = platform.contentHtml?.takeIf { it.isNotBlank() } ?: extractGenericMainHtml(cleaned)
+
         var imageCount = 0
+        var audioCount = 0
+        var videoCount = 0
+        val seenImages = mutableSetOf<String>()
+        val seenAudios = mutableSetOf<String>()
+        val seenVideos = mutableSetOf<String>()
+
+        fun emitImage(imgUrl: String, alt: String): String {
+            seenImages += imgUrl
+            imageCount += 1
+            val target = resolveImagePath?.invoke(imgUrl) ?: imgUrl
+            return "\n\n![$alt]($target)\n\n"
+        }
+
+        fun emitAudio(audioUrl: String, label: String): String {
+            seenAudios += audioUrl
+            audioCount += 1
+            val localPath = resolveAudioPath?.invoke(audioUrl)
+            return if (localPath != null) {
+                "\n\n${LocalFileImportService.attachmentDoubleLink(localPath, label)}\n\n"
+            } else {
+                "\n\n[音频: $label]($audioUrl)\n\n"
+            }
+        }
+
+        fun emitVideo(videoUrl: String): String {
+            seenVideos += videoUrl
+            videoCount += 1
+            val localPath = resolveVideoPath?.invoke(videoUrl)
+            return if (localPath != null) {
+                "\n\n[视频]($localPath)\n\n"
+            } else {
+                "\n\n[视频链接]($videoUrl)\n\n"
+            }
+        }
+
         val bodyMd = htmlToMarkdown(
             html = bodyHtml,
             baseUrl = url,
-            onImage = { imgUrl ->
-                imageCount += 1
-                resolveImagePath?.invoke(imgUrl) ?: imgUrl
-            },
+            onImage = ::emitImage,
+            onAudio = ::emitAudio,
+            onVideo = ::emitVideo,
         ).trim()
+
+        val extras = buildString {
+            platform.extraImageUrls
+                .mapNotNull { resolveUrl(url, it) }
+                .filter { it !in seenImages }
+                .forEach { append(emitImage(it, "图片")) }
+
+            platform.extraAudioUrls
+                .mapNotNull { (u, lbl) -> resolveUrl(url, u)?.let { it to lbl } }
+                .filter { it.first !in seenAudios }
+                .forEach { (u, lbl) -> append(emitAudio(u, lbl)) }
+
+            platform.extraVideoUrls
+                .mapNotNull { resolveUrl(url, it) }
+                .filter { it !in seenVideos }
+                .forEach { append(emitVideo(it)) }
+        }.trim()
+
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))
         val fullMarkdown = buildString {
             append("> 来源：[").append(url).append("](").append(url).append(")\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
             if (bodyMd.isNotBlank()) {
                 append(bodyMd)
-            } else {
+            }
+            if (extras.isNotBlank()) {
+                if (bodyMd.isNotBlank()) append("\n\n")
+                append(extras)
+            }
+            if (bodyMd.isBlank() && extras.isBlank()) {
                 append("（未能从该网页提取到正文内容，可点击上方来源链接查看原文。）")
             }
         }
-        return ClippedArticle(url = url, title = title, markdown = fullMarkdown, imageCount = imageCount)
+        return ClippedArticle(
+            url = url,
+            title = title,
+            markdown = fullMarkdown,
+            imageCount = imageCount,
+            audioCount = audioCount,
+            videoCount = videoCount,
+        )
     }
 
     private fun detectCharset(contentType: String?, bytes: ByteArray): Charset {
@@ -203,8 +367,19 @@ object WebClipperService {
         return runCatching { Charset.forName(name) }.getOrDefault(Charsets.UTF_8)
     }
 
+    private fun stripNoiseTags(html: String): String {
+        return html
+            .replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), "")
+            .replace(
+                Regex(
+                    """<(script|style|noscript|svg|iframe|form|nav|footer|aside)\b[^>]*>.*?</\1>""",
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+                ),
+                "",
+            )
+    }
+
     private fun extractTitle(html: String): String {
-        // 1. 微信公众号标题（#activity-name 或 var msg_title）
         val wxH1 = Regex(
             """<h1[^>]+id=["']activity-name["'][^>]*>(.*?)</h1>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
@@ -229,29 +404,14 @@ object WebClipperService {
         return decodeEntities(titleTag.orEmpty()).replace(Regex("""\s+"""), " ").trim()
     }
 
-    private fun extractMainContentHtml(html: String): String {
-        val cleaned = html
-            .replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), "")
-            .replace(
-                Regex(
-                    """<(script|style|noscript|svg|iframe|form|nav|footer|aside)\b[^>]*>.*?</\1>""",
-                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-                ),
-                "",
-            )
-
-        // 1. 微信公众号正文容器 id="js_content"（使用嵌套 div 计数避免提前截断）
-        extractDivById(cleaned, "js_content")?.let { wxContent ->
-            if (wxContent.isNotBlank()) return wxContent
-        }
-
+    private fun extractGenericMainHtml(cleaned: String): String {
         val article = Regex("""<article\b[^>]*>(.*?)</article>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(cleaned)?.groupValues?.get(1)
-        if (!article.isNullOrBlank() && stripTags(article).length >= 80) return article
+        if (!article.isNullOrBlank() && stripTags(article).length >= 60) return article
 
         val main = Regex("""<main\b[^>]*>(.*?)</main>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(cleaned)?.groupValues?.get(1)
-        if (!main.isNullOrBlank() && stripTags(main).length >= 80) return main
+        if (!main.isNullOrBlank() && stripTags(main).length >= 60) return main
 
         val body = Regex("""<body\b[^>]*>(.*?)</body>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(cleaned)?.groupValues?.get(1)
@@ -261,6 +421,19 @@ object WebClipperService {
     /** 按标签深度配对提取 `<div ... id="<id>" ...>...</div>` 内部完整 HTML。 */
     internal fun extractDivById(html: String, id: String): String? {
         val openPattern = Regex("""<div\b[^>]*\bid=["']${Regex.escape(id)}["'][^>]*>""", RegexOption.IGNORE_CASE)
+        return extractBalancedDiv(html, openPattern)
+    }
+
+    /** 按标签深度配对提取 `<div ... class="...<className>..." ...>...</div>` 内部完整 HTML。 */
+    internal fun extractDivByClass(html: String, className: String): String? {
+        val openPattern = Regex(
+            """<div\b[^>]*\bclass=["'][^"']*\b${Regex.escape(className)}[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        return extractBalancedDiv(html, openPattern)
+    }
+
+    private fun extractBalancedDiv(html: String, openPattern: Regex): String? {
         val startMatch = openPattern.find(html) ?: return null
         val contentStart = startMatch.range.last + 1
         val tagPattern = Regex("""<(/?)div\b[^>]*>""", RegexOption.IGNORE_CASE)
@@ -284,10 +457,39 @@ object WebClipperService {
     private fun htmlToMarkdown(
         html: String,
         baseUrl: String,
-        onImage: (resolvedUrl: String) -> String,
+        onImage: (resolvedUrl: String, alt: String) -> String,
+        onAudio: (resolvedUrl: String, label: String) -> String,
+        onVideo: (resolvedUrl: String) -> String,
     ): String {
         var text = html
-        // Images (支持微信 data-src / data-original / data-actualsrc 与标准 src)
+
+        // Audio tags (<audio src="..."> or <audio><source src="..."></audio>)
+        text = text.replace(
+            Regex("""<audio\b[^>]*>.*?</audio>|<audio\b[^>]*/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        ) { match ->
+            val block = match.value
+            val rawSrc = extractMediaSrc(block)
+            val resolved = rawSrc?.let { resolveUrl(baseUrl, decodeEntities(it)) }
+            if (resolved != null) {
+                val label = extractHtmlAttr(block, "title")?.trim().orEmpty()
+                    .ifBlank { resolved.substringBefore('?').substringAfterLast('/').ifBlank { "网页音频.mp3" } }
+                onAudio(resolved, label)
+            } else {
+                ""
+            }
+        }
+
+        // Video tags (<video src="..."> or <video><source src="..."></video>)
+        text = text.replace(
+            Regex("""<video\b[^>]*>.*?</video>|<video\b[^>]*/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        ) { match ->
+            val block = match.value
+            val rawSrc = extractMediaSrc(block)
+            val resolved = rawSrc?.let { resolveUrl(baseUrl, decodeEntities(it)) }
+            if (resolved != null) onVideo(resolved) else ""
+        }
+
+        // Images (支持微信/知乎/少数派等 data-src / data-original / data-actualsrc / src)
         text = text.replace(
             Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE),
         ) { match ->
@@ -299,13 +501,13 @@ object WebClipperService {
                 val resolved = resolveUrl(baseUrl, decodeEntities(rawSrc))
                 if (resolved != null) {
                     val alt = extractHtmlAttr(tag, "alt")?.let(::decodeEntities)?.trim().orEmpty().ifBlank { "图片" }
-                    val target = onImage(resolved)
-                    "\n\n![$alt]($target)\n\n"
+                    onImage(resolved, alt)
                 } else {
                     ""
                 }
             }
         }
+
         // Headings
         for (level in 1..6) {
             val prefix = "#".repeat(level)
@@ -352,8 +554,19 @@ object WebClipperService {
         return compacted.trim()
     }
 
+    private fun extractMediaSrc(mediaTagBlock: String): String? {
+        val candidates = listOf("data-src", "src")
+        for (attr in candidates) {
+            val v = extractHtmlAttr(mediaTagBlock, attr)?.trim()
+            if (!v.isNullOrEmpty() && !v.startsWith("data:", ignoreCase = true) && !v.startsWith("blob:", ignoreCase = true)) {
+                return v
+            }
+        }
+        return null
+    }
+
     private fun extractImgUrl(imgTag: String): String? {
-        val candidates = listOf("data-src", "data-original", "data-actualsrc", "src")
+        val candidates = listOf("data-original", "data-actualsrc", "data-src", "src")
         for (attr in candidates) {
             val value = extractHtmlAttr(imgTag, attr)?.trim()
             if (!value.isNullOrEmpty() && !value.startsWith("data:", ignoreCase = true)) {
@@ -363,7 +576,7 @@ object WebClipperService {
         return null
     }
 
-    private fun extractHtmlAttr(tag: String, attrName: String): String? {
+    internal fun extractHtmlAttr(tag: String, attrName: String): String? {
         val pattern = Regex(
             """\b${Regex.escape(attrName)}\s*=\s*(?:"([^"]*)"|'([^']*)')""",
             RegexOption.IGNORE_CASE,
@@ -374,7 +587,7 @@ object WebClipperService {
 
     private fun resolveUrl(baseUrl: String, rawRef: String): String? {
         val ref = rawRef.trim()
-        if (ref.isEmpty() || ref.startsWith("data:", ignoreCase = true)) return null
+        if (ref.isEmpty() || ref.startsWith("data:", ignoreCase = true) || ref.startsWith("blob:", ignoreCase = true)) return null
         if (ref.startsWith("//")) return "https:$ref"
         if (ref.startsWith("http://", ignoreCase = true) || ref.startsWith("https://", ignoreCase = true)) {
             return ref
@@ -386,7 +599,7 @@ object WebClipperService {
         return raw.replace(Regex("""<[^>]+>"""), "")
     }
 
-    private fun decodeEntities(raw: String): String {
+    internal fun decodeEntities(raw: String): String {
         return raw
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")

@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.0",
+            date = "2026-11-30",
+            items = listOf(
+                "多平台网页剪藏全面升级：支持微信公众号文章与贴图（小绿书）、小红书、知乎、微博、今日头条、百度百家号、搜狐、酷安、豆瓣、少数派（自动携带对应防盗链 Referer 抓取图片），并支持自动抓取网页中的音频（含微信语音）与视频附件。",
+                "附件管理页面升级为 4 个 Tab（文件、图片、音频、视频）：每个文件均支持调用系统默认工具打开；图片 Tab 不再显示文件名，改为缩略图网格并支持点击查看大图；音频与视频 Tab 展示缩略图卡片并支持点击直接播放。",
+                "附件管理「清理未引用附件」新增用户头像保护：不再将用户上传的头像统计为未引用文件，清理时绝不误删头像。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.24.4",
             date = "2026-11-30",
             items = listOf(
