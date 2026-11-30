@@ -2,7 +2,9 @@ package com.davidzhu.wantnote.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -809,10 +811,12 @@ fun RowScope.WantNavigationBarItem(
 }
 
 /** Miuix 悬浮操作按钮。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WantFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     shape: Shape = CircleShape,
     containerColor: Color = MiuixTheme.colorScheme.primary,
     contentColor: Color = Color.Unspecified,
@@ -831,7 +835,10 @@ fun WantFab(
                 role = LiquidGlassSurfaceRole.FAB,
                 baseColor = containerColor,
             )
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {

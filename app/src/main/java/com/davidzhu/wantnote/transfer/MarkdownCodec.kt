@@ -70,6 +70,7 @@ object MarkdownCodec {
     }
     private val videoRegex = Regex("""^([ \t]*)\[视频\]\(([^)\s]+)(?:[ \t]+"[^"]*")?\)[ \t]*$""")
     private val fileRegex = Regex("""^([ \t]*)\[文件[:：]?[ \t]*([^\]]*)\]\(([^)\s]+)(?:[ \t]+"[^"]*")?\)[ \t]*$""")
+    private val fileDoubleLinkRegex = Regex("""^(\s*)\[\[file:([^|\]]+)(?:\|([^\]]+))?]]\s*$""")
     private val linkRegex = Regex("""^([ \t]*)\[([^\]]*)\]\(([^)\s]+)(?:[ \t]+"[^"]*")?\)[ \t]*$""")
 
     /** GFM 表头分隔行：`| --- | :---: |`，也接受无首尾管道的 `--- | ---`。 */
@@ -431,6 +432,24 @@ object MarkdownCodec {
                     blocks += MarkdownBlock(
                         type = BlockType.VIDEO,
                         indent = indentOf(video.groupValues[1]),
+                        mediaPath = resolved,
+                    )
+                }
+                index += 1
+                continue
+            }
+            val fileDoubleLink = fileDoubleLinkRegex.matchEntire(line)
+            if (fileDoubleLink != null) {
+                val ref = fileDoubleLink.groupValues[2].trim()
+                val label = fileDoubleLink.groupValues[3].trim().ifBlank { ref.substringAfterLast('/') }
+                val resolved = resolveMedia(ref)
+                if (resolved == null) {
+                    missing += ref
+                } else {
+                    blocks += MarkdownBlock(
+                        type = BlockType.FILE,
+                        text = label,
+                        indent = indentOf(fileDoubleLink.groupValues[1]),
                         mediaPath = resolved,
                     )
                 }

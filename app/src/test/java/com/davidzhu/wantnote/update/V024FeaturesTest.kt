@@ -1,0 +1,122 @@
+package com.davidzhu.wantnote.update
+
+import com.davidzhu.wantnote.audio.SpeechToTextService
+import com.davidzhu.wantnote.audio.SttConfig
+import com.davidzhu.wantnote.audio.SttProviderType
+import com.davidzhu.wantnote.data.BlockType
+import com.davidzhu.wantnote.transfer.LocalFileImportService
+import com.davidzhu.wantnote.transfer.MarkdownCodec
+import com.davidzhu.wantnote.transfer.WebClipperService
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class V024FeaturesTest {
+
+    @Test
+    fun sttConfig_defaultsToAliyunNlsAndValidatesCredentials() {
+        val defaultCfg = SttConfig()
+        assertEquals(SttProviderType.ALIYUN_NLS, defaultCfg.provider)
+        assertFalse(defaultCfg.isConfigured)
+
+        val withAk = defaultCfg.copy(
+            aliyunAppKey = "app-key-123",
+            aliyunAccessKeyId = "ak-id",
+            aliyunAccessKeySecret = "ak-secret",
+        )
+        assertTrue(withAk.isConfigured)
+
+        val withManualToken = defaultCfg.copy(
+            aliyunAppKey = "app-key-123",
+            aliyunManualToken = "manual-token",
+        )
+        assertTrue(withManualToken.isConfigured)
+    }
+
+    @Test
+    fun speechToTextService_detectsAudioAndBuildsAliyunCreateTokenUrl() {
+        assertTrue(SpeechToTextService.isAudioPath("media/test.aac"))
+        assertTrue(SpeechToTextService.isAudioPath("media/song.MP3"))
+        assertTrue(SpeechToTextService.isAudioPath("media/voice.wav"))
+        assertFalse(SpeechToTextService.isAudioPath("media/report.pdf"))
+
+        assertEquals("aac", SpeechToTextService.aliyunFormatFor("rec.aac"))
+        assertEquals("mp3", SpeechToTextService.aliyunFormatFor("demo.mp3"))
+        assertEquals("wav", SpeechToTextService.aliyunFormatFor("clip.wav"))
+
+        val url = SpeechToTextService.buildAliyunCreateTokenUrl(
+            region = "cn-shanghai",
+            accessKeyId = "LTAI_TEST",
+            accessKeySecret = "SECRET_TEST",
+            timestampUtc = "2026-11-30T08:00:00Z",
+            nonce = "nonce-123",
+        )
+        assertTrue(url.startsWith("https://nls-meta.cn-shanghai.aliyuncs.com/?Signature="))
+        assertTrue(url.contains("Action=CreateToken"))
+        assertTrue(url.contains("AccessKeyId=LTAI_TEST"))
+        assertTrue(url.contains("SignatureMethod=HMAC-SHA1"))
+    }
+
+    @Test
+    fun localFileImport_embedsAttachmentDoubleLinkAndParsesAsFileBlock() {
+        val pdfNote = LocalFileImportService.buildImportedFileNote("产品规划.pdf", "media/abc123.pdf")
+        assertFalse(pdfNote.isAudio)
+        assertEquals("产品规划", pdfNote.noteTitle)
+        assertTrue(pdfNote.noteMarkdown.contains("[[file:media/abc123.pdf|产品规划.pdf]]"))
+
+        val mp3Note = LocalFileImportService.buildImportedFileNote("会议纪要.mp3", "media/rec999.mp3")
+        assertTrue(mp3Note.isAudio)
+        assertTrue(mp3Note.noteMarkdown.contains("[[file:media/rec999.mp3|会议纪要.mp3]]"))
+
+        val parsed = MarkdownCodec.parseMarkdown(
+            pdfNote.noteMarkdown,
+            fallbackTitle = "",
+            resolveMedia = { it },
+            consumeLeadingTitle = false,
+        )
+        val fileBlock = parsed.blocks.firstOrNull { it.type == BlockType.FILE }
+        assertNotNull(fileBlock)
+        assertEquals("media/abc123.pdf", fileBlock!!.mediaPath)
+        assertEquals("产品规划.pdf", fileBlock.text)
+
+        val appended = LocalFileImportService.appendTranscription(
+            existingMarkdown = mp3Note.noteMarkdown,
+            transcriptionText = "今天讨论了 0.24.0 发布计划。",
+            providerLabel = "阿里云 NLS",
+        )
+        assertTrue(appended.contains("### 语音转录（阿里云 NLS）"))
+        assertTrue(appended.contains("今天讨论了 0.24.0 发布计划。"))
+    }
+
+    @Test
+    fun webClipper_extractsClipboardUrlsAndConvertsHtmlToMarkdown() {
+        val clip = "推荐阅读这篇文章：https://example.com/articles/wantnote?id=42，非常有启发！"
+        val urls = WebClipperService.extractUrls(clip)
+        assertEquals(listOf("https://example.com/articles/wantnote?id=42"), urls)
+
+        assertEquals("https://example.com/a", WebClipperService.normalizeUrl("example.com/a"))
+        assertEquals("剪藏", WebClipperService.DEFAULT_CLIP_BOX_NAME)
+
+        val html = """
+            <html>
+              <head><title>想记 0.24.0 设计文档</title></head>
+              <body>
+                <nav>导航栏忽略</nav>
+                <article>
+                  <h1>核心特性</h1>
+                  <p>支持录音、语音转录与网页剪藏。</p>
+                  <ul><li>阿里云 NLS 默认支持</li><li>剪藏默认存入剪藏卡片盒</li></ul>
+                </article>
+              </body>
+            </html>
+        """.trimIndent()
+        val article = WebClipperService.parseHtmlToClippedArticle("https://example.com/design", html)
+        assertEquals("想记 0.24.0 设计文档", article.title)
+        assertTrue(article.markdown.contains("> 来源：[https://example.com/design](https://example.com/design)"))
+        assertTrue(article.markdown.contains("# 核心特性"))
+        assertTrue(article.markdown.contains("- 阿里云 NLS 默认支持"))
+        assertFalse(article.markdown.contains("导航栏忽略"))
+    }
+}

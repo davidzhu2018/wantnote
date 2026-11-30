@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.24.0",
+            date = "2026-11-30",
+            items = listOf(
+                "长按主页底部「+」号新增快捷菜单：速记、录音、剪藏、上传本地文件（短按保持原有速记创建）。",
+                "新增语音录音功能（支持开始、暂停、继续、停止与取消），录音后自动生成笔记并内嵌可播放音频卡片；支持一键语音转录，默认使用阿里云 NLS，并在「设置 → AI设置」新增语音转录提供商配置页（密钥经 Keystore 加密存储）。",
+                "新增上传本地文件功能，支持 PDF/MD/DOC/DOCX/TXT 等文档及 MP3/WAV/AAC 等音频文件，上传后自动创建笔记并以附件双链（[[file:...]]）内嵌，音频文件同步支持内嵌播放与语音转录。",
+                "新增网页剪藏功能，打开时自动检测剪贴板中的链接并提示是否剪藏，支持选择目标卡片盒，默认存入「剪藏」卡片盒（不存在时自动创建）。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.23.3",
             date = "2026-11-30",
             items = listOf(

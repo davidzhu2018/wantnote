@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.ai.AiPresets
+import com.davidzhu.wantnote.audio.SpeechToTextConfigVault
 import com.davidzhu.wantnote.ai.AiService
 import com.davidzhu.wantnote.data.AiProvider
 import com.davidzhu.wantnote.data.AppSettings
@@ -76,6 +77,7 @@ private enum class AiSettingsPage(val title: String) {
     PROVIDERS("AI提供商配置"),
     MODELS("AI模型选择"),
     CAPABILITIES("AI能力选择"),
+    SPEECH_TO_TEXT("语音转录提供商配置"),
 }
 
 @Composable
@@ -87,6 +89,8 @@ fun AiSettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val sttVault = remember(context) { SpeechToTextConfigVault(context) }
+    val sttConfig by sttVault.configFlow.collectAsStateWithLifecycle()
 
     var page by remember { mutableStateOf(AiSettingsPage.MENU) }
     var showAddProvider by remember { mutableStateOf(false) }
@@ -182,6 +186,14 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = AiSettingsPage.CAPABILITIES },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    AiMenuRow(
+                        title = "语音转录提供商配置",
+                        subtitle = sttConfig.summaryLabel(),
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = AiSettingsPage.SPEECH_TO_TEXT },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     Text(
@@ -411,6 +423,14 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     }
                     Spacer(modifier = Modifier.height(32.dp))
                 }
+            }
+
+            AiSettingsPage.SPEECH_TO_TEXT -> {
+                SpeechToTextSettingsPage(
+                    padding = padding,
+                    vault = sttVault,
+                    onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                )
             }
 
             AiSettingsPage.CAPABILITIES -> {

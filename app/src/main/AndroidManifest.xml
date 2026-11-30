@@ -7,6 +7,8 @@
     <!-- 0.18.0：编辑器位置工具获取当前坐标与附近 POI。 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- 0.24.0：长按主页加号录音功能需要麦克风权限。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!--
       笔记数据（数据库 + 附件）保存在用户可见的 Documents/WantNote，卸载后仍能找回。

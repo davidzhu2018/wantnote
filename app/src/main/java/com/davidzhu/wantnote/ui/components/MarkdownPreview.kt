@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.davidzhu.wantnote.audio.SpeechToTextService
 import com.davidzhu.wantnote.data.BlockType
 import com.davidzhu.wantnote.transfer.MarkdownBlock
 import com.davidzhu.wantnote.data.Markup
@@ -74,6 +75,8 @@ fun MarkdownPreview(
     linkTitles: Map<String, String> = emptyMap(),
     onOpenAttachment: (String) -> Unit = {},
     onOpenNote: ((String) -> Unit)? = null,
+    onTranscribeAudio: ((String) -> Unit)? = null,
+    transcribingAudioPath: String? = null,
     scrollable: Boolean = true,
 ) {
     val blocks = remember(content) {
@@ -142,11 +145,25 @@ fun MarkdownPreview(
                     path = block.mediaPath,
                     onOpen = { onOpenAttachment(block.mediaPath) },
                 )
-                BlockType.FILE -> PreviewFile(
-                    path = block.mediaPath,
-                    label = block.text,
-                    onOpen = { onOpenAttachment(block.mediaPath) },
-                )
+                BlockType.FILE -> {
+                    val isAudio = SpeechToTextService.isAudioPath(block.mediaPath) ||
+                        SpeechToTextService.isAudioPath(block.text)
+                    if (isAudio) {
+                        AudioAttachmentCard(
+                            path = block.mediaPath,
+                            label = block.text,
+                            onOpenExternal = { onOpenAttachment(block.mediaPath) },
+                            onTranscribe = onTranscribeAudio?.let { cb -> { cb(block.mediaPath) } },
+                            isTranscribing = transcribingAudioPath == block.mediaPath,
+                        )
+                    } else {
+                        PreviewFile(
+                            path = block.mediaPath,
+                            label = block.text,
+                            onOpen = { onOpenAttachment(block.mediaPath) },
+                        )
+                    }
+                }
                 BlockType.TABLE -> PreviewTable(block, linkTitles = linkTitles, onOpenNote = onOpenNote)
                 BlockType.PARAGRAPH -> {
                     val latexFormula = LatexMath.extractBlockFormula(block.text)

@@ -40,7 +40,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.audio.SpeechToTextConfigVault
+import com.davidzhu.wantnote.audio.SpeechToTextService
+import com.davidzhu.wantnote.audio.TranscriptionResult
 import com.davidzhu.wantnote.data.BoxCreateResult
+import com.davidzhu.wantnote.transfer.LocalFileImportService
 import com.davidzhu.wantnote.data.Dates
 import com.davidzhu.wantnote.data.EditorMode
 import com.davidzhu.wantnote.data.NoteBoxActions
@@ -112,6 +116,8 @@ fun NoteDetailScreen(
     var boxDialogOpen by remember(noteId) { mutableStateOf(false) }
     var tagAddOpen by remember(noteId) { mutableStateOf(false) }
     var tagRemoveOpen by remember(noteId) { mutableStateOf(false) }
+    var transcribingPath by remember(noteId) { mutableStateOf<String?>(null) }
+    val sttVault = remember(context) { SpeechToTextConfigVault(context) }
 
     val notesById = remember(allNotes) { allNotes.associateBy { it.id } }
     val linkTitles = remember(allNotes) { allNotes.associate { it.id to SearchText.displayTitle(it) } }
@@ -271,6 +277,34 @@ fun NoteDetailScreen(
                     linkTitles = linkTitles,
                     onOpenAttachment = { openAttachment(it) },
                     onOpenNote = onOpenNote,
+                    onTranscribeAudio = { audioPath ->
+                        if (transcribingPath != null) return@MarkdownPreview
+                        val currentNote = noteRow ?: return@MarkdownPreview
+                        transcribingPath = audioPath
+                        scope.launch {
+                            try {
+                                val config = sttVault.load()
+                                when (val res = SpeechToTextService.transcribe(media.fileFor(audioPath), config)) {
+                                    is TranscriptionResult.Success -> {
+                                        val nextMd = LocalFileImportService.appendTranscription(
+                                            existingMarkdown = content,
+                                            transcriptionText = res.text,
+                                            providerLabel = res.providerLabel,
+                                        )
+                                        repository.saveMarkdown(noteId, currentNote.title, nextMd)
+                                        content = nextMd
+                                        snackbar.showSnackbar("语音转录完成（${res.providerLabel}），已写入笔记")
+                                    }
+                                    is TranscriptionResult.Error -> {
+                                        snackbar.showSnackbar(res.message)
+                                    }
+                                }
+                            } finally {
+                                transcribingPath = null
+                            }
+                        }
+                    },
+                    transcribingAudioPath = transcribingPath,
                     scrollable = false,
                 )
                 if (outgoing.isNotEmpty() || incoming.isNotEmpty()) {

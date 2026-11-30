@@ -13,7 +13,23 @@ import androidx.compose.ui.graphics.Color
 import com.davidzhu.wantnote.data.LiquidGlassSurfaceRole
 import com.davidzhu.wantnote.ui.components.liquidGlassSurface
 import androidx.compose.material.icons.Icons
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.transfer.LocalFileImportService
+import com.davidzhu.wantnote.ui.components.AudioRecorderDialog
+import com.davidzhu.wantnote.ui.components.WantDropdownMenu
+import com.davidzhu.wantnote.ui.components.WantDropdownMenuItem
+import com.davidzhu.wantnote.ui.components.WebClipperDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Insights
@@ -121,7 +137,13 @@ fun WantNoteApp() {
         nav.navigate("editor/$id?mode=${mode.name}")
     }
 
+    val context = LocalContext.current
+    val media = LocalMedia.current
+    val boxes by notes.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
     var creatingNote by remember { mutableStateOf(false) }
+    var plusMenuOpen by remember { mutableStateOf(false) }
+    var recorderDialogOpen by remember { mutableStateOf(false) }
+    var clipperDialogOpen by remember { mutableStateOf(false) }
 
     fun createAndOpen() {
         if (creatingNote) return
@@ -132,6 +154,28 @@ fun WantNoteApp() {
                 openEditor(note.id, EditorMode.WYSIWYG)
             } finally {
                 creatingNote = false
+            }
+        }
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val imported = withContext(Dispatchers.IO) {
+                    LocalFileImportService.importFromUri(context, media, uri)
+                }
+                val note = notes.createBlank()
+                notes.saveMarkdown(note.id, imported.noteTitle, imported.noteMarkdown)
+                openDetail(note.id)
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    "上传本地文件失败：${err.message ?: err.javaClass.simpleName}",
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -153,6 +197,25 @@ fun WantNoteApp() {
                         }
                     },
                     onPlus = { createAndOpen() },
+                    onPlusLongPress = { plusMenuOpen = true },
+                    plusMenuExpanded = plusMenuOpen,
+                    onDismissPlusMenu = { plusMenuOpen = false },
+                    onQuickNote = {
+                        plusMenuOpen = false
+                        createAndOpen()
+                    },
+                    onRecordAudio = {
+                        plusMenuOpen = false
+                        recorderDialogOpen = true
+                    },
+                    onWebClip = {
+                        plusMenuOpen = false
+                        clipperDialogOpen = true
+                    },
+                    onUploadFile = {
+                        plusMenuOpen = false
+                        filePickerLauncher.launch(LocalFileImportService.PICKER_MIME_TYPES)
+                    },
                 )
             }
         },
@@ -275,6 +338,48 @@ fun WantNoteApp() {
             }
         }
     }
+
+    if (recorderDialogOpen) {
+        AudioRecorderDialog(
+            onDismiss = { recorderDialogOpen = false },
+            onRecorded = { relPath ->
+                recorderDialogOpen = false
+                scope.launch {
+                    val (title, markdown) = LocalFileImportService.buildAudioRecordingNote(relPath)
+                    val note = notes.createBlank()
+                    notes.saveMarkdown(note.id, title, markdown)
+                    openDetail(note.id)
+                }
+            },
+        )
+    }
+
+    if (clipperDialogOpen) {
+        WebClipperDialog(
+            boxes = boxes,
+            onDismiss = { clipperDialogOpen = false },
+            onClipped = { article, targetBoxName, targetBoxId ->
+                clipperDialogOpen = false
+                scope.launch {
+                    val note = notes.createBlank()
+                    notes.saveMarkdown(note.id, article.title, article.markdown)
+                    val resolvedBoxId = targetBoxId ?: run {
+                        val existing = boxes.firstOrNull { it.name.trim() == targetBoxName }
+                        if (existing != null) {
+                            existing.id
+                        } else {
+                            notes.createBox(targetBoxName)?.id
+                                ?: boxes.firstOrNull { it.name.trim() == targetBoxName }?.id
+                        }
+                    }
+                    if (!resolvedBoxId.isNullOrBlank()) {
+                        notes.assignNoteToBox(note.id, resolvedBoxId)
+                    }
+                    openDetail(note.id)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -282,6 +387,13 @@ private fun WantNoteBottomBar(
     currentRoute: String?,
     onTab: (String) -> Unit,
     onPlus: () -> Unit,
+    onPlusLongPress: () -> Unit,
+    plusMenuExpanded: Boolean,
+    onDismissPlusMenu: () -> Unit,
+    onQuickNote: () -> Unit,
+    onRecordAudio: () -> Unit,
+    onWebClip: () -> Unit,
+    onUploadFile: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -317,6 +429,7 @@ private fun WantNoteBottomBar(
         ) {
             WantFab(
                 onClick = onPlus,
+                onLongClick = onPlusLongPress,
                 modifier = Modifier.size(50.dp),
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -324,9 +437,34 @@ private fun WantNoteBottomBar(
             ) {
                 Icon(
                     Icons.Outlined.Add,
-                    contentDescription = "新建笔记",
+                    contentDescription = "新建笔记（长按展开快捷菜单）",
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(28.dp),
+                )
+            }
+            WantDropdownMenu(
+                expanded = plusMenuExpanded,
+                onDismissRequest = onDismissPlusMenu,
+            ) {
+                WantDropdownMenuItem(
+                    text = { Text("速记") },
+                    leadingIcon = { Icon(Icons.Outlined.EditNote, contentDescription = null) },
+                    onClick = onQuickNote,
+                )
+                WantDropdownMenuItem(
+                    text = { Text("录音") },
+                    leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null) },
+                    onClick = onRecordAudio,
+                )
+                WantDropdownMenuItem(
+                    text = { Text("剪藏") },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null) },
+                    onClick = onWebClip,
+                )
+                WantDropdownMenuItem(
+                    text = { Text("上传本地文件") },
+                    leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
+                    onClick = onUploadFile,
                 )
             }
         }

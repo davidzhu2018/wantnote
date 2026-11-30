@@ -44,6 +44,24 @@ class MediaStorage(private val context: Context) {
         return copyRaw(uri, guessExtension(uri, "bin"))
     }
 
+    /** 0.24.0：按已知文件名推断扩展名导入本地文件，保留音频/文档后缀。 */
+    fun importFileWithName(uri: Uri, displayName: String): String {
+        val extFromName = displayName.substringAfterLast('.', "")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .takeIf { it.isNotBlank() && it.length <= 10 }
+        val ext = extFromName ?: guessExtension(uri, "bin")
+        return copyRaw(uri, ext)
+    }
+
+    /** 0.24.0：为录音等场景分配新的媒体相对路径与目标文件。 */
+    fun createNewMediaFile(extension: String): Pair<String, File> {
+        val cleanExt = extension.trim().removePrefix(".").lowercase().ifBlank { "aac" }
+        val name = "${UUID.randomUUID()}.$cleanExt"
+        val dest = File(mediaDir, name)
+        return "media/$name" to dest
+    }
+
     private fun copyRaw(uri: Uri, extension: String): String {
         val name = "${UUID.randomUUID()}.$extension"
         val dest = File(mediaDir, name)
