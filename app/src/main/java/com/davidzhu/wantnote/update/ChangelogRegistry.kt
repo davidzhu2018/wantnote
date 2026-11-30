@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.4",
+            date = "2026-11-30",
+            items = listOf(
+                "设置页子菜单重构为 5 组独立圆角卡片分组：账号与概览（账号管理、数据统计）、外观与编辑（通用设置、编辑器设置）、内容管理（卡片盒管理、标签管理、附件管理）、数据与智能（备份与同步、数据管理、AI设置）、其他（关于）。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.3",
             date = "2026-11-30",
             items = listOf(
