@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.25.3",
+            date = "2026-11-30",
+            items = listOf(
+                "笔记内的视频（含剪藏与本地导入视频）升级为内嵌视频播放器（支持首帧缩略图与笔记内直接播放/暂停/进度拖动），不再跳转系统播放器。",
+                "视频播放器旁的转录按钮名称统一改为「视频转录」。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.2",
             date = "2026-11-30",
             items = listOf(

@@ -141,9 +141,8 @@ fun MarkdownPreview(
                 )
                 BlockType.DIVIDER -> HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 BlockType.IMAGE -> PreviewImage(path = block.mediaPath)
-                BlockType.VIDEO -> PreviewVideo(
+                BlockType.VIDEO -> InlineVideoPlayerCard(
                     path = block.mediaPath,
-                    onOpen = { onOpenAttachment(block.mediaPath) },
                     onTranscribe = onTranscribeAudio?.let { cb -> { cb(block.mediaPath) } },
                     isTranscribing = transcribingAudioPath == block.mediaPath,
                 )
