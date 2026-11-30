@@ -86,12 +86,16 @@ object LocalFileImportService {
     fun appendTranscription(existingMarkdown: String, transcriptionText: String, providerLabel: String): String {
         val clean = transcriptionText.trim()
         if (clean.isEmpty()) return existingMarkdown
-        val trimmed = existingMarkdown.trimEnd()
+        val cleanedExisting = existingMarkdown
+            .replace("> 点击上方音频卡片可播放录音，或点击「语音转录」将录音转为文字。", "")
+            .replace("> 已导入音频附件，可直接播放或点击「语音转录」生成文字。", "")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trimEnd()
         val header = "### 语音转录（$providerLabel）"
-        return if (trimmed.isEmpty()) {
+        return if (cleanedExisting.isEmpty()) {
             "$header\n\n$clean"
         } else {
-            "$trimmed\n\n$header\n\n$clean"
+            "$cleanedExisting\n\n$header\n\n$clean"
         }
     }
 

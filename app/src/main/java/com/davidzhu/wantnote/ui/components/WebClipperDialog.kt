@@ -4,16 +4,21 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,17 +37,18 @@ import androidx.compose.ui.unit.dp
 import com.davidzhu.wantnote.data.NoteBox
 import com.davidzhu.wantnote.transfer.ClippedArticle
 import com.davidzhu.wantnote.transfer.WebClipperService
+import com.davidzhu.wantnote.ui.LocalMedia
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 
 /**
- * 0.24.0：网页剪藏弹窗。
+ * 0.24.2：网页剪藏弹窗。
  *
  * - 打开时自动检查剪贴板并提取其中的 URL，检测到链接时主动提示用户是否剪藏；
- * - 支持手动输入/粘贴链接；
- * - 支持选择目标卡片盒，默认选中名为「剪藏」的卡片盒（不存在时会在剪藏保存阶段自动创建）。
+ * - 目标卡片盒采用下拉列表选择，默认选中名为「剪藏」的卡片盒（不存在时会在剪藏保存阶段自动创建）；
+ * - 剪藏时自动下载文章内图片（含微信公众号防盗链图片）保存到本机附件目录。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebClipperDialog(
     boxes: List<NoteBox>,
@@ -50,6 +56,7 @@ fun WebClipperDialog(
     onClipped: (article: ClippedArticle, targetBoxName: String, targetBoxId: String?) -> Unit,
 ) {
     val context = LocalContext.current
+    val media = LocalMedia.current
     val scope = rememberCoroutineScope()
 
     var urlInput by remember { mutableStateOf("") }
@@ -57,12 +64,17 @@ fun WebClipperDialog(
     var clipboardDismissed by remember { mutableStateOf(false) }
     var clipping by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var boxMenuExpanded by remember { mutableStateOf(false) }
 
     val existingClipBox = remember(boxes) {
         boxes.firstOrNull { it.name.trim() == WebClipperService.DEFAULT_CLIP_BOX_NAME }
     }
     // null 表示使用默认「剪藏」卡片盒（存在则归入，不存在则自动创建）
     var selectedBoxId by remember(existingClipBox?.id) { mutableStateOf(existingClipBox?.id) }
+    val selectedBoxLabel = remember(selectedBoxId, boxes) {
+        selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id }?.name }
+            ?: "${WebClipperService.DEFAULT_CLIP_BOX_NAME}（自动新建）"
+    }
 
     LaunchedEffect(Unit) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -82,7 +94,10 @@ fun WebClipperDialog(
         errorMessage = null
         clipping = true
         scope.launch {
-            val result = WebClipperService.clipUrl(normalized)
+            val result = WebClipperService.clipUrl(
+                rawUrl = normalized,
+                saveLocalImage = { bytes, ext -> media.saveBytes(bytes, ext) },
+            )
             clipping = false
             result.onSuccess { article ->
                 val chosenBox = selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id } }
@@ -146,7 +161,7 @@ fun WebClipperDialog(
                                 },
                                 enabled = !clipping,
                             ) {
-                                Text("仅填入链接")
+                                Text("仅填入")
                             }
                             WantTextButton(
                                 onClick = { clipboardDismissed = true },
@@ -170,35 +185,81 @@ fun WebClipperDialog(
                 )
 
                 Text(
-                    text = "存入卡片盒（默认「剪藏」，不存在将自动创建）",
+                    text = "存入卡片盒",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (existingClipBox == null) {
-                        WantFilterChip(
-                            selected = selectedBoxId == null,
-                            onClick = { selectedBoxId = null },
-                            label = { Text("剪藏（自动新建）") },
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .border(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .clickable(enabled = !clipping) { boxMenuExpanded = true }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = selectedBoxLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ArrowDropDown,
+                            contentDescription = "选择卡片盒",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    boxes.forEach { box ->
-                        WantFilterChip(
-                            selected = selectedBoxId == box.id,
-                            onClick = { selectedBoxId = box.id },
-                            label = { Text(box.name) },
-                        )
+                    WantDropdownMenu(
+                        expanded = boxMenuExpanded,
+                        onDismissRequest = { boxMenuExpanded = false },
+                    ) {
+                        if (existingClipBox == null) {
+                            WantDropdownMenuItem(
+                                text = { Text("${WebClipperService.DEFAULT_CLIP_BOX_NAME}（自动新建）") },
+                                trailingIcon = if (selectedBoxId == null) {
+                                    { Icon(Icons.Outlined.Check, contentDescription = null) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    selectedBoxId = null
+                                    boxMenuExpanded = false
+                                },
+                            )
+                        }
+                        boxes.forEach { box ->
+                            WantDropdownMenuItem(
+                                text = { Text(box.name) },
+                                trailingIcon = if (selectedBoxId == box.id) {
+                                    { Icon(Icons.Outlined.Check, contentDescription = null) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    selectedBoxId = box.id
+                                    boxMenuExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
 
                 if (clipping) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "正在抓取并解析网页正文…",
+                        text = "正在抓取网页正文与图片…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

@@ -62,6 +62,13 @@ class MediaStorage(private val context: Context) {
         return "media/$name" to dest
     }
 
+    /** 0.24.2：将内存中的图片/二进制字节直接保存到媒体目录（用于网页/微信公众号剪藏图片本地化）。 */
+    fun saveBytes(bytes: ByteArray, extension: String): String {
+        val (relPath, dest) = createNewMediaFile(extension)
+        dest.writeBytes(bytes)
+        return relPath
+    }
+
     private fun copyRaw(uri: Uri, extension: String): String {
         val name = "${UUID.randomUUID()}.$extension"
         val dest = File(mediaDir, name)

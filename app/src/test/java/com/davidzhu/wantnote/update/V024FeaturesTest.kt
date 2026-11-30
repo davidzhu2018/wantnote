@@ -1,6 +1,7 @@
 package com.davidzhu.wantnote.update
 
 import com.davidzhu.wantnote.audio.AudioPcmDecoder
+import com.davidzhu.wantnote.audio.AudioRecorderManager
 import com.davidzhu.wantnote.audio.SpeechToTextService
 import com.davidzhu.wantnote.audio.SttConfig
 import com.davidzhu.wantnote.audio.SttProviderType
@@ -145,5 +146,48 @@ class V024FeaturesTest {
         assertEquals(50_000, chunks[0].size)
         assertEquals(50_000, chunks[1].size)
         assertEquals(20_000, chunks[2].size)
+    }
+
+    @Test
+    fun webClipper_extractsWeChatJsContentAndDataSrcImages() {
+        val wxHtml = """
+            <html>
+              <head><title></title></head>
+              <body>
+                <h1 class="rich_media_title" id="activity-name">微信公众号图文测试</h1>
+                <div class="rich_media_content" id="js_content">
+                  <div class="inner"><p>第一段正文。</p></div>
+                  <p><img class="rich_pages wxw-img" data-src="https://mmbiz.qpic.cn/mmbiz_png/demo1/640?wx_fmt=png" alt="配图1" /></p>
+                  <p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/demo2/640?wx_fmt=jpeg" /></p>
+                </div>
+                <div id="footer">页脚</div>
+              </body>
+            </html>
+        """.trimIndent()
+        val saved = mutableListOf<String>()
+        val article = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://mp.weixin.qq.com/s/test123",
+            html = wxHtml,
+            resolveImagePath = { imgUrl ->
+                saved += imgUrl
+                "media/wx_${saved.size}.png"
+            },
+        )
+        assertEquals("微信公众号图文测试", article.title)
+        assertEquals(2, article.imageCount)
+        assertEquals(2, saved.size)
+        assertTrue(article.markdown.contains("第一段正文。"))
+        assertTrue(article.markdown.contains("![配图1](media/wx_1.png)"))
+        assertTrue(article.markdown.contains("![图片](media/wx_2.png)"))
+        assertFalse(article.markdown.contains("页脚"))
+    }
+
+    @Test
+    fun audioRecorder_computesLiveSpectrumBarsInRange() {
+        val pcm = ByteArray(1600) { idx -> if (idx % 2 == 0) 0 else 40 }
+        val bars = AudioRecorderManager.computeSpectrumBars(pcm, pcm.size, 24)
+        assertEquals(24, bars.size)
+        assertTrue(bars.all { it in 0.12f..1.0f })
+        assertTrue(bars.any { it > 0.2f })
     }
 }

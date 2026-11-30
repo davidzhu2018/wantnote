@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.audio.AudioRecorderManager
 import com.davidzhu.wantnote.audio.RecordingState
 import com.davidzhu.wantnote.ui.LocalMedia
@@ -46,10 +51,7 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 
 /**
- * 0.24.0：录音弹窗界面（开始 / 暂停 / 继续 / 停止 / 取消）。
- *
- * 录音完成后通过 [onRecorded] 返回保存好的音频相对路径（`media/<uuid>.aac`），
- * 由调用方自动创建笔记并打开详情页。
+ * 0.24.2：录音弹窗界面（开始 / 暂停 / 继续 / 停止 / 取消 + 实时音频频谱动画）。
  */
 @Composable
 fun AudioRecorderDialog(
@@ -59,6 +61,7 @@ fun AudioRecorderDialog(
     val context = LocalContext.current
     val media = LocalMedia.current
     val recorder = remember { AudioRecorderManager(context) }
+    val spectrum by recorder.spectrumLevels.collectAsStateWithLifecycle()
 
     var state by remember { mutableStateOf(RecordingState.IDLE) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
@@ -137,7 +140,7 @@ fun AudioRecorderDialog(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(60.dp)
                         .clip(CircleShape)
                         .background(
                             when (state) {
@@ -156,7 +159,7 @@ fun AudioRecorderDialog(
                         } else {
                             MaterialTheme.colorScheme.primary
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     )
                 }
                 Text(
@@ -165,6 +168,14 @@ fun AudioRecorderDialog(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 30.sp,
                     ),
+                )
+                AudioSpectrumVisualizer(
+                    levels = spectrum,
+                    active = state == RecordingState.RECORDING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 8.dp),
                 )
                 Text(
                     text = statusText,
@@ -178,7 +189,7 @@ fun AudioRecorderDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -253,4 +264,38 @@ fun AudioRecorderDialog(
             }
         },
     )
+}
+
+@Composable
+private fun AudioSpectrumVisualizer(
+    levels: List<Float>,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val barColor = if (active) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        levels.forEach { rawLevel ->
+            val targetHeight = (6f + rawLevel.coerceIn(0f, 1f) * 38f).dp
+            val animatedHeight by animateDpAsState(
+                targetValue = targetHeight,
+                animationSpec = tween(durationMillis = 80),
+                label = "spectrumBar",
+            )
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(animatedHeight)
+                    .clip(RoundedCornerShape(50))
+                    .background(barColor),
+            )
+        }
+    }
 }

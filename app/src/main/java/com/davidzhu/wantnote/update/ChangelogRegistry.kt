@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.24.2",
+            date = "2026-11-30",
+            items = listOf(
+                "剪藏弹窗中的目标卡片盒选择改为下拉列表样式（默认「剪藏」，不存在时自动新建）。",
+                "语音转录完成后自动清除占位提示并将转录文本直接追加写入当前笔记正文。",
+                "录音弹窗新增 24 段实时音频频谱跳动动画，随麦克风音量实时响应。",
+                "修复剪藏微信公众号文章（mp.weixin.qq.com）抓不到图片的问题：支持解析 #js_content 与 data-src 懒加载图片，并携带 Referer 自动下载保存为本机媒体附件。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.24.1",
             date = "2026-11-30",
             items = listOf(

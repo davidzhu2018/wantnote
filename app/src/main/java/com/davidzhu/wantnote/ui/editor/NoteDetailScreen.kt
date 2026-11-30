@@ -286,14 +286,16 @@ fun NoteDetailScreen(
                                 val config = sttVault.load()
                                 when (val res = SpeechToTextService.transcribe(media.fileFor(audioPath), config)) {
                                     is TranscriptionResult.Success -> {
+                                        val latestNote = repository.getById(noteId) ?: currentNote
+                                        val latestContent = repository.loadContent(latestNote)
                                         val nextMd = LocalFileImportService.appendTranscription(
-                                            existingMarkdown = content,
+                                            existingMarkdown = latestContent,
                                             transcriptionText = res.text,
                                             providerLabel = res.providerLabel,
                                         )
-                                        repository.saveMarkdown(noteId, currentNote.title, nextMd)
+                                        repository.saveMarkdown(noteId, latestNote.title, nextMd)
                                         content = nextMd
-                                        snackbar.showSnackbar("语音转录完成（${res.providerLabel}），已写入笔记")
+                                        snackbar.showSnackbar("语音转录完成（${res.providerLabel}），已自动追加到笔记正文")
                                     }
                                     is TranscriptionResult.Error -> {
                                         snackbar.showSnackbar(res.message)
