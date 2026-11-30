@@ -356,7 +356,32 @@ object WebClipperService {
             onVideo = ::emitVideo,
         ).trim()
 
-        val extras = buildString {
+        // 0.26.0：从正文中提升内联音视频到顶部，并与平台提取到的音视频统一置顶
+        val videoLineRegex = Regex("""^\[视频(?:链接)?]\([^)]+\)$""")
+        val audioMdLineRegex = Regex("""^\[音频:\s*[^\]]+]\([^)]+\)$""")
+        val fileDoubleLinkRegex = Regex("""^\[\[file:([^|\]]+)(?:\|([^\]]+))?]]$""")
+        val hoistedMediaLines = mutableListOf<String>()
+        val cleanedBodyLines = mutableListOf<String>()
+        bodyMd.lines().forEach { line ->
+            val t = line.trim()
+            val isVideoLine = videoLineRegex.matches(t)
+            val fileMatch = fileDoubleLinkRegex.matchEntire(t)
+            val isAudioLine = audioMdLineRegex.matches(t) || (
+                fileMatch != null && (
+                    com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(fileMatch.groupValues[1]) ||
+                        com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath(fileMatch.groupValues[2])
+                    )
+                )
+            if (isVideoLine || isAudioLine) {
+                hoistedMediaLines += t
+            } else {
+                cleanedBodyLines += line
+            }
+        }
+        val bodyWithoutPinnedMedia = cleanedBodyLines.joinToString("\n").trim()
+
+        val pinnedAudioVideoSection = buildString {
+            hoistedMediaLines.forEach { append(it).append("\n\n") }
             platform.extraAudioUrls
                 .mapNotNull { (u, lbl) -> resolveUrl(url, u)?.let { it to lbl } }
                 .filter { it.first !in seenAudios }
@@ -388,41 +413,33 @@ object WebClipperService {
                     candidateVideos.forEach { append(emitVideo(it)) }
                 }
             }
-
-            val extraImgs = platform.extraImageUrls
-                .mapNotNull { resolveUrl(url, it) }
-                .filter { it !in seenImages }
-            val lowerUrl = url.lowercase(Locale.ROOT)
-            val isGalleryPost = extraImgs.size >= 2 && (
-                "mp.weixin.qq.com" in lowerUrl ||
-                    "xiaohongshu.com" in lowerUrl ||
-                    "xhslink.com" in lowerUrl
-                )
-            if (!isGalleryPost) {
-                extraImgs.forEach { append(emitImage(it, "图片")) }
-            }
         }.trim()
 
-        val gallerySection = run {
-            val extraImgs = platform.extraImageUrls
-                .mapNotNull { resolveUrl(url, it) }
-                .filter { it !in seenImages }
-            val lowerUrl = url.lowercase(Locale.ROOT)
-            val isGalleryPost = extraImgs.size >= 2 && (
-                "mp.weixin.qq.com" in lowerUrl ||
-                    "xiaohongshu.com" in lowerUrl ||
-                    "xhslink.com" in lowerUrl
-                )
-            if (isGalleryPost) {
-                val galleryTargets = extraImgs.map { imgUrl ->
-                    seenImages += imgUrl
-                    imageCount += 1
-                    resolveImagePath?.invoke(imgUrl) ?: imgUrl
-                }
-                com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets)
-            } else {
-                ""
+        val remainingExtraImgs = platform.extraImageUrls
+            .mapNotNull { resolveUrl(url, it) }
+            .filter { it !in seenImages }
+        val lowerUrl = url.lowercase(Locale.ROOT)
+        val isGalleryPost = remainingExtraImgs.size >= 2 && (
+            "mp.weixin.qq.com" in lowerUrl ||
+                "xiaohongshu.com" in lowerUrl ||
+                "xhslink.com" in lowerUrl
+            )
+        val gallerySection = if (isGalleryPost) {
+            val galleryTargets = remainingExtraImgs.map { imgUrl ->
+                seenImages += imgUrl
+                imageCount += 1
+                resolveImagePath?.invoke(imgUrl) ?: imgUrl
             }
+            com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.encodeGalleryBlock(galleryTargets)
+        } else {
+            ""
+        }
+        val extraStandaloneImages = if (!isGalleryPost) {
+            buildString {
+                remainingExtraImgs.forEach { append(emitImage(it, "图片")) }
+            }.trim()
+        } else {
+            ""
         }
 
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))
@@ -430,18 +447,19 @@ object WebClipperService {
             if (gallerySection.isNotBlank()) {
                 append(gallerySection).append("\n\n")
             }
+            if (pinnedAudioVideoSection.isNotBlank()) {
+                append(pinnedAudioVideoSection).append("\n\n")
+            }
             append("> 来源：[").append(url).append("](").append(url).append(")\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
-            if (extras.isNotBlank() && bodyMd.isBlank()) {
-                append(extras)
-            } else {
-                if (bodyMd.isNotBlank()) append(bodyMd)
-                if (extras.isNotBlank()) {
-                    if (bodyMd.isNotBlank()) append("\n\n")
-                    append(extras)
-                }
+            if (bodyWithoutPinnedMedia.isNotBlank()) {
+                append(bodyWithoutPinnedMedia)
             }
-            if (bodyMd.isBlank() && extras.isBlank() && gallerySection.isBlank()) {
+            if (extraStandaloneImages.isNotBlank()) {
+                if (bodyWithoutPinnedMedia.isNotBlank()) append("\n\n")
+                append(extraStandaloneImages)
+            }
+            if (bodyWithoutPinnedMedia.isBlank() && extraStandaloneImages.isBlank() && gallerySection.isBlank() && pinnedAudioVideoSection.isBlank()) {
                 append("（未能从该网页提取到正文内容，可点击上方来源链接查看原文。）")
             }
         }

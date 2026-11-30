@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.26.0",
+            date = "2026-11-30",
+            items = listOf(
+                "照片图集 SVG 组件支持点击全屏最大化查看，全屏下支持左右滑动切换图片并同步页码",
+                "剪藏音频或视频时自动将音视频置顶到笔记正文最上方，便于直接播放与转录",
+                "包含 0.25.8 照片图集置顶展示及五视图（朋友圈/时间戳/卡片/瀑布流九宫格，极简视图首图）适配",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.25.8",
             date = "2026-11-30",
             items = listOf(

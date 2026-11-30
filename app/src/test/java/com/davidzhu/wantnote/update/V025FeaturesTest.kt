@@ -465,4 +465,47 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.ui.home.extractMomentImages(details),
         )
     }
+
+    @Test
+    fun v0260_clippedAudioAndVideo_pinnedToTopOfNote() {
+        val xyzHtml = """
+            <html><head><title>播客测试</title></head><body>
+            <script id="__NEXT_DATA__" type="application/json">{
+              "props":{"pageProps":{"episode":{
+                "title":"AI时代",
+                "shownotes":"<p>这是一段播客介绍文字</p>",
+                "enclosure":{"url":"https://media.xyzcdn.net/ep1.m4a"}
+              }}}
+            }</script></body></html>
+        """.trimIndent()
+        val audioClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaoyuzhoufm.com/episode/abc123",
+            html = xyzHtml,
+            resolveAudioPath = { "media/ep1.m4a" },
+        )
+        val audioPos = audioClip.markdown.indexOf("media/ep1.m4a")
+        val bodyPos = audioClip.markdown.indexOf("这是一段播客介绍文字")
+        assertTrue(audioPos >= 0 && bodyPos > audioPos)
+        assertTrue(audioClip.markdown.trimStart().startsWith("[[file:media/ep1.m4a"))
+
+        val xhsVidHtml = """
+            <html><head><title>视频测试</title></head><body>
+            <script>window.__INITIAL_STATE__={
+              "note":{"noteDetailMap":{"v1":{"note":{
+                "title":"探店视频",
+                "desc":"正文文案在下面",
+                "video":{"media":{"stream":{"h264":[{"masterUrl":"https://sns-video-hw.xhscdn.com/demo.mp4"}]}}}
+              }}}}
+            }</script></body></html>
+        """.trimIndent()
+        val videoClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaohongshu.com/explore/vidtop",
+            html = xhsVidHtml,
+            resolveVideoPath = { "media/demo.mp4" },
+        )
+        val videoPos = videoClip.markdown.indexOf("[视频](media/demo.mp4)")
+        val descPos = videoClip.markdown.indexOf("正文文案在下面")
+        assertTrue(videoPos >= 0 && descPos > videoPos)
+        assertTrue(videoClip.markdown.trimStart().startsWith("[视频](media/demo.mp4)"))
+    }
 }
