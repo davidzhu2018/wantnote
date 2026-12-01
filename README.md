@@ -2,6 +2,9 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.27.4
+- 紧急修复 WebDAV 云同步上传报 HTTP 403 的问题：创建目录前先 PROPFIND 查重避免已有目录 MKCOL 返回 403，对含中文/空格的附件路径做 RFC 3986 编码，上传自动确保父目录存在、携带 Overwrite: T 并对 403/423/429 自动重试
+
 ## 0.27.3
 - 修复长按笔记卡片设置底纹样式未持久化生效的问题（NoteDao 补齐 backgroundPattern 列更新与直接更新语句），并补齐极简视图底纹渲染，同时消除弹窗内网格嵌套滚动冲突
 

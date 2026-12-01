@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.27.4",
+            date = "2026-11-30",
+            items = listOf(
+                "紧急修复 WebDAV 云同步上传报 HTTP 403 的问题：创建目录前先 PROPFIND 查重避免已有目录 MKCOL 返回 403，对含中文/空格的附件路径做 RFC 3986 编码，上传自动确保父目录存在、携带 Overwrite: T 并对 403/423/429 自动重试",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.27.3",
             date = "2026-11-30",
             items = listOf(

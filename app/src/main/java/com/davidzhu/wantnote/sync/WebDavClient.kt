@@ -10,6 +10,7 @@ import okio.BufferedSink
 import okio.source
 import java.io.File
 import java.io.InputStream
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
@@ -75,23 +76,25 @@ internal class WebDavClient(
         var acc = ""
         for (part in parts) {
             acc = if (acc.isEmpty()) part else "$acc/$part"
+            val folderPath = "$acc/"
+            // 0.27.4：先用 PROPFIND 检查目录是否已存在；避免对已有目录发 MKCOL 触发部分 WebDAV 服务（如坚果云/Alist/Nginx）返回 403/301
+            if (exists(folderPath) || exists(acc)) continue
             val code = execute(
                 method = "MKCOL",
-                url = join(acc),
+                url = join(folderPath),
                 body = null,
                 extraHeaders = emptyMap(),
             ).code
-            // 200/201/204 新建成功；405/409 在多数服务器上表示目录已存在，
-            // 顺序创建父目录后继续即可。
-            if (code !in 200..299 && code != 405 && code != 409) {
-                throw SyncException(
-                    when (code) {
-                        401 -> "无法创建远程目录（HTTP 401）：用户名或密码不正确。"
-                        403 -> "无法创建远程目录（HTTP 403）：服务器拒绝写入，请检查账号权限。"
-                        else -> "无法创建远程目录（HTTP $code）"
-                    }
-                )
-            }
+            if (code in 200..299 || code == 405 || code == 409) continue
+            // 某些服务器对已存在目录返回 403/301/302，二次用 PROPFIND 确认目录存在即视为成功
+            if ((code == 403 || code == 301 || code == 302) && (exists(folderPath) || exists(acc))) continue
+            throw SyncException(
+                when (code) {
+                    401 -> "无法创建远程目录（HTTP 401）：用户名或密码不正确。"
+                    403 -> "无法创建远程目录（HTTP 403）：服务器拒绝写入（$folderPath），请检查账号权限或 WebDAV 地址（坚果云需包含 /dav/）。"
+                    else -> "无法创建远程目录（HTTP $code）"
+                }
+            )
         }
     }
 
@@ -113,24 +116,45 @@ internal class WebDavClient(
     }
 
     fun put(relative: String, input: InputStream, length: Long, contentType: String) {
+        val bytes = input.readBytes()
         val mediaType = contentType.toMediaType()
-        val body = object : RequestBody() {
-            override fun contentType() = mediaType
-
-            override fun contentLength(): Long = length
-
-            override fun writeTo(sink: BufferedSink) {
-                input.source().use { source -> sink.writeAll(source) }
-            }
+        val parent = relative.trim('/').substringBeforeLast('/', "")
+        if (parent.isNotEmpty()) {
+            runCatching { ensureFolder(parent) }
         }
-        val response = execute(
+        val headers = mapOf("Overwrite" to "T")
+        var response = execute(
             method = "PUT",
             url = join(relative),
-            body = body,
-            extraHeaders = emptyMap(),
+            body = bytes.toRequestBody(mediaType),
+            extraHeaders = headers,
         )
+        // 0.27.4：若因并发限流 / 不允许直接覆盖 / 父目录缺失返回 403/404/409/423，
+        // 先确保父目录存在、必要时清理旧锁/旧文件后退避重试一次
+        if (response.code in setOf(403, 404, 409, 423, 429)) {
+            if (parent.isNotEmpty()) {
+                runCatching { ensureFolder(parent) }
+            }
+            if (response.code == 403 || response.code == 423) {
+                runCatching {
+                    execute(method = "DELETE", url = join(relative), body = null, extraHeaders = emptyMap())
+                }
+            }
+            runCatching { Thread.sleep(350L) }
+            response = execute(
+                method = "PUT",
+                url = join(relative),
+                body = bytes.toRequestBody(mediaType),
+                extraHeaders = headers,
+            )
+        }
         if (response.code !in 200..299) {
-            throw SyncException("上传失败（HTTP ${response.code}）${suffix(response.body)}")
+            val hint = if (response.code == 403) {
+                "（服务器拒绝写入 $relative，请确认 WebDAV 账号有写入权限、地址包含 /dav/ 且未触发坚果云第三方应用密码限制）"
+            } else {
+                ""
+            }
+            throw SyncException("上传失败（HTTP ${response.code}）$hint${suffix(response.body)}")
         }
     }
 
@@ -224,15 +248,23 @@ internal class WebDavClient(
             .method(method, body)
             .header("Authorization", authorization)
             .header("Accept", "*/*")
-            .header("User-Agent", "WantNote-Android")
+            .header("User-Agent", "Mozilla/5.0 (Android; WantNote) WebDAV/1.0")
     }
 
-    private fun join(relative: String): String {
-        val rel = relative.trim().trimStart('/')
+    internal fun join(relative: String): String {
+        val trailingSlash = relative.trim().endsWith("/")
+        val rel = relative.trim().trim('/')
         val cleaned = rel.split('/')
             .filter { it.isNotEmpty() && it != "." && it != ".." }
-            .joinToString("/")
-        return if (cleaned.isEmpty()) root else "$root$cleaned"
+            .joinToString("/") { seg -> encodePathSegment(seg) }
+        if (cleaned.isEmpty()) return root
+        return if (trailingSlash) "$root$cleaned/" else "$root$cleaned"
+    }
+
+    private fun encodePathSegment(segment: String): String {
+        return URLEncoder.encode(segment, "UTF-8")
+            .replace("+", "%20")
+            .replace("%7E", "~")
     }
 
     private fun suffix(body: String): String {
@@ -264,7 +296,7 @@ internal class WebDavClient(
             var tail = value.substring(schemeEnd).replace(Regex("/{2,}"), "/")
             val segments = tail.split('/').filter { it.isNotEmpty() && it != "." }
             if (segments.any { it == ".." }) throw SyncException("服务器地址包含不支持的路径")
-            tail = "/" + segments.joinToString("/")
+            tail = segments.joinToString("/")
             if (!tail.endsWith("/")) tail += "/"
             return head + tail
         }

@@ -699,4 +699,21 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.ui.components.BoxPatternCatalog.resolveEffectivePattern("", "builtin:01"),
         )
     }
+
+    @Test
+    fun v0274_webDavPathEncodingAndFolderTrailingSlash() {
+        val client = com.davidzhu.wantnote.sync.WebDavClient(
+            baseUrl = "https://dav.jianguoyun.com/dav",
+            username = "u",
+            password = "p",
+        )
+        assertEquals(
+            "https://dav.jianguoyun.com/dav/wantnote/media/%E5%BE%AE%E4%BF%A1%E8%AF%AD%E9%9F%B3%201.mp3",
+            client.join("wantnote/media/微信语音 1.mp3"),
+        )
+        assertEquals(
+            "https://dav.jianguoyun.com/dav/wantnote/media/",
+            client.join("wantnote/media/"),
+        )
+    }
 }
