@@ -64,6 +64,7 @@ import com.davidzhu.wantnote.ui.components.TagAddDialog
 import com.davidzhu.wantnote.ui.components.TagChipRow
 import com.davidzhu.wantnote.ui.components.WantDropdownMenu
 import com.davidzhu.wantnote.ui.components.WantDropdownMenuItem
+import com.davidzhu.wantnote.ui.components.BoxPatternBackground
 import com.davidzhu.wantnote.ui.components.WantScaffold
 import com.davidzhu.wantnote.ui.components.WantTextButton
 import com.davidzhu.wantnote.ui.components.WantBackTopBar
@@ -201,11 +202,24 @@ fun NoteDetailScreen(
                 )
             }
         } else if (note != null) {
-            val boxName = boxes.firstOrNull { it.id == note.boxId }?.name
+            val matchedBox = boxes.firstOrNull { it.id == note.boxId }
+            val boxName = matchedBox?.name
+            val boxPattern = matchedBox?.backgroundPattern.orEmpty()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                if (boxPattern.isNotBlank()) {
+                    BoxPatternBackground(
+                        pattern = boxPattern,
+                        isFullPage = true,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
@@ -259,7 +273,8 @@ fun NoteDetailScreen(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                }
+                    }
+        }
                 Spacer(modifier = Modifier.height(8.dp))
                 // 标签行：右侧永远有「+」，没有标签时也能加。
                 TagChipRow(

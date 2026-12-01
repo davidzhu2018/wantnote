@@ -83,6 +83,7 @@ import com.davidzhu.wantnote.data.NoteWithDetails
 import com.davidzhu.wantnote.data.SearchText
 import com.davidzhu.wantnote.ui.components.MarkdownText
 import com.davidzhu.wantnote.ui.components.NoteMediaThumb
+import com.davidzhu.wantnote.ui.components.BoxPatternBackground
 import com.davidzhu.wantnote.ui.components.TagChipRow
 
 /**
@@ -111,6 +112,7 @@ private fun NoteCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     elevation: Int = 11,
+    backgroundPattern: String = "",
     multiSelectMode: Boolean = false,
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -153,6 +155,13 @@ private fun NoteCard(
                 onLongClick = { if (multiSelectMode) onToggleSelect() else onLongClick() },
             ),
     ) {
+        if (backgroundPattern.isNotBlank()) {
+            BoxPatternBackground(
+                pattern = backgroundPattern,
+                shape = shape,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         Column(modifier = Modifier.fillMaxWidth(), content = content)
         if (multiSelectMode) {
             Box(
@@ -363,7 +372,7 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(items, key = { it.note.id }) { item ->
-            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
+            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, backgroundPattern = item.noteBox?.backgroundPattern.orEmpty(), multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
                 val galleryImages = item.galleryImagePaths.take(9)
                 if (galleryImages.isNotEmpty()) {
                     Box(modifier = Modifier.padding(start = 10.dp, top = 10.dp, end = 10.dp)) {
@@ -469,7 +478,7 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
                 preview.length > 20 -> 3
                 else -> 2
             }
-            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
+            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 8, backgroundPattern = item.noteBox?.backgroundPattern.orEmpty(), multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
                 val galleryImages = item.galleryImagePaths.take(9)
                 if (galleryImages.isNotEmpty()) {
                     Box(modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp)) {
@@ -693,6 +702,7 @@ private fun TimestampNoteRow(
         onClick = { onOpenNote(item.note.id) },
         onLongClick = { onLongPressNote(item.note.id) },
         elevation = 5,
+        backgroundPattern = item.noteBox?.backgroundPattern.orEmpty(),
         multiSelectMode = multiSelectMode,
         selected = selected,
         onToggleSelect = onToggleSelect,
@@ -813,6 +823,7 @@ private fun MomentsView(
                 onClick = { onOpenNote(item.note.id) },
                 onLongClick = { onLongPressNote(item.note.id) },
                 elevation = 7,
+                backgroundPattern = item.noteBox?.backgroundPattern.orEmpty(),
                 multiSelectMode = multiSelectMode,
                 selected = item.note.id in selectedIds,
                 onToggleSelect = { onToggleSelect(item.note.id) },

@@ -21,6 +21,7 @@ data class NoteBox(
     @PrimaryKey val id: String,
     val name: String,
     val createdAt: Long,
+    val backgroundPattern: String = "",
 ) {
     companion object {
         /** 默认卡片盒名称。 */

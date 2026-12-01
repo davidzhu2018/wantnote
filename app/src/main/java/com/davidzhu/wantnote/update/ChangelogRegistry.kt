@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.27.0",
+            date = "2026-11-30",
+            items = listOf(
+                "优化网页剪藏来源链接展示：不再呈现冗长链接源码，改为带下划线的平台名称超链接（如「小红书」「微信公众号」等），点击即可跳转原平台",
+                "回顾页面默认背景色调整为「跟随主题」",
+                "新增卡片盒底纹设置功能：内置 20 款淡色调底纹并支持用户上传自定义底纹图片；所属笔记在主页 5 种视图、搜索页、详情页和编辑器中均自动展示底纹，并采用四周轮廓优先的自适应裁剪算法适配不同尺寸卡片",
+                "优化笔记卡片长按菜单：改名为「重新生成标题」「重新生成标签」「重新分配卡片盒」，无论笔记原字段是否为空均调用 AI 重新生成",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.26.4",
             date = "2026-11-30",
             items = listOf(

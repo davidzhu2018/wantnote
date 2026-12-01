@@ -120,7 +120,7 @@ class V024FeaturesTest {
         """.trimIndent()
         val article = WebClipperService.parseHtmlToClippedArticle("https://example.com/design", html)
         assertEquals("想记 0.24.0 设计文档", article.title)
-        assertTrue(article.markdown.contains("> 来源：[https://example.com/design](https://example.com/design)"))
+        assertTrue(article.markdown.contains("> 来源：[原网页](https://example.com/design)"))
         assertTrue(article.markdown.contains("# 核心特性"))
         assertTrue(article.markdown.contains("- 阿里云 NLS 默认支持"))
         assertFalse(article.markdown.contains("导航栏忽略"))

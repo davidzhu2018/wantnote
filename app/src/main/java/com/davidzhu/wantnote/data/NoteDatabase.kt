@@ -23,7 +23,7 @@ import java.util.UUID
         DeletedNote::class,
         NoteFts::class,
     ],
-    version = 19,
+    version = 20,
     exportSchema = true,
 )
 abstract class NoteDatabase : RoomDatabase() {
@@ -391,6 +391,12 @@ abstract class NoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE note_boxes ADD COLUMN backgroundPattern TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): NoteDatabase {
             // 0.6.0：数据库优先放在 Documents/WantNote（卸载后可找回），
             // 未授权时回退到旧私有位置；首次启动由 AppStorage.prepare 迁移旧数据。
@@ -413,6 +419,7 @@ abstract class NoteDatabase : RoomDatabase() {
                     MIGRATION_16_17,
                     MIGRATION_17_18,
                     MIGRATION_18_19,
+                    MIGRATION_19_20,
                 )
                 .build()
         }

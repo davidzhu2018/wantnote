@@ -36,13 +36,41 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.NoteBox
 import com.davidzhu.wantnote.data.NoteRepository
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.davidzhu.wantnote.ui.LocalMedia
 import com.davidzhu.wantnote.ui.LocalNotes
+import com.davidzhu.wantnote.ui.components.BoxPatternBackground
+import com.davidzhu.wantnote.ui.components.BoxPatternCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private sealed class BoxDialog {
     data object Create : BoxDialog()
     data class Rename(val box: NoteBox) : BoxDialog()
     data class Delete(val box: NoteBox) : BoxDialog()
+    data class Pattern(val box: NoteBox) : BoxDialog()
 }
 
 /**
@@ -56,6 +84,7 @@ private sealed class BoxDialog {
 @Composable
 fun BoxManagementScreen(onBack: () -> Unit) {
     val notes = LocalNotes.current
+    val media = LocalMedia.current
     val boxes by notes.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -68,6 +97,26 @@ fun BoxManagementScreen(onBack: () -> Unit) {
     // 笔记数随盒列表一起刷新（每次列表变化重算一次）。
     LaunchedEffect(boxes) {
         counts = notes.boxNoteCounts()
+    }
+
+    var pendingPatternBoxId by remember { mutableStateOf<String?>(null) }
+    val patternImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        val targetId = pendingPatternBoxId
+        pendingPatternBoxId = null
+        if (uri == null || targetId == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { media.importImage(uri, compress = false) }
+            }.onSuccess { relPath ->
+                notes.updateBoxBackgroundPattern(targetId, relPath)
+                dialog = null
+                snackbar.showSnackbar("已上传并应用自定义底纹图片")
+            }.onFailure {
+                snackbar.showSnackbar("底纹图片导入失败")
+            }
+        }
     }
 
     SettingsSubScaffold(title = "卡片盒管理", onBack = onBack, snackbar = snackbar) { padding ->
@@ -128,9 +177,23 @@ fun BoxManagementScreen(onBack: () -> Unit) {
                                 }
                             }
                         },
-                        supportingContent = { Text("${counts[box.id] ?: 0} 篇笔记") },
+                        supportingContent = {
+                            val patLabel = when {
+                                box.backgroundPattern.isBlank() -> ""
+                                box.backgroundPattern.startsWith("builtin:") ->
+                                    " · 底纹：${BoxPatternCatalog.findBuiltin(box.backgroundPattern)?.name ?: "内置"}"
+                                else -> " · 底纹：自定义图片"
+                            }
+                            Text("${counts[box.id] ?: 0} 篇笔记$patLabel")
+                        },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = {
+                                    dialogError = null
+                                    dialog = BoxDialog.Pattern(box)
+                                }) {
+                                    Icon(Icons.Outlined.Wallpaper, contentDescription = "设置底纹")
+                                }
                                 IconButton(onClick = {
                                     draftName = box.name
                                     dialogError = null
@@ -164,6 +227,7 @@ fun BoxManagementScreen(onBack: () -> Unit) {
             BoxDialog.Create -> "新建卡片盒"
             is BoxDialog.Rename -> "重命名卡片盒"
             is BoxDialog.Delete -> "删除卡片盒"
+            is BoxDialog.Pattern -> "设置底纹：${current.box.name}"
         }
         WantAlertDialog(
             onDismissRequest = {
@@ -175,6 +239,124 @@ fun BoxManagementScreen(onBack: () -> Unit) {
             title = { Text(title) },
             text = {
                 when (current) {
+                    is BoxDialog.Pattern -> {
+                        val selectedPat = current.box.backgroundPattern
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WantTextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            notes.updateBoxBackgroundPattern(current.box.id, "")
+                                            dialog = null
+                                            snackbar.showSnackbar("已清除卡片盒底纹")
+                                        }
+                                    },
+                                ) { Text("恢复无底纹") }
+                                WantTextButton(
+                                    onClick = {
+                                        pendingPatternBoxId = current.box.id
+                                        patternImagePicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                ) {
+                                    Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("上传底纹图片", modifier = Modifier.padding(start = 4.dp))
+                                }
+                            }
+                            if (BoxPatternCatalog.isCustomImage(selectedPat)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)),
+                                ) {
+                                    BoxPatternBackground(
+                                        pattern = selectedPat,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    Text(
+                                        "当前：已上传自定义底纹",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                "内置 20 款淡色调底纹（点击即应用）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(4),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(BoxPatternCatalog.PRESETS, key = { it.id }) { preset ->
+                                    val isSelected = selectedPat == preset.storageKey
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                scope.launch {
+                                                    notes.updateBoxBackgroundPattern(current.box.id, preset.storageKey)
+                                                    dialog = null
+                                                    snackbar.showSnackbar("已设置底纹「${preset.name}」")
+                                                }
+                                            },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    width = if (isSelected) 2.dp else 0.8.dp,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                ),
+                                        ) {
+                                            BoxPatternBackground(
+                                                pattern = preset.storageKey,
+                                                shape = RoundedCornerShape(10.dp),
+                                            )
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.CheckCircle,
+                                                    contentDescription = "已选中",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(3.dp)
+                                                        .size(16.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = preset.name,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     is BoxDialog.Delete -> {
                         val count = counts[current.box.id] ?: 0
                         Text(
@@ -247,6 +429,12 @@ fun BoxManagementScreen(onBack: () -> Unit) {
                                         } catch (error: NoteRepository.BoxNameConflict) {
                                             dialogError = error.message ?: "卡片盒名称已存在"
                                         }
+                                    }
+                                    is BoxDialog.Pattern -> {
+                                        dialog = null
+                                        dialogError = null
+                                        submitting = false
+                                        return@launch
                                     }
                                     is BoxDialog.Delete -> {
                                         val deleted = notes.deleteBox(current.box.id)

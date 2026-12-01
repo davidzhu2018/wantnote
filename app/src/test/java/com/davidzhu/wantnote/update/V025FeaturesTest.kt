@@ -653,4 +653,29 @@ class V025FeaturesTest {
         assertTrue("https://sns-img-bd.xhscdn.com/1040g00831xyz" in cands)
         assertTrue(cands.last().endsWith("!nd_dft_wlteh_webp_3"))
     }
+
+    @Test
+    fun v0270_boxPatternsAndPlatformSourceLinkAndReviewDefault() {
+        // 1. 剪藏来源显示平台名超链接，不直接暴露长 URL 源码
+        val wxHtml = "<html><head><title>测试文章</title></head><body><div id='js_content'><p>正文</p></div></body></html>"
+        val xhsClip = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://www.xiaohongshu.com/explore/abc999?xsec_token=very_long_token",
+            html = wxHtml,
+        )
+        assertTrue(xhsClip.markdown.contains("> 来源：[小红书](https://www.xiaohongshu.com/explore/abc999?xsec_token=very_long_token)"))
+        assertTrue(!xhsClip.markdown.contains("> 来源：[https://"))
+
+        // 2. 回顾页面默认背景色为「跟随主题」(color == null)
+        assertEquals("跟随主题", com.davidzhu.wantnote.ui.insights.REVIEW_BG_PRESETS.first().label)
+        assertEquals(null, com.davidzhu.wantnote.ui.insights.REVIEW_BG_PRESETS.first().color)
+
+        // 3. 卡片盒内置 20 张淡色调底纹 & NoteBox 默认字段
+        assertEquals(20, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.size)
+        assertEquals(20, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.id }.distinct().size)
+        val pat = com.davidzhu.wantnote.ui.components.BoxPatternCatalog.findBuiltin("builtin:01")
+        assertTrue(pat != null && pat.name == "晨雾微蓝")
+        assertTrue(com.davidzhu.wantnote.ui.components.BoxPatternCatalog.isCustomImage("media/custom_bg.jpg"))
+        val box = com.davidzhu.wantnote.data.NoteBox(id = "b1", name = "读书", createdAt = 1L)
+        assertEquals("", box.backgroundPattern)
+    }
 }

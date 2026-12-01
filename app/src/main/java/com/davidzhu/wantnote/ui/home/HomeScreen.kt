@@ -591,30 +591,24 @@ fun HomeScreen(
         }
         busy = true
         scope.launch {
-            val message = if (wantTitle && target.note.title.isNotBlank()) {
-                "标题已有内容，未改动"
-            } else if (!wantTitle && repository.getTagsForNote(id).isNotEmpty()) {
-                "标签已有内容，未改动"
-            } else {
-                ai.suggestFillTitleTags(id).fold(
-                    onSuccess = { suggestion ->
-                        val filled = if (wantTitle) {
-                            repository.fillEmptyTitleAndTags(id, suggestion.title, emptyList())
-                        } else {
-                            repository.fillEmptyTitleAndTags(id, "", suggestion.tags)
-                        }
-                        when {
-                            wantTitle && filled.titleFilled -> "已补充标题"
-                            !wantTitle && filled.tagsFilled -> "已补充标签"
-                            else -> if (wantTitle) "标题已有内容，未改动" else "标签已有内容，未改动"
-                        }
-                    },
-                    onFailure = { error ->
-                        error.message?.take(160)?.ifBlank { null }
-                            ?: "AI 未配置或暂时不可用，请到「设置 → AI」检查"
-                    },
-                )
-            }
+            val message = ai.suggestFillTitleTags(id).fold(
+                onSuccess = { suggestion ->
+                    val updated = if (wantTitle) {
+                        repository.overwriteTitleAndTags(id, newTitle = suggestion.title)
+                    } else {
+                        repository.overwriteTitleAndTags(id, newTags = suggestion.tags)
+                    }
+                    when {
+                        wantTitle && updated.titleFilled -> "已重新生成标题"
+                        !wantTitle && updated.tagsFilled -> "已重新生成标签"
+                        else -> if (wantTitle) "AI 未生成有效标题" else "AI 未生成有效标签"
+                    }
+                },
+                onFailure = { error ->
+                    error.message?.take(160)?.ifBlank { null }
+                        ?: "AI 未配置或暂时不可用，请到「设置 → AI」检查"
+                },
+            )
             busy = false
             snackbar.showSnackbar(message)
         }
@@ -749,13 +743,13 @@ fun HomeScreen(
                         menuNote = null
                         vm.enterMultiSelect(target.note.id)
                     }
-                    HomeMenuAction("生成标题", enabled = !busy) {
+                    HomeMenuAction("重新生成标题", enabled = !busy) {
                         generateField(target, wantTitle = true)
                     }
-                    HomeMenuAction("生成标签", enabled = !busy) {
+                    HomeMenuAction("重新生成标签", enabled = !busy) {
                         generateField(target, wantTitle = false)
                     }
-                    HomeMenuAction("自动分配卡片盒", enabled = !busy) {
+                    HomeMenuAction("重新分配卡片盒", enabled = !busy) {
                         autoAssignBox(target)
                     }
                     HomeMenuAction("AI 总结", enabled = !busy) {

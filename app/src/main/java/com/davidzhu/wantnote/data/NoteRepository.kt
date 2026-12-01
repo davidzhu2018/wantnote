@@ -423,6 +423,39 @@ class NoteRepository(
         }
     }
 
+    /** 0.27.0：长按菜单「重新生成标题 / 重新生成标签」强制覆盖更新（不论原笔记是否已有标题或标签）。 */
+    suspend fun overwriteTitleAndTags(
+        noteId: String,
+        newTitle: String? = null,
+        newTags: List<String>? = null,
+    ): FillResult {
+        return db.withTransaction {
+            val note = notes.getById(noteId) ?: return@withTransaction FillResult(false, false)
+            var titleUpdated = false
+            if (newTitle != null) {
+                val next = newTitle.trim().take(40)
+                if (next.isNotEmpty()) {
+                    val content = loadContent(note)
+                    val mdPath = note.mdPath.ifBlank { markdownStore.relativePathFor(noteId) }
+                    val updated = note.copy(title = next, mdPath = mdPath, updatedAt = System.currentTimeMillis())
+                    markdownStore.writeDocument(mdPath, documentOf(updated, content))
+                    notes.upsert(updated)
+                    titleUpdated = true
+                }
+            }
+            var tagsUpdated = false
+            if (newTags != null) {
+                val ids = newTags.mapNotNull { path -> upsertTag(path)?.id }.distinct()
+                if (ids.isNotEmpty()) {
+                    tags.clearNoteTags(noteId)
+                    tags.upsertCrossRefs(ids.map { NoteTagCrossRef(noteId, it) })
+                    tagsUpdated = true
+                }
+            }
+            FillResult(titleFilled = titleUpdated, tagsFilled = tagsUpdated)
+        }
+    }
+
     suspend fun upsertTag(path: String, color: Long = Tag.defaultColor()): Tag? {
         val normalized = Tag.normalizePath(path)
         if (normalized.isEmpty()) return null
@@ -524,6 +557,14 @@ class NoteRepository(
     }
 
     /** 重命名卡片盒；名字为空或与其他盒子重名时抛 [BoxNameConflict]。 */
+    /** 0.27.0：更新卡片盒底纹配置（"" 表示无底纹，builtin:01..20 或本地图片相对路径）。 */
+    suspend fun updateBoxBackgroundPattern(boxId: String, pattern: String): NoteBox? {
+        val existing = boxes.getById(boxId) ?: return null
+        val updated = existing.copy(backgroundPattern = pattern.trim())
+        boxes.update(updated)
+        return updated
+    }
+
     suspend fun renameBox(boxId: String, newName: String): NoteBox? {
         val normalized = newName.trim()
         if (normalized.isEmpty()) return null

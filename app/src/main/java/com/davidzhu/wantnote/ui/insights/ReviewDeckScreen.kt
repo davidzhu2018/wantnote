@@ -202,7 +202,7 @@ private fun ReviewDeckContent(
     val scope = rememberCoroutineScope()
     val media = LocalMedia.current
     var cardStyle by remember { mutableStateOf(ReviewCardStyle.MOMENTS) }
-    var bgPreset by remember { mutableStateOf(REVIEW_BG_PRESETS[1]) } // 默认深邃星夜
+    var bgPreset by remember { mutableStateOf(REVIEW_BG_PRESETS[0]) } // 0.27.0：默认跟随主题
     var showStylePanel by remember { mutableStateOf(false) }
     var autoPlayInterval by remember { mutableStateOf(ReviewAutoPlayInterval.OFF) }
     var autoPlayPaused by remember { mutableStateOf(false) }

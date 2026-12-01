@@ -460,7 +460,7 @@ object WebClipperService {
             if (pinnedAudioVideoSection.isNotBlank()) {
                 append(pinnedAudioVideoSection).append("\n\n")
             }
-            append("> 来源：[").append(url).append("](").append(url).append(")\n")
+            append("> 来源：[").append(platformDisplayName(url)).append("](").append(url).append(")\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
             if (bodyWithoutPinnedMedia.isNotBlank()) {
                 append(bodyWithoutPinnedMedia)
@@ -481,6 +481,26 @@ object WebClipperService {
             audioCount = audioCount,
             videoCount = videoCount,
         )
+    }
+
+    internal fun platformDisplayName(url: String): String {
+        val lower = url.lowercase(Locale.ROOT)
+        return when {
+            "xiaohongshu.com" in lower || "xhslink.com" in lower -> "小红书"
+            "mp.weixin.qq.com" in lower -> "微信公众号"
+            "zhihu.com" in lower -> "知乎"
+            "weibo.com" in lower || "weibo.cn" in lower -> "微博"
+            "toutiao.com" in lower -> "今日头条"
+            "baijiahao.baidu.com" in lower -> "百度百家号"
+            "sohu.com" in lower -> "搜狐"
+            "coolapk.com" in lower -> "酷安"
+            "douban.com" in lower -> "豆瓣"
+            "sspai.com" in lower -> "少数派"
+            "xiaoyuzhoufm.com" in lower -> "小宇宙播客"
+            "bilibili.com" in lower || "b23.tv" in lower -> "哔哩哔哩"
+            "github.com" in lower -> "GitHub"
+            else -> "原网页"
+        }
     }
 
     private fun detectCharset(contentType: String?, bytes: ByteArray): Charset {
