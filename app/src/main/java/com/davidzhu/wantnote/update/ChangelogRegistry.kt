@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.28.2",
+            date = "2026-12-01",
+            items = listOf(
+                "编辑器多行选择操作栏改用双行紧凑布局，完整展示「全选」「取消全选」「复制」「删除」按钮，长按菜单同步补齐「取消全选」",
+                "优化底纹样式设置弹窗顶部操作区，将「上传图片」与底纹快捷按钮改为精致紧凑的胶囊小按钮",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.28.1",
             date = "2026-12-01",
             items = listOf(

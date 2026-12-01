@@ -1423,37 +1423,84 @@ fun EditorScreen(
                     )
                 } else {
                     if (multiSelectMode) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f))
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = "已选 ${selectedBlockIds.size} 行（长按行可弹出操作）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                WantTextButton(onClick = {
-                                    selectedBlockIds = blocks.map { it.id }.toSet()
-                                }) { Text("全选") }
-                                WantTextButton(
-                                    onClick = { copySelectedLines() },
-                                    enabled = selectedBlockIds.isNotEmpty(),
-                                ) { Text("复制") }
-                                WantTextButton(
-                                    onClick = { deleteSelectedLines() },
-                                    enabled = selectedBlockIds.isNotEmpty(),
-                                ) { Text("删除") }
-                                WantTextButton(onClick = {
-                                    multiSelectMode = false
-                                    selectedBlockIds = emptySet()
-                                }) { Text("取消") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "已选 ${selectedBlockIds.size} 行（长按行可操作）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "退出",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            multiSelectMode = false
+                                            selectedBlockIds = emptySet()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "全选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                                        .clickable { selectedBlockIds = blocks.map { it.id }.toSet() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                                Text(
+                                    text = "取消全选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                                        .clickable { selectedBlockIds = emptySet() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                                val hasSel = selectedBlockIds.isNotEmpty()
+                                Text(
+                                    text = "复制",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hasSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                                        .clickable(enabled = hasSel) { copySelectedLines() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                                Text(
+                                    text = "删除",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hasSel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                                        .clickable(enabled = hasSel) { deleteSelectedLines() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     }
@@ -1550,7 +1597,14 @@ fun EditorScreen(
                             blockMenuOpen = false
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("全选所有行") }
+                    ) { Text("全选") }
+                    WantTextButton(
+                        onClick = {
+                            selectedBlockIds = emptySet()
+                            blockMenuOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("取消全选") }
                 }
             },
             confirmButton = {

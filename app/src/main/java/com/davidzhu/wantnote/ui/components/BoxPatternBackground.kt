@@ -400,27 +400,63 @@ fun BoxPatternPickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (allowFollowBox) {
-                            WantTextButton(onClick = { onSelectPattern("") }) {
-                                Text("跟随卡片盒")
-                            }
-                            WantTextButton(onClick = { onSelectPattern(BoxPatternCatalog.NOTE_FORCE_NONE) }) {
-                                Text("无底纹")
-                            }
+                            Text(
+                                text = "跟随卡片盒",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                    .clickable { onSelectPattern("") }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                text = "无底纹",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .clickable { onSelectPattern(BoxPatternCatalog.NOTE_FORCE_NONE) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         } else {
-                            WantTextButton(onClick = { onSelectPattern("") }) {
-                                Text("恢复无底纹")
-                            }
+                            Text(
+                                text = "恢复无底纹",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .clickable { onSelectPattern("") }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
                     }
-                    WantTextButton(
-                        onClick = {
-                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                            .clickable {
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
-                        Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("上传图片", modifier = Modifier.padding(start = 4.dp))
+                        Icon(
+                            Icons.Outlined.Upload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "上传图片",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
                 if (BoxPatternCatalog.isCustomImage(currentPattern)) {
