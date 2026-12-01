@@ -5,13 +5,16 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import okio.source
 import java.io.File
 import java.io.InputStream
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class SyncException(message: String) : Exception(message)
@@ -19,13 +22,11 @@ class SyncException(message: String) : Exception(message)
 /**
  * Minimal WebDAV client.
  *
- * 0.7.0 起改用 OkHttp 的 [Request.Builder.method] 发送请求。旧实现依赖
- * `HttpURLConnection.setRequestMethod("PROPFIND")` + `doOutput = true`：
- * Android 对非标准动词的方法白名单检查很严格，一旦打开输出流，
- * 请求就可能被底层改写成 POST，于是坚果云返回 501（POST 不被 WebDAV
- * 处理）。OkHttp 允许显式指定任意动词，并能正确携带 body。
- *
- * 认证只放在 Authorization 头里，不会写入日志或 UI。
+ * 0.28.0：
+ * - 缓存已确认存在的目录，避免每次 PUT 前重复发 PROPFIND 触发坚果云等 WebDAV 限流 HTTP 403；
+ * - 文件上传改回零拷贝流式 `asRequestBody`（不再 readBytes() 避免大视频 OOM），并携带 `Overwrite: T`；
+ * - 新增 `listFileSizes(folder)`（单次 `Depth: 1` PROPFIND）供增量上传跳过远端已存在文件；
+ * - 对单次偶发 403/423/429 退避重试，不再盲目发 DELETE。
  */
 internal class WebDavClient(
     baseUrl: String,
@@ -39,6 +40,7 @@ internal class WebDavClient(
         password,
         StandardCharsets.UTF_8,
     )
+    private val verifiedFolders = ConcurrentHashMap.newKeySet<String>()
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -48,14 +50,9 @@ internal class WebDavClient(
         .build()
 
     fun test() {
-        // Depth: 0 + 标准 PROPFIND body。207/2xx 都算成功（坚果云返回 207）。
         propfind("", depth = 0)
     }
 
-    /**
-     * 用户可见的失败原因。只给状态码 + 中文指引，绝不把服务器返回的 XML
-     * 原文或密码展示出来。
-     */
     private fun propfindFailure(code: Int): String = when (code) {
         401 -> "无法连接 WebDAV（HTTP 401）：用户名或密码不正确。" +
             "坚果云需要使用网页端「账户信息 → 安全选项」里生成的「第三方应用密码」，而不是登录密码。"
@@ -76,81 +73,133 @@ internal class WebDavClient(
         var acc = ""
         for (part in parts) {
             acc = if (acc.isEmpty()) part else "$acc/$part"
+            if (acc in verifiedFolders) continue
             val folderPath = "$acc/"
-            // 0.27.4：先用 PROPFIND 检查目录是否已存在；避免对已有目录发 MKCOL 触发部分 WebDAV 服务（如坚果云/Alist/Nginx）返回 403/301
-            if (exists(folderPath) || exists(acc)) continue
+            if (exists(folderPath) || exists(acc)) {
+                verifiedFolders += acc
+                continue
+            }
             val code = execute(
                 method = "MKCOL",
                 url = join(folderPath),
                 body = null,
                 extraHeaders = emptyMap(),
             ).code
-            if (code in 200..299 || code == 405 || code == 409) continue
-            // 某些服务器对已存在目录返回 403/301/302，二次用 PROPFIND 确认目录存在即视为成功
-            if ((code == 403 || code == 301 || code == 302) && (exists(folderPath) || exists(acc))) continue
+            if (code in 200..299 || code == 405 || code == 409) {
+                verifiedFolders += acc
+                continue
+            }
+            if ((code == 403 || code == 301 || code == 302) && (exists(folderPath) || exists(acc))) {
+                verifiedFolders += acc
+                continue
+            }
             throw SyncException(
                 when (code) {
                     401 -> "无法创建远程目录（HTTP 401）：用户名或密码不正确。"
                     403 -> "无法创建远程目录（HTTP 403）：服务器拒绝写入（$folderPath），请检查账号权限或 WebDAV 地址（坚果云需包含 /dav/）。"
                     else -> "无法创建远程目录（HTTP $code）"
-                }
+                },
             )
         }
     }
 
-    fun put(relative: String, file: File) {
-        file.inputStream().use { input ->
-            put(relative, input, file.length(), "application/octet-stream")
+    /** 0.28.0：单次 PROPFIND Depth:1 列出远端目录下已有文件名及大小，失败时安全返回空映射。 */
+    fun listFileSizes(folderRelative: String): Map<String, Long> {
+        val folderPath = folderRelative.trim('/').let { if (it.isEmpty()) "" else "$it/" }
+        val body = PROPFIND_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType())
+        val resp = runCatching {
+            execute(
+                method = "PROPFIND",
+                url = join(folderPath),
+                body = body,
+                extraHeaders = mapOf("Depth" to "1"),
+            )
+        }.getOrNull() ?: return emptyMap()
+        if (resp.code !in 200..299) return emptyMap()
+
+        val result = HashMap<String, Long>()
+        val responseRegex = Regex("""(?is)<[^>]*:?response[^>]*>(.*?)</[^>]*:?response>""")
+        val hrefRegex = Regex("""(?is)<[^>]*:?href[^>]*>(.*?)</[^>]*:?href>""")
+        val lenRegex = Regex("""(?is)<[^>]*:?getcontentlength[^>]*>(\d+)</[^>]*:?getcontentlength>""")
+        responseRegex.findAll(resp.body).forEach { m ->
+            val block = m.groupValues[1]
+            val href = hrefRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            if (href.isEmpty() || href.endsWith("/")) return@forEach
+            val decodedName = runCatching {
+                URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
+            }.getOrDefault(href.substringAfterLast('/'))
+            if (decodedName.isBlank()) return@forEach
+            val size = lenRegex.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+            result[decodedName] = size
         }
+        return result
+    }
+
+    fun put(relative: String, file: File) {
+        val mediaType = "application/octet-stream".toMediaType()
+        putWithRetry(relative) { file.asRequestBody(mediaType) }
     }
 
     fun putJsonFile(relative: String, file: File) {
-        file.inputStream().use { input ->
-            put(relative, input, file.length(), "application/json; charset=utf-8")
-        }
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        putWithRetry(relative) { file.asRequestBody(mediaType) }
     }
 
     fun putText(relative: String, text: String) {
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        put(relative, bytes.inputStream(), bytes.size.toLong(), "application/json; charset=utf-8")
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        putWithRetry(relative) { bytes.toRequestBody(mediaType) }
     }
 
     fun put(relative: String, input: InputStream, length: Long, contentType: String) {
-        val bytes = input.readBytes()
         val mediaType = contentType.toMediaType()
+        val body = object : RequestBody() {
+            override fun contentType() = mediaType
+            override fun contentLength(): Long = length
+            override fun writeTo(sink: BufferedSink) {
+                input.source().use { source -> sink.writeAll(source) }
+            }
+        }
+        val response = execute(
+            method = "PUT",
+            url = join(relative),
+            body = body,
+            extraHeaders = mapOf("Overwrite" to "T"),
+        )
+        if (response.code !in 200..299) {
+            throw SyncException("上传失败（HTTP ${response.code}）：$relative${suffix(response.body)}")
+        }
+    }
+
+    private fun putWithRetry(relative: String, bodyFactory: () -> RequestBody) {
         val parent = relative.trim('/').substringBeforeLast('/', "")
-        if (parent.isNotEmpty()) {
+        if (parent.isNotEmpty() && parent !in verifiedFolders) {
             runCatching { ensureFolder(parent) }
         }
         val headers = mapOf("Overwrite" to "T")
+        val targetUrl = join(relative)
         var response = execute(
             method = "PUT",
-            url = join(relative),
-            body = bytes.toRequestBody(mediaType),
+            url = targetUrl,
+            body = bodyFactory(),
             extraHeaders = headers,
         )
-        // 0.27.4：若因并发限流 / 不允许直接覆盖 / 父目录缺失返回 403/404/409/423，
-        // 先确保父目录存在、必要时清理旧锁/旧文件后退避重试一次
-        if (response.code in setOf(403, 404, 409, 423, 429)) {
+        if (response.code in setOf(403, 404, 409, 423, 429, 503)) {
             if (parent.isNotEmpty()) {
+                verifiedFolders.remove(parent)
                 runCatching { ensureFolder(parent) }
             }
-            if (response.code == 403 || response.code == 423) {
-                runCatching {
-                    execute(method = "DELETE", url = join(relative), body = null, extraHeaders = emptyMap())
-                }
-            }
-            runCatching { Thread.sleep(350L) }
+            runCatching { Thread.sleep(600L) }
             response = execute(
                 method = "PUT",
-                url = join(relative),
-                body = bytes.toRequestBody(mediaType),
+                url = targetUrl,
+                body = bodyFactory(),
                 extraHeaders = headers,
             )
         }
         if (response.code !in 200..299) {
             val hint = if (response.code == 403) {
-                "（服务器拒绝写入 $relative，请确认 WebDAV 账号有写入权限、地址包含 /dav/ 且未触发坚果云第三方应用密码限制）"
+                "（服务器拒绝写入 $relative，请检查权限、文件名或是否触发服务商限流）"
             } else {
                 ""
             }
@@ -204,10 +253,6 @@ internal class WebDavClient(
         }
     }
 
-    /**
-     * 真正用 PROPFIND 动词发送请求。OkHttp 的 method() 不会改写动词，
-     * body 会按 Content-Length 正常写出。
-     */
     private fun propfindCode(relative: String, depth: Int): Int {
         val body = PROPFIND_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType())
         val response = execute(
@@ -269,7 +314,6 @@ internal class WebDavClient(
 
     private fun suffix(body: String): String {
         val trimmed = body.trim()
-        // 不把原始 XML 错误文档展示给用户。
         if (trimmed.isEmpty() || trimmed.startsWith("<") || trimmed.startsWith("<?xml")) return ""
         val short = Redacting.message(
             Exception(trimmed.replace("\\s+".toRegex(), " ").take(160)),
@@ -289,8 +333,6 @@ internal class WebDavClient(
             var value = raw.trim()
             if (value.isEmpty()) throw SyncException("请填写 WebDAV 服务器地址")
             if (!value.contains("://")) value = "https://$value"
-            // 规范化路径：折叠重复斜杠、去掉点段、保证恰好一个结尾斜杠，
-            // 让 https://dav.jianguoyun.com/dav 与 …/dav/ 等价。
             val schemeEnd = value.indexOf("://") + 3
             val head = value.substring(0, schemeEnd)
             var tail = value.substring(schemeEnd).replace(Regex("/{2,}"), "/")

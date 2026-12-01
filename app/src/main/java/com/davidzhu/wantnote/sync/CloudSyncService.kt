@@ -136,20 +136,36 @@ class CloudSyncService(
             backend.ensureAppFolder()
             onProgress(0.15f, "正在整理本地笔记与配置快照…")
             val snapshot = exportSnapshot()
+            val remoteMediaSizes = runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
+            val remoteFontSizes = runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
             val totalFiles = (snapshot.attachments.size + snapshot.fonts.size).coerceAtLeast(1)
             var doneFiles = 0
             snapshot.attachments.forEach { item ->
                 val file = media.fileFor(item.relativePath)
-                if (file.exists()) {
-                    backend.putFile("wantnote/${item.relativePath}", file)
+                if (file.exists() && file.length() > 0L) {
+                    val remoteSize = remoteMediaSizes[file.name]
+                    if (remoteSize == null || remoteSize != file.length()) {
+                        runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
+                            .onFailure { err ->
+                                val msg = err.message.orEmpty()
+                                if ("403" !in msg && "400" !in msg) throw err
+                            }
+                    }
                 }
                 doneFiles += 1
                 onProgress(0.15f + 0.7f * (doneFiles.toFloat() / totalFiles), "正在上传附件 ($doneFiles/$totalFiles)…")
             }
             snapshot.fonts.forEach { item ->
                 val file = media.fileFor(item.relativePath)
-                if (file.exists()) {
-                    backend.putFile("wantnote/${item.relativePath}", file)
+                if (file.exists() && file.length() > 0L) {
+                    val remoteSize = remoteFontSizes[file.name]
+                    if (remoteSize == null || remoteSize != file.length()) {
+                        runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
+                            .onFailure { err ->
+                                val msg = err.message.orEmpty()
+                                if ("403" !in msg && "400" !in msg) throw err
+                            }
+                    }
                 }
                 doneFiles += 1
                 onProgress(0.15f + 0.7f * (doneFiles.toFloat() / totalFiles), "正在上传字体 ($doneFiles/$totalFiles)…")
@@ -466,6 +482,7 @@ private interface RemoteBackend {
     fun putJsonFile(relative: String, file: File) = putFile(relative, file)
     fun getText(relative: String): String
     fun getFile(relative: String, dest: File)
+    fun listFileSizes(folderRelative: String): Map<String, Long> = emptyMap()
 }
 
 private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
@@ -480,6 +497,7 @@ private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
     override fun putJsonFile(relative: String, file: File) = client.putJsonFile(relative, file)
     override fun getText(relative: String): String = client.getText(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
+    override fun listFileSizes(folderRelative: String): Map<String, Long> = client.listFileSizes(folderRelative)
 }
 
 private class S3Backend(private val client: S3Client) : RemoteBackend {

@@ -23,6 +23,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.BufferedWriter
+import java.io.OutputStreamWriter
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -137,9 +139,53 @@ class BackupService(
                     zip.closeEntry()
                 }
 
+                fun <T> putStreamedJsonArray(name: String, items: List<T>, toJsonObj: (T) -> JSONObject) {
+                    zip.putNextEntry(ZipEntry(name))
+                    val writer = BufferedWriter(OutputStreamWriter(zip, StandardCharsets.UTF_8), 64 * 1024)
+                    writer.write("[")
+                    items.forEachIndexed { idx, item ->
+                        if (idx > 0) writer.write(",")
+                        writer.write(toJsonObj(item).toString())
+                    }
+                    writer.write("]")
+                    writer.flush()
+                    zip.closeEntry()
+                }
+
+                val boxNameById = allBoxes.associate { it.id to it.name }
                 putBytes(BackupManifest.MANIFEST_ENTRY, manifest.toText())
-                putBytes("data/notes.json", notesToJson(allNotes, allBoxes))
-                putBytes("data/blocks.json", blocksToJson(allBlocks))
+                putStreamedJsonArray("data/notes.json", allNotes) { note ->
+                    JSONObject()
+                        .put("id", note.id)
+                        .put("title", note.title)
+                        .put("body", note.body)
+                        .put("createdAt", note.createdAt)
+                        .put("updatedAt", note.updatedAt)
+                        .put("mdPath", note.mdPath)
+                        .put("boxId", note.boxId)
+                        .put("boxName", boxNameById[note.boxId].orEmpty())
+                        .put("locationName", note.locationName)
+                        .put("locationAddress", note.locationAddress)
+                        .put("locationLat", note.locationLat)
+                        .put("locationLng", note.locationLng)
+                        .put("pinned", note.pinned)
+                        .put("starred", note.starred)
+                        .put("reviewed", note.reviewed)
+                        .put("backgroundPattern", note.backgroundPattern)
+                }
+                putStreamedJsonArray("data/blocks.json", allBlocks) { block ->
+                    JSONObject()
+                        .put("id", block.id)
+                        .put("noteId", block.noteId)
+                        .put("type", block.type)
+                        .put("text", block.text)
+                        .put("indent", block.indent)
+                        .put("checked", block.checked)
+                        .put("fontSize", block.fontSize)
+                        .put("mediaPath", block.mediaPath)
+                        .put("sortOrder", block.sortOrder)
+                        .put("headingLevel", block.headingLevel)
+                }
                 putBytes("data/tags.json", tagsToJson(allTags))
                 putBytes("data/note_tags.json", refsToJson(refs))
                 putBytes("data/note_links.json", linksToJson(allLinks))
@@ -391,7 +437,8 @@ class BackupService(
                 JSONObject()
                     .put("id", box.id)
                     .put("name", box.name)
-                    .put("createdAt", box.createdAt),
+                    .put("createdAt", box.createdAt)
+                    .put("backgroundPattern", box.backgroundPattern),
             )
         }
     }.toString()
@@ -594,6 +641,7 @@ class BackupService(
                 id = obj.getString("id"),
                 name = obj.optString("name"),
                 createdAt = obj.optLong("createdAt"),
+                backgroundPattern = obj.optString("backgroundPattern", ""),
             )
         }
 

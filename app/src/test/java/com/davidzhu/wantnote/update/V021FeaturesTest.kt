@@ -30,13 +30,13 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 17)
-        assertEquals("0.27.4", releases.first().version)
+        assertEquals("0.28.0", releases.first().version)
         assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.27.4"))
-        assertTrue(md.contains("WebDAV"))
+        assertTrue(md.startsWith("## 0.28.0"))
+        assertTrue(md.contains("流式"))
     }
 
     @Test

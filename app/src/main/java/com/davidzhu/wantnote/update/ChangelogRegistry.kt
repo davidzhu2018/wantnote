@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.28.0",
+            date = "2026-11-30",
+            items = listOf(
+                "紧急修复本地备份 OOM 崩溃：notes.json 与 blocks.json 等全部表数据改用流式逐条写入 ZIP，避免大笔记库一次性分配数十 MB 内存导致 Failed to allocate 崩溃",
+                "彻底修复 WebDAV 上传报 HTTP 403 问题：缓存目录校验避免重复 PROPFIND 触发限流，改回零拷贝流式文件上传，并通过单次 Depth:1 列表实现增量跳过远端已有附件及单文件 403 容错",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.27.4",
             date = "2026-11-30",
             items = listOf(

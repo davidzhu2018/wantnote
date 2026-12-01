@@ -2,6 +2,10 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.28.0
+- 紧急修复本地备份 OOM 崩溃：notes.json 与 blocks.json 等全部表数据改用流式逐条写入 ZIP，避免大笔记库一次性分配数十 MB 内存导致 Failed to allocate 崩溃
+- 彻底修复 WebDAV 上传报 HTTP 403 问题：缓存目录校验避免重复 PROPFIND 触发限流，改回零拷贝流式文件上传，并通过单次 Depth:1 列表实现增量跳过远端已有附件及单文件 403 容错
+
 ## 0.27.4
 - 紧急修复 WebDAV 云同步上传报 HTTP 403 的问题：创建目录前先 PROPFIND 查重避免已有目录 MKCOL 返回 403，对含中文/空格的附件路径做 RFC 3986 编码，上传自动确保父目录存在、携带 Overwrite: T 并对 403/423/429 自动重试
 
