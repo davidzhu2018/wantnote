@@ -109,6 +109,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -196,6 +197,12 @@ fun EditorScreen(
     var showAdvancedMenu by remember { mutableStateOf(false) }
     var sourceText by remember { mutableStateOf(TextFieldValue("")) }
     var focusedId by remember { mutableStateOf<String?>(null) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedBlockIds by remember { mutableStateOf(setOf<String>()) }
+    var blockMenuOpen by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
+
+
     var pendingFocusId by remember { mutableStateOf<String?>(null) }
     var focusRequestToken by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
@@ -655,12 +662,69 @@ fun EditorScreen(
             )
             fields[previous.id] = TextFieldValue(mergedText, TextRange(caret))
             fields.remove(current.id)
-            focusedId = previous.id
+            requestFocusForBlock(previous.id)
         } else {
+            val textPrev = blocks.take(index).lastOrNull {
+                !it.isMedia && it.blockType != BlockType.DIVIDER && it.blockType != BlockType.TABLE
+            }
             updateBlocks(blocks.filterIndexed { i, _ -> i != index })
             fields.remove(current.id)
-            focusedId = previous.id
+            if (textPrev != null) {
+                fields[textPrev.id] = TextFieldValue(textPrev.text, TextRange(textPrev.text.length))
+                requestFocusForBlock(textPrev.id)
+            } else {
+                focusedId = previous.id
+            }
         }
+    }
+
+    fun toggleBlockSelect(id: String) {
+        selectedBlockIds = if (id in selectedBlockIds) selectedBlockIds - id else selectedBlockIds + id
+    }
+
+    fun selectRangeTo(targetId: String) {
+        val targetIdx = blocks.indexOfFirst { it.id == targetId }
+        val anchorIdx = blocks.indexOfFirst { it.id in selectedBlockIds }
+        if (targetIdx < 0) return
+        if (anchorIdx < 0) {
+            selectedBlockIds = setOf(targetId)
+        } else {
+            val lo = minOf(anchorIdx, targetIdx)
+            val hi = maxOf(anchorIdx, targetIdx)
+            selectedBlockIds = selectedBlockIds + blocks.subList(lo, hi + 1).map { it.id }
+        }
+    }
+
+    fun copySelectedLines() {
+        val chosen = blocks.filter { it.id in selectedBlockIds }
+        if (chosen.isEmpty()) return
+        val text = chosen.joinToString("\n") { b ->
+            when {
+                b.isMedia && b.mediaPath.isNotBlank() -> b.mediaPath
+                else -> b.text
+            }
+        }
+        clipboardManager.setText(AnnotatedString(text))
+        multiSelectMode = false
+        selectedBlockIds = emptySet()
+        scope.launch { snackbar.showSnackbar("已复制 ${chosen.size} 行内容") }
+    }
+
+    fun deleteSelectedLines() {
+        val count = selectedBlockIds.size
+        if (count == 0) return
+        val remaining = blocks.filterNot { it.id in selectedBlockIds }
+        selectedBlockIds.forEach { fields.remove(it) }
+        val next = if (remaining.isEmpty()) {
+            listOf(newBlock(BlockType.PARAGRAPH))
+        } else {
+            remaining
+        }
+        updateBlocks(next)
+        multiSelectMode = false
+        selectedBlockIds = emptySet()
+        next.firstOrNull()?.let { requestFocusForBlock(it.id) }
+        scope.launch { snackbar.showSnackbar("已删除 $count 行") }
     }
 
     fun onTextChanged(block: NoteBlock, incoming: TextFieldValue) {
@@ -1249,6 +1313,11 @@ fun EditorScreen(
                 onFile = {
                     filePicker.launch(arrayOf("*/*"))
                 },
+                multiSelectMode = multiSelectMode,
+                onToggleMultiSelect = {
+                    multiSelectMode = !multiSelectMode
+                    if (!multiSelectMode) selectedBlockIds = emptySet()
+                },
             )
         },
     ) { padding ->
@@ -1353,6 +1422,41 @@ fun EditorScreen(
                             .weight(1f),
                     )
                 } else {
+                    if (multiSelectMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "已选 ${selectedBlockIds.size} 行（长按行可弹出操作）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                WantTextButton(onClick = {
+                                    selectedBlockIds = blocks.map { it.id }.toSet()
+                                }) { Text("全选") }
+                                WantTextButton(
+                                    onClick = { copySelectedLines() },
+                                    enabled = selectedBlockIds.isNotEmpty(),
+                                ) { Text("复制") }
+                                WantTextButton(
+                                    onClick = { deleteSelectedLines() },
+                                    enabled = selectedBlockIds.isNotEmpty(),
+                                ) { Text("删除") }
+                                WantTextButton(onClick = {
+                                    multiSelectMode = false
+                                    selectedBlockIds = emptySet()
+                                }) { Text("取消") }
+                            }
+                        }
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -1384,6 +1488,20 @@ fun EditorScreen(
                                 onOpenVideo = { path ->
                                     openAttachment(path)
                                 },
+                                multiSelectMode = multiSelectMode,
+                                selected = block.id in selectedBlockIds,
+                                onToggleSelect = { toggleBlockSelect(block.id) },
+                                onLongPressBlock = {
+                                    if (!multiSelectMode) {
+                                        multiSelectMode = true
+                                        selectedBlockIds = setOf(block.id)
+                                    } else {
+                                        if (block.id !in selectedBlockIds) {
+                                            selectRangeTo(block.id)
+                                        }
+                                        blockMenuOpen = true
+                                    }
+                                },
                             )
                         }
                     }
@@ -1402,6 +1520,43 @@ fun EditorScreen(
             }
         }
         }
+    }
+
+    if (blockMenuOpen && multiSelectMode) {
+        WantAlertDialog(
+            onDismissRequest = { blockMenuOpen = false },
+            title = { Text("多行操作（已选 ${selectedBlockIds.size} 行）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WantTextButton(
+                        onClick = {
+                            blockMenuOpen = false
+                            copySelectedLines()
+                        },
+                        enabled = selectedBlockIds.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("复制选中内容") }
+                    WantTextButton(
+                        onClick = {
+                            blockMenuOpen = false
+                            deleteSelectedLines()
+                        },
+                        enabled = selectedBlockIds.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("删除选中行") }
+                    WantTextButton(
+                        onClick = {
+                            selectedBlockIds = blocks.map { it.id }.toSet()
+                            blockMenuOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("全选所有行") }
+                }
+            },
+            confirmButton = {
+                WantTextButton(onClick = { blockMenuOpen = false }) { Text("关闭") }
+            },
+        )
     }
 
     if (showLinkPicker) {

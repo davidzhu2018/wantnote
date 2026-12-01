@@ -49,7 +49,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.platform.LocalContext
 import com.davidzhu.wantnote.sync.AutoCloudSyncConfig
 import com.davidzhu.wantnote.sync.AutoCloudSyncStore
+import com.davidzhu.wantnote.data.Dates
 import com.davidzhu.wantnote.sync.CloudSyncCoordinator
+import com.davidzhu.wantnote.sync.CloudSyncHistoryStore
 import com.davidzhu.wantnote.ui.components.WantSwitch
 import com.davidzhu.wantnote.ui.LocalBackup
 import com.davidzhu.wantnote.ui.LocalSettings
@@ -532,6 +534,105 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                         },
                     )
                 }
+            }
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        SectionTitle("同步历史记录")
+        run {
+            val ctx = LocalContext.current
+            val historyStore = remember(ctx) { CloudSyncHistoryStore(ctx) }
+            val records by historyStore.recordsFlow.collectAsStateWithLifecycle()
+            var showAllHistory by remember { mutableStateOf(false) }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (records.isEmpty()) "暂无云同步历史记录" else "最近 ${minOf(records.size, 5)} 条（共 ${records.size} 条）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (records.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            WantTextButton(onClick = { showAllHistory = true }) { Text("查看全部") }
+                            WantTextButton(onClick = { historyStore.clear() }) { Text("清空") }
+                        }
+                    }
+                }
+                records.take(5).forEach { rec ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${rec.direction} · ${if (rec.success) "成功" else "失败"} · 耗时 ${CloudSyncHistoryStore.formatDuration(rec.durationMs)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (rec.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = Dates.formatTimestamp(rec.startedAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (rec.summary.isNotBlank()) {
+                            Text(
+                                text = rec.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (rec.resultMessage.isNotBlank()) {
+                            Text(
+                                text = rec.resultMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showAllHistory) {
+                WantAlertDialog(
+                    onDismissRequest = { showAllHistory = false },
+                    title = { Text("云同步历史记录（${records.size} 条）") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            records.forEach { rec ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${Dates.formatTimestamp(rec.startedAt)} · ${rec.direction} · ${if (rec.success) "成功" else "失败"} · ${CloudSyncHistoryStore.formatDuration(rec.durationMs)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (rec.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    )
+                                    if (rec.summary.isNotBlank()) {
+                                        Text(rec.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (rec.resultMessage.isNotBlank()) {
+                                        Text(rec.resultMessage, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        WantTextButton(onClick = { showAllHistory = false }) { Text("关闭") }
+                    },
+                )
             }
         }
         Spacer(modifier = Modifier.height(24.dp))

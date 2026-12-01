@@ -716,4 +716,34 @@ class V025FeaturesTest {
             client.join("wantnote/media/"),
         )
     }
+
+    @Test
+    fun v0281_cloudSyncHistoryCodecAndDurationFormat() {
+        val items = listOf(
+            com.davidzhu.wantnote.sync.CloudSyncHistoryRecord(
+                startedAt = 1733000000000L,
+                direction = "上传",
+                summary = "笔记 10 篇 · 卡片盒 2 个 · 附件 5 个",
+                success = true,
+                resultMessage = "已上传",
+                durationMs = 1540L,
+            ),
+            com.davidzhu.wantnote.sync.CloudSyncHistoryRecord(
+                startedAt = 1732999000000L,
+                direction = "下载",
+                summary = "云端快照",
+                success = false,
+                resultMessage = "网络超时",
+                durationMs = 420L,
+            ),
+        )
+        val encoded = com.davidzhu.wantnote.sync.CloudSyncHistoryStore.encodeRecordsJson(items)
+        val decoded = com.davidzhu.wantnote.sync.CloudSyncHistoryStore.parseRecordsJson(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("上传", decoded[0].direction)
+        assertEquals(1540L, decoded[0].durationMs)
+        assertTrue(!decoded[1].success)
+        assertEquals("420ms", com.davidzhu.wantnote.sync.CloudSyncHistoryStore.formatDuration(420L))
+        assertEquals("1.5s", com.davidzhu.wantnote.sync.CloudSyncHistoryStore.formatDuration(1540L))
+    }
 }

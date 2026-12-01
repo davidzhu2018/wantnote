@@ -99,6 +99,9 @@ object CloudSyncCoordinator {
     private val _lastStatus = MutableStateFlow<String?>(null)
     val lastStatus: StateFlow<String?> = _lastStatus.asStateFlow()
 
+    private val _syncProgress = MutableStateFlow<Pair<Float, String>?>(null)
+    val syncProgress: StateFlow<Pair<Float, String>?> = _syncProgress.asStateFlow()
+
     private const val WORK_NAME = "wantnote_periodic_cloud_sync"
 
     /** 按当前配置调度或取消 WorkManager 周期同步任务。 */
@@ -141,6 +144,7 @@ object CloudSyncCoordinator {
         val store = AutoCloudSyncStore(context)
         if (!syncMutex.tryLock()) return@withContext "云同步正在进行中…"
         _isSyncing.value = true
+        _syncProgress.value = 0.05f to "正在检测云端变更…"
         try {
             var downloaded = false
             var uploaded = false
@@ -150,7 +154,7 @@ object CloudSyncCoordinator {
                 val remoteTs = runCatching { sync.fetchRemoteManifestTimestamp() }.getOrNull()
                 val lastKnownRemote = store.lastKnownRemoteExportedAt()
                 if (remoteTs != null && remoteTs > 0L && remoteTs > lastKnownRemote) {
-                    val dlRes = sync.download()
+                    val dlRes = sync.download { p, stage -> _syncProgress.value = p to stage }
                     if (dlRes.isSuccess) {
                         downloaded = true
                         store.setLastKnownRemoteExportedAt(remoteTs)
@@ -165,7 +169,7 @@ object CloudSyncCoordinator {
 
             val lastSyncedLocal = store.lastSyncedLocalUpdatedAt()
             if (latestLocalUpdatedAt > 0L && latestLocalUpdatedAt > lastSyncedLocal) {
-                val upRes = sync.upload()
+                val upRes = sync.upload { p, stage -> _syncProgress.value = p to stage }
                 if (upRes.isSuccess) {
                     uploaded = true
                     store.setLastSyncedLocalUpdatedAt(latestLocalUpdatedAt)
@@ -188,6 +192,7 @@ object CloudSyncCoordinator {
             _lastStatus.value = summary
             summary
         } finally {
+            _syncProgress.value = null
             _isSyncing.value = false
             syncMutex.unlock()
         }

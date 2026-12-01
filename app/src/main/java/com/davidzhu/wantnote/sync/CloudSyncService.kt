@@ -128,14 +128,17 @@ class CloudSyncService(
     suspend fun upload(
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        var contentSummary = "本地快照"
         val settings = resolvedSettings()
-        runCatching {
+        val result = runCatching {
             onProgress(0.05f, "正在连接云端存储…")
             validate(settings)
             val backend = clientFor(settings)
             backend.ensureAppFolder()
             onProgress(0.15f, "正在整理本地笔记与配置快照…")
             val snapshot = exportSnapshot()
+            contentSummary = "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 附件 ${snapshot.attachments.size} 个 · 字体 ${snapshot.fonts.size} 个" 
             val remoteMediaSizes = runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
             val remoteFontSizes = runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
             val totalFiles = (snapshot.attachments.size + snapshot.fonts.size).coerceAtLeast(1)
@@ -183,19 +186,35 @@ class CloudSyncService(
         }.recoverCatching { error ->
             throw SyncException(safe(error, settings))
         }
+        context?.let { ctx ->
+            CloudSyncHistoryStore(ctx).record(
+                CloudSyncHistoryRecord(
+                    startedAt = startedAt,
+                    direction = "上传",
+                    summary = contentSummary,
+                    success = result.isSuccess,
+                    resultMessage = result.getOrElse { it.message ?: "上传失败" },
+                    durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L),
+                ),
+            )
+        }
+        result
     }
 
     suspend fun download(
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        var contentSummary = "云端快照"
         val settings = resolvedSettings()
-        runCatching {
+        val result = runCatching {
             onProgress(0.08f, "正在连接云端读取清单…")
             validate(settings)
             val backend = clientFor(settings)
             val text = backend.getText("wantnote/manifest.json")
             onProgress(0.2f, "正在解析云端快照…")
             val snapshot = SyncSnapshot.fromJson(text)
+            contentSummary = "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 附件 ${snapshot.attachments.size} 个" 
 
             // 1. 先合并/创建远端卡片盒，建立 remoteBoxId -> localBoxId 映射。
             val boxIdMap = mutableMapOf<String, String>()
@@ -342,6 +361,19 @@ class CloudSyncService(
         }.recoverCatching { error ->
             throw SyncException(safe(error, settings))
         }
+            context?.let { ctx ->
+            CloudSyncHistoryStore(ctx).record(
+                CloudSyncHistoryRecord(
+                    startedAt = startedAt,
+                    direction = "下载",
+                    summary = contentSummary,
+                    success = result.isSuccess,
+                    resultMessage = result.getOrElse { it.message ?: "下载失败" },
+                    durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L),
+                ),
+            )
+        }
+        result
     }
 
     private suspend fun resolveMappedBoxId(

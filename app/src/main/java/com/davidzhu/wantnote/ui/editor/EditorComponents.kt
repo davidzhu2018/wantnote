@@ -7,7 +7,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.MotionPhotosOn
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.StrikethroughS
@@ -198,6 +201,7 @@ internal fun orderedNumber(blocks: List<NoteBlock>, index: Int): Int {
     return count
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun OutlineBlockRow(
     block: NoteBlock,
@@ -214,6 +218,10 @@ internal fun OutlineBlockRow(
     onCheckedChange: (Boolean) -> Unit,
     onBackspaceEmpty: () -> Unit,
     onOpenVideo: (String) -> Unit,
+    multiSelectMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onLongPressBlock: () -> Unit = {},
 ) {
     LaunchedEffect(shouldRequestFocus, focusRequestToken) {
         if (shouldRequestFocus) {
@@ -249,12 +257,30 @@ internal fun OutlineBlockRow(
             linkColor = linkColor,
         )
     }
+    val selectBg = if (multiSelectMode && selected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        Color.Transparent
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(selectBg)
+            .combinedClickable(
+                onClick = { if (multiSelectMode) onToggleSelect() },
+                onLongClick = { onLongPressBlock() },
+            )
             .padding(start = (block.indent * 20).dp),
         verticalAlignment = Alignment.Top,
     ) {
+        if (multiSelectMode) {
+            WantCheckbox(
+                checked = selected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+            )
+        }
         when (block.blockType) {
             BlockType.TASK -> {
                 WantCheckbox(
@@ -442,6 +468,8 @@ internal fun OutlineToolbar(
     onLivePhoto: () -> Unit = onImage,
     onVideo: () -> Unit,
     onFile: () -> Unit,
+    multiSelectMode: Boolean = false,
+    onToggleMultiSelect: () -> Unit = {},
 ) {
     var showHeadingMenu by remember { mutableStateOf(false) }
     Row(
@@ -516,6 +544,9 @@ internal fun OutlineToolbar(
         ToolButton("实况", Icons.Outlined.MotionPhotosOn, onLivePhoto)
         ToolButton("视频", Icons.Outlined.Videocam, onVideo)
         ToolButton("文件", Icons.Outlined.AttachFile, onFile)
+        if (!sourceMode) {
+            ToolButton(if (multiSelectMode) "完成多选" else "多选", Icons.Outlined.SelectAll, onToggleMultiSelect)
+        }
     }
 }
 

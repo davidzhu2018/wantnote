@@ -361,6 +361,16 @@ class AiService(
      * 只能返回候选名单里的名字（服务端校验），绝不在自动分配路径里新建
      * 卡片盒；模型认为没有合适的盒子时返回失败，由调用方提示用户手动选择。
      */
+    /** 0.28.1：长按「重新生成标题 / 重新生成标签」强制生成入口（不论原标题或标签是否为空）。 */
+    suspend fun suggestTitleAndTagsForced(noteId: String): Result<TitleTagSuggestion> {
+        val note = notes.getById(noteId) ?: return Result.failure(AiException("笔记不存在"))
+        val body = notes.loadContent(note)
+        if (body.isBlank() && note.title.isBlank()) {
+            return Result.failure(AiException("空笔记不会生成标题和标签"))
+        }
+        return generateTitleAndTags(note.title, body)
+    }
+
     suspend fun suggestExistingBox(noteId: String): Result<String> {
         val note = notes.getById(noteId) ?: return Result.failure(AiException("笔记不存在"))
         val body = notes.loadContent(note)

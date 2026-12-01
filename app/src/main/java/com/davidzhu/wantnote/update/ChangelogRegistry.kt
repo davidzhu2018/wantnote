@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.28.1",
+            date = "2026-12-01",
+            items = listOf(
+                "云同步新增「同步历史记录」：记录每次同步的开始时间、同步方向、内容统计、同步结果与耗时，支持查看全部与清空",
+                "首页点击云同步图标及下拉刷新时增加实时同步过程提示与百分比进度条",
+                "修复首页长按「重新生成标题」「重新生成标签」在原笔记已有内容时仍被拦截提示未自动生成的问题，现强制调用 AI 重新生成覆盖",
+                "修复编辑器空行按删除键光标跳到下一行的问题，现准确跳回上一行末尾；编辑器新增多行选择模式，支持长按多行进行复制与批量删除",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.28.0",
             date = "2026-11-30",
             items = listOf(

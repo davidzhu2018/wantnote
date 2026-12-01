@@ -169,6 +169,7 @@ fun HomeScreen(
     val effectiveUpdate = freshUpdate ?: availableUpdate
     val sync = LocalSync.current
     val isCloudSyncing by CloudSyncCoordinator.isSyncing.collectAsStateWithLifecycle()
+    val syncProgressState by CloudSyncCoordinator.syncProgress.collectAsStateWithLifecycle()
     var isPullRefreshing by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
@@ -417,6 +418,42 @@ fun HomeScreen(
                     }
                 }
 
+                syncProgressState?.let { (progress, stage) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stage.ifBlank { "正在云同步…" },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        WantLinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
                 if (busy && busyLabel.isNotBlank()) {
                     Column(
                         modifier = Modifier
@@ -594,7 +631,7 @@ fun HomeScreen(
         }
         busy = true
         scope.launch {
-            val message = ai.suggestFillTitleTags(id).fold(
+            val message = ai.suggestTitleAndTagsForced(id).fold(
                 onSuccess = { suggestion ->
                     val updated = if (wantTitle) {
                         repository.overwriteTitleAndTags(id, newTitle = suggestion.title)
