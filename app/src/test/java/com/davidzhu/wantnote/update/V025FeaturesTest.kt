@@ -670,8 +670,8 @@ class V025FeaturesTest {
         assertEquals(null, com.davidzhu.wantnote.ui.insights.REVIEW_BG_PRESETS.first().color)
 
         // 3. 卡片盒内置 20 张淡色调底纹 & NoteBox 默认字段
-        assertEquals(23, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.size)
-        assertEquals(23, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.id }.distinct().size)
+        assertEquals(35, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.size)
+        assertEquals(35, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.id }.distinct().size)
         val pat = com.davidzhu.wantnote.ui.components.BoxPatternCatalog.findBuiltin("builtin:01")
         assertTrue(pat != null && pat.name == "晨雾微蓝")
         assertTrue(com.davidzhu.wantnote.ui.components.BoxPatternCatalog.isCustomImage("media/custom_bg.jpg"))
@@ -941,5 +941,28 @@ class V025FeaturesTest {
         assertTrue(deltaPlan.hasChanges)
         assertEquals(1, deltaPlan.changedNoteCount)
         assertEquals(listOf(a2), deltaPlan.attachmentsToUpload)
+    }
+
+    @Test
+    fun v0293_newTwelveRichPastelPatterns_registeredWithDistinctTextures() {
+        val presets = com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS
+        assertEquals(35, presets.size)
+        val added = presets.filter { it.id.toInt() in 24..35 }
+        assertEquals(12, added.size)
+        assertEquals(12, added.map { it.texture }.distinct().size)
+        val names = added.map { it.name }.toSet()
+        assertTrue("青海波" in names)
+        assertTrue("麻叶纹" in names)
+        assertTrue("樱花信笺" in names)
+        assertTrue("古典欧花" in names)
+        assertTrue("水彩花环" in names)
+        assertTrue("金箔云母" in names)
+        assertTrue("竹叶清风" in names)
+        assertTrue("中式回纹" in names)
+        assertTrue("和纸胶带" in names)
+        assertTrue("蕾丝花边" in names)
+        assertTrue("星月夜笺" in names)
+        assertTrue("邮票齿孔" in names)
+        assertTrue(com.davidzhu.wantnote.ui.components.BoxPatternCatalog.findBuiltin("builtin:35") != null)
     }
 }

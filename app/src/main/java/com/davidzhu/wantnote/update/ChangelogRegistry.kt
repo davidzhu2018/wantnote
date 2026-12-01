@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.29.3",
+            date = "2026-12-01",
+            items = listOf(
+                "新增 12 套浅色调多花样底纹样式（内置底纹扩充至 35 套）：青海波、麻叶纹、樱花信笺、古典欧花、水彩花环、金箔云母、竹叶清风、中式回纹、和纸胶带、蕾丝花边、星月夜笺、邮票齿孔",
+                "搭建 Windows 桌面端基础架构（windows/ 独立 Compose Desktop 工程骨架、与 Android 互通的数据与云同步契约、Windows 目录规范及架构文档 docs/WINDOWS_ARCHITECTURE.md），为后续 Windows 版本迭代做好准备",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.29.2",
             date = "2026-12-01",
             items = listOf(

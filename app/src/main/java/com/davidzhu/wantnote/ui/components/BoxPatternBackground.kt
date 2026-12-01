@@ -58,13 +58,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.rotate
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class BoxTextureKind {
     WASH_SOFT,
     EMBOSSED,
     PARCHMENT,
     WOODGRAIN,
+    SEIGAIHA_WAVE,
+    ASANOHA_STAR,
+    SAKURA_PETALS,
+    VINTAGE_CORNER,
+    WATERCOLOR_BLOOM,
+    GOLD_FOIL_FLECK,
+    BAMBOO_LEAVES,
+    CHINESE_KEY_FRET,
+    WASHI_TAPE_CORNERS,
+    LACE_SCALLOP,
+    STAR_MOON_SKY,
+    POSTAGE_STAMP,
 }
 
 data class BuiltinBoxPattern(
@@ -109,6 +126,18 @@ object BoxPatternCatalog {
         BuiltinBoxPattern("21", "压纹纸", Color(0xFFF8F7F4), Color(0xFFEBE8E1), Color(0xFFCFCAC0), BoxTextureKind.EMBOSSED),
         BuiltinBoxPattern("22", "羊皮纸", Color(0xFFF9F2E2), Color(0xFFEDE0C4), Color(0xFFCBB68D), BoxTextureKind.PARCHMENT),
         BuiltinBoxPattern("23", "木纹纸", Color(0xFFF7F1E8), Color(0xFFEBDFCE), Color(0xFFC9B296), BoxTextureKind.WOODGRAIN),
+        BuiltinBoxPattern("24", "青海波", Color(0xFFF1F7FA), Color(0xFFDCEBF3), Color(0xFF9EC3D9), BoxTextureKind.SEIGAIHA_WAVE),
+        BuiltinBoxPattern("25", "麻叶纹", Color(0xFFF9F6F0), Color(0xFFEDE4D4), Color(0xFFCCB899), BoxTextureKind.ASANOHA_STAR),
+        BuiltinBoxPattern("26", "樱花信笺", Color(0xFFFEF4F7), Color(0xFFF9E0E8), Color(0xFFE4AFC0), BoxTextureKind.SAKURA_PETALS),
+        BuiltinBoxPattern("27", "古典欧花", Color(0xFFFCF8F0), Color(0xFFF2E7D3), Color(0xFFD3BC93), BoxTextureKind.VINTAGE_CORNER),
+        BuiltinBoxPattern("28", "水彩花环", Color(0xFFF8F4FC), Color(0xFFE6DCF5), Color(0xFFC1ACE0), BoxTextureKind.WATERCOLOR_BLOOM),
+        BuiltinBoxPattern("29", "金箔云母", Color(0xFFFCFBF7), Color(0xFFF4EFE1), Color(0xFFD8C28F), BoxTextureKind.GOLD_FOIL_FLECK),
+        BuiltinBoxPattern("30", "竹叶清风", Color(0xFFF2F9F3), Color(0xFFDCEDE0), Color(0xFF9EC4A8), BoxTextureKind.BAMBOO_LEAVES),
+        BuiltinBoxPattern("31", "中式回纹", Color(0xFFFAF6EE), Color(0xFFEFE5D2), Color(0xFFCBB692), BoxTextureKind.CHINESE_KEY_FRET),
+        BuiltinBoxPattern("32", "和纸胶带", Color(0xFFF9F5F0), Color(0xFFEFE6DC), Color(0xFFCDB9A5), BoxTextureKind.WASHI_TAPE_CORNERS),
+        BuiltinBoxPattern("33", "蕾丝花边", Color(0xFFFCF4F8), Color(0xFFF4E1EC), Color(0xFFD8AEC7), BoxTextureKind.LACE_SCALLOP),
+        BuiltinBoxPattern("34", "星月夜笺", Color(0xFFF3F5FC), Color(0xFFE0E5F8), Color(0xFFAAB7E4), BoxTextureKind.STAR_MOON_SKY),
+        BuiltinBoxPattern("35", "邮票齿孔", Color(0xFFFAF4EC), Color(0xFFEEE2D2), Color(0xFFC9B093), BoxTextureKind.POSTAGE_STAMP),
     )
 
     fun findBuiltin(pattern: String): BuiltinBoxPattern? {
@@ -285,6 +314,302 @@ private fun DrawScope.drawBuiltinPattern(
                 x += spacing
                 idx += 1
             }
+        }
+        BoxTextureKind.SEIGAIHA_WAVE -> {
+            // 24 青海波：顶部与底部柔和同心半圆水波纹（正中留白护眼）
+            val waveColor = if (isDark) preset.borderColor.copy(alpha = 0.16f) else preset.borderColor.copy(alpha = 0.34f)
+            val r = if (isFullPage) 18.dp.toPx() else 12.dp.toPx()
+            val stroke = Stroke(width = 0.85.dp.toPx())
+            fun drawWaveRow(centerY: Float, shiftX: Float) {
+                var cx = -r + shiftX
+                while (cx < size.width + r) {
+                    for (ring in 1..3) {
+                        val rr = r * ring / 3f
+                        drawArc(
+                            color = waveColor,
+                            startAngle = 180f,
+                            sweepAngle = 180f,
+                            useCenter = false,
+                            topLeft = Offset(cx - rr, centerY - rr),
+                            size = Size(rr * 2f, rr * 2f),
+                            style = stroke,
+                        )
+                    }
+                    cx += r * 2f
+                }
+            }
+            drawWaveRow(size.height - r * 0.15f, 0f)
+            drawWaveRow(size.height - r * 0.65f, r)
+            drawWaveRow(r * 1.15f, r * 0.5f)
+        }
+        BoxTextureKind.ASANOHA_STAR -> {
+            // 25 麻叶纹：四角精致六角几何星芒纹样
+            val lineColor = if (isDark) preset.borderColor.copy(alpha = 0.18f) else preset.borderColor.copy(alpha = 0.36f)
+            val radius = if (isFullPage) 22.dp.toPx() else 14.dp.toPx()
+            val pad = radius * 1.15f
+            val centers = listOf(
+                Offset(pad, pad),
+                Offset(size.width - pad, pad),
+                Offset(pad, size.height - pad),
+                Offset(size.width - pad, size.height - pad),
+            )
+            centers.forEach { c ->
+                val outer = List(6) { i ->
+                    val a = (i * 60.0 - 30.0) * PI / 180.0
+                    Offset(c.x + (radius * cos(a)).toFloat(), c.y + (radius * sin(a)).toFloat())
+                }
+                val inner = List(6) { i ->
+                    val a = (i * 60.0) * PI / 180.0
+                    Offset(c.x + (radius * 0.45f * cos(a)).toFloat(), c.y + (radius * 0.45f * sin(a)).toFloat())
+                }
+                for (i in 0 until 6) {
+                    drawLine(lineColor, c, outer[i], strokeWidth = 0.8.dp.toPx())
+                    drawLine(lineColor, outer[i], outer[(i + 1) % 6], strokeWidth = 0.75.dp.toPx())
+                    drawLine(lineColor, outer[i], inner[i], strokeWidth = 0.65.dp.toPx())
+                    drawLine(lineColor, outer[(i + 1) % 6], inner[i], strokeWidth = 0.65.dp.toPx())
+                }
+            }
+        }
+        BoxTextureKind.SAKURA_PETALS -> {
+            // 26 樱花信笺：四角淡雅五瓣樱花与飘落花瓣
+            val petalFill = if (isDark) preset.borderColor.copy(alpha = 0.14f) else preset.accentColor.copy(alpha = 0.65f)
+            val petalStroke = if (isDark) preset.borderColor.copy(alpha = 0.25f) else preset.borderColor.copy(alpha = 0.55f)
+            val r = if (isFullPage) 12.dp.toPx() else 8.dp.toPx()
+            fun drawBlossom(center: Offset, radius: Float) {
+                for (i in 0 until 5) {
+                    val angle = (i * 72.0 - 90.0) * PI / 180.0
+                    val pc = Offset(
+                        center.x + (radius * 0.62f * cos(angle)).toFloat(),
+                        center.y + (radius * 0.62f * sin(angle)).toFloat(),
+                    )
+                    drawCircle(color = petalFill, radius = radius * 0.48f, center = pc)
+                    drawCircle(color = petalStroke, radius = radius * 0.48f, center = pc, style = Stroke(width = 0.6.dp.toPx()))
+                }
+                drawCircle(color = petalStroke, radius = radius * 0.16f, center = center)
+            }
+            val m = if (isFullPage) 28.dp.toPx() else 18.dp.toPx()
+            drawBlossom(Offset(m, m), r)
+            drawBlossom(Offset(size.width - m, size.height - m), r)
+            drawBlossom(Offset(size.width - m * 1.15f, m * 0.9f), r * 0.72f)
+            drawBlossom(Offset(m * 1.15f, size.height - m * 0.9f), r * 0.72f)
+        }
+        BoxTextureKind.VINTAGE_CORNER -> {
+            // 27 古典欧花：四角对称欧式复古卷草角饰
+            val ornament = if (isDark) preset.borderColor.copy(alpha = 0.26f) else preset.borderColor.copy(alpha = 0.58f)
+            val pad = if (isFullPage) 16.dp.toPx() else 10.dp.toPx()
+            val span = if (isFullPage) 26.dp.toPx() else 16.dp.toPx()
+            val stroke = Stroke(width = 1.05.dp.toPx())
+            fun drawFlourish(ox: Float, oy: Float, dx: Float, dy: Float) {
+                val p1 = Path().apply {
+                    moveTo(ox, oy + dy * span)
+                    quadraticTo(ox, oy, ox + dx * span, oy)
+                }
+                drawPath(p1, color = ornament, style = stroke)
+                val p2 = Path().apply {
+                    moveTo(ox + dx * span * 0.25f, oy + dy * span * 0.85f)
+                    quadraticTo(ox + dx * span * 0.18f, oy + dy * span * 0.18f, ox + dx * span * 0.85f, oy + dy * span * 0.25f)
+                }
+                drawPath(p2, color = ornament.copy(alpha = ornament.alpha * 0.75f), style = Stroke(width = 0.8.dp.toPx()))
+                drawCircle(color = ornament, radius = 2.2.dp.toPx(), center = Offset(ox + dx * span * 0.36f, oy + dy * span * 0.36f))
+            }
+            drawFlourish(pad, pad, 1f, 1f)
+            drawFlourish(size.width - pad, pad, -1f, 1f)
+            drawFlourish(pad, size.height - pad, 1f, -1f)
+            drawFlourish(size.width - pad, size.height - pad, -1f, -1f)
+        }
+        BoxTextureKind.WATERCOLOR_BLOOM -> {
+            // 28 水彩花环：柔和多色水彩边角晕染（淡紫 + 淡桃 + 淡薄荷）
+            val a1 = if (isDark) 0.08f else 0.32f
+            val blobs = listOf(
+                Triple(Offset(size.width * 0.12f, size.height * 0.14f), Color(0xFFE7D3F7).copy(alpha = a1), 0.38f),
+                Triple(Offset(size.width * 0.88f, size.height * 0.18f), Color(0xFFFBD8E1).copy(alpha = a1), 0.34f),
+                Triple(Offset(size.width * 0.14f, size.height * 0.86f), Color(0xFFD2F0E8).copy(alpha = a1), 0.36f),
+                Triple(Offset(size.width * 0.86f, size.height * 0.84f), Color(0xFFFBE9CA).copy(alpha = a1), 0.38f),
+            )
+            val baseR = maxOf(size.width, size.height)
+            blobs.forEach { (center, color, factor) ->
+                val rad = baseR * factor
+                drawCircle(
+                    brush = Brush.radialGradient(listOf(color, Color.Transparent), center = center, radius = rad),
+                    radius = rad,
+                    center = center,
+                )
+            }
+        }
+        BoxTextureKind.GOLD_FOIL_FLECK -> {
+            // 29 金箔云母：边缘点缀日式金箔碎屑（避开正文正中区域）
+            val foil = if (isDark) Color(0xFFE2C887).copy(alpha = 0.22f) else Color(0xFFDAB96B).copy(alpha = 0.42f)
+            val spots = listOf(
+                Triple(0.08f, 0.10f, 5.5f), Triple(0.16f, 0.06f, 3.5f), Triple(0.91f, 0.11f, 6.0f),
+                Triple(0.84f, 0.07f, 3.8f), Triple(0.07f, 0.89f, 5.2f), Triple(0.15f, 0.93f, 4.0f),
+                Triple(0.92f, 0.88f, 6.2f), Triple(0.85f, 0.94f, 3.6f), Triple(0.05f, 0.46f, 3.4f),
+                Triple(0.95f, 0.54f, 3.8f), Triple(0.48f, 0.05f, 3.2f), Triple(0.54f, 0.95f, 3.4f),
+            )
+            val scale = if (isFullPage) 1.35f else 0.95f
+            spots.forEachIndexed { idx, (fx, fy, sz) ->
+                val cx = size.width * fx
+                val cy = size.height * fy
+                val side = (sz * scale).dp.toPx()
+                rotate(degrees = (idx * 29f) % 90f, pivot = Offset(cx, cy)) {
+                    drawRoundRect(
+                        color = foil,
+                        topLeft = Offset(cx - side * 0.6f, cy - side * 0.35f),
+                        size = Size(side * 1.2f, side * 0.7f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                    )
+                }
+            }
+        }
+        BoxTextureKind.BAMBOO_LEAVES -> {
+            // 30 竹叶清风：右上与左下淡雅水墨竹枝与竹叶
+            val leafColor = if (isDark) preset.borderColor.copy(alpha = 0.20f) else preset.borderColor.copy(alpha = 0.42f)
+            val stemStroke = Stroke(width = 1.1.dp.toPx())
+            val unit = if (isFullPage) 26.dp.toPx() else 16.dp.toPx()
+            fun drawLeaf(anchor: Offset, angleDeg: Float, len: Float) {
+                rotate(degrees = angleDeg, pivot = anchor) {
+                    val lp = Path().apply {
+                        moveTo(anchor.x, anchor.y)
+                        quadraticTo(anchor.x + len * 0.45f, anchor.y - len * 0.22f, anchor.x + len, anchor.y)
+                        quadraticTo(anchor.x + len * 0.45f, anchor.y + len * 0.22f, anchor.x, anchor.y)
+                        close()
+                    }
+                    drawPath(lp, color = leafColor)
+                }
+            }
+            // 右上角竹枝
+            val trStart = Offset(size.width - unit * 0.4f, unit * 0.2f)
+            val trMid = Offset(size.width - unit * 1.2f, unit * 1.1f)
+            drawLine(leafColor, trStart, trMid, strokeWidth = stemStroke.width)
+            drawLeaf(trMid, 155f, unit * 0.95f)
+            drawLeaf(trMid, 120f, unit * 0.82f)
+            drawLeaf(trMid, 195f, unit * 0.75f)
+            // 左下角竹枝
+            val blStart = Offset(unit * 0.4f, size.height - unit * 0.2f)
+            val blMid = Offset(unit * 1.2f, size.height - unit * 1.1f)
+            drawLine(leafColor, blStart, blMid, strokeWidth = stemStroke.width)
+            drawLeaf(blMid, -25f, unit * 0.95f)
+            drawLeaf(blMid, -60f, unit * 0.82f)
+            drawLeaf(blMid, 15f, unit * 0.75f)
+        }
+        BoxTextureKind.CHINESE_KEY_FRET -> {
+            // 31 中式回纹：四角回字拐角装饰
+            val fretColor = if (isDark) preset.borderColor.copy(alpha = 0.28f) else preset.borderColor.copy(alpha = 0.62f)
+            val pad = if (isFullPage) 15.dp.toPx() else 10.dp.toPx()
+            val step = if (isFullPage) 7.dp.toPx() else 4.5.dp.toPx()
+            val stroke = Stroke(width = 1.1.dp.toPx())
+            fun drawFretCorner(ox: Float, oy: Float, dx: Float, dy: Float) {
+                val path = Path().apply {
+                    moveTo(ox + dx * step * 3f, oy)
+                    lineTo(ox, oy)
+                    lineTo(ox, oy + dy * step * 3f)
+                    lineTo(ox + dx * step * 2f, oy + dy * step * 3f)
+                    lineTo(ox + dx * step * 2f, oy + dy * step * 1.2f)
+                    lineTo(ox + dx * step * 1.1f, oy + dy * step * 1.2f)
+                    lineTo(ox + dx * step * 1.1f, oy + dy * step * 2f)
+                }
+                drawPath(path, color = fretColor, style = stroke)
+            }
+            drawFretCorner(pad, pad, 1f, 1f)
+            drawFretCorner(size.width - pad, pad, -1f, 1f)
+            drawFretCorner(pad, size.height - pad, 1f, -1f)
+            drawFretCorner(size.width - pad, size.height - pad, -1f, -1f)
+        }
+        BoxTextureKind.WASHI_TAPE_CORNERS -> {
+            // 32 和纸胶带：左上与右下对角半透明手账和纸胶带贴纸
+            val tapeA = if (isDark) Color(0xFFD8B89C).copy(alpha = 0.22f) else Color(0xFFE7C8AE).copy(alpha = 0.52f)
+            val tapeB = if (isDark) Color(0xFFB5CDBB).copy(alpha = 0.22f) else Color(0xFFC8E0CE).copy(alpha = 0.52f)
+            val tw = if (isFullPage) 48.dp.toPx() else 30.dp.toPx()
+            val th = if (isFullPage) 14.dp.toPx() else 9.dp.toPx()
+            rotate(degrees = -35f, pivot = Offset(tw * 0.45f, tw * 0.45f)) {
+                drawRect(color = tapeA, topLeft = Offset(-tw * 0.1f, tw * 0.25f), size = Size(tw, th))
+            }
+            rotate(degrees = -35f, pivot = Offset(size.width - tw * 0.45f, size.height - tw * 0.45f)) {
+                drawRect(
+                    color = tapeB,
+                    topLeft = Offset(size.width - tw * 0.9f, size.height - tw * 0.55f),
+                    size = Size(tw, th),
+                )
+            }
+        }
+        BoxTextureKind.LACE_SCALLOP -> {
+            // 33 蕾丝花边：顶部与底部连续精致圆弧扇贝蕾丝边
+            val laceColor = if (isDark) preset.borderColor.copy(alpha = 0.24f) else preset.borderColor.copy(alpha = 0.52f)
+            val inset = if (isFullPage) 13.dp.toPx() else 8.dp.toPx()
+            val d = if (isFullPage) 14.dp.toPx() else 10.dp.toPx()
+            val stroke = Stroke(width = 0.9.dp.toPx())
+            var x = inset + d * 0.5f
+            while (x + d <= size.width - inset) {
+                drawArc(
+                    color = laceColor,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(x, inset - d * 0.35f),
+                    size = Size(d, d * 0.7f),
+                    style = stroke,
+                )
+                drawArc(
+                    color = laceColor,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(x, size.height - inset - d * 0.35f),
+                    size = Size(d, d * 0.7f),
+                    style = stroke,
+                )
+                x += d
+            }
+        }
+        BoxTextureKind.STAR_MOON_SKY -> {
+            // 34 星月夜笺：右上淡雅新月与四角细线星芒
+            val skyColor = if (isDark) preset.borderColor.copy(alpha = 0.28f) else preset.borderColor.copy(alpha = 0.56f)
+            val m = if (isFullPage) 26.dp.toPx() else 16.dp.toPx()
+            val moonR = if (isFullPage) 9.dp.toPx() else 6.dp.toPx()
+            // 右上新月轮廓
+            val moonCenter = Offset(size.width - m, m)
+            drawArc(
+                color = skyColor,
+                startAngle = 30f,
+                sweepAngle = 250f,
+                useCenter = false,
+                topLeft = Offset(moonCenter.x - moonR, moonCenter.y - moonR),
+                size = Size(moonR * 2f, moonR * 2f),
+                style = Stroke(width = 1.2.dp.toPx()),
+            )
+            // 四角细线四角星
+            fun drawSparkle(c: Offset, rad: Float) {
+                drawLine(skyColor, Offset(c.x - rad, c.y), Offset(c.x + rad, c.y), strokeWidth = 0.85.dp.toPx())
+                drawLine(skyColor, Offset(c.x, c.y - rad), Offset(c.x, c.y + rad), strokeWidth = 0.85.dp.toPx())
+            }
+            val sr = if (isFullPage) 5.5.dp.toPx() else 3.8.dp.toPx()
+            drawSparkle(Offset(m, m), sr)
+            drawSparkle(Offset(m * 1.45f, m * 0.7f), sr * 0.55f)
+            drawSparkle(Offset(m, size.height - m), sr * 0.85f)
+            drawSparkle(Offset(size.width - m, size.height - m), sr)
+        }
+        BoxTextureKind.POSTAGE_STAMP -> {
+            // 35 邮票齿孔：复古虚线齿孔内框 + 右上角极淡圆邮戳
+            val stampColor = if (isDark) preset.borderColor.copy(alpha = 0.26f) else preset.borderColor.copy(alpha = 0.58f)
+            val pad = if (isFullPage) 15.dp.toPx() else 10.dp.toPx()
+            if (size.width > pad * 3f && size.height > pad * 3f) {
+                drawRoundRect(
+                    color = stampColor,
+                    topLeft = Offset(pad, pad),
+                    size = Size(size.width - pad * 2f, size.height - pad * 2f),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    style = Stroke(
+                        width = 1.1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f),
+                    ),
+                )
+            }
+            val r = if (isFullPage) 11.dp.toPx() else 7.dp.toPx()
+            val cx = size.width - pad - r * 1.3f
+            val cy = pad + r * 1.3f
+            drawCircle(color = stampColor.copy(alpha = stampColor.alpha * 0.65f), radius = r, center = Offset(cx, cy), style = Stroke(width = 0.9.dp.toPx()))
+            drawCircle(color = stampColor.copy(alpha = stampColor.alpha * 0.45f), radius = r * 0.72f, center = Offset(cx, cy), style = Stroke(width = 0.6.dp.toPx()))
+            drawLine(stampColor.copy(alpha = stampColor.alpha * 0.5f), Offset(cx - r * 1.4f, cy - r * 0.2f), Offset(cx - r * 0.3f, cy - r * 0.2f), strokeWidth = 0.7.dp.toPx())
+            drawLine(stampColor.copy(alpha = stampColor.alpha * 0.5f), Offset(cx - r * 1.3f, cy + r * 0.2f), Offset(cx - r * 0.2f, cy + r * 0.2f), strokeWidth = 0.7.dp.toPx())
         }
     }
 
