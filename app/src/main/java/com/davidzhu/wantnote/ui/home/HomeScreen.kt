@@ -72,6 +72,8 @@ import com.davidzhu.wantnote.ui.LocalDinox
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.LocalSettings
 import com.davidzhu.wantnote.ui.components.BoxPickerDialog
+import com.davidzhu.wantnote.ui.components.BoxPatternCatalog
+import com.davidzhu.wantnote.ui.components.BoxPatternPickerDialog
 import com.davidzhu.wantnote.ui.components.TagAddDialog
 import com.davidzhu.wantnote.ui.components.WantAlertDialog
 import com.davidzhu.wantnote.ui.components.WantCircularProgressIndicator
@@ -159,6 +161,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var menuNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var deleteTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var sendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -699,6 +702,28 @@ fun HomeScreen(
         )
     }
 
+    val patternTarget = patternTargetNote
+    if (patternTarget != null) {
+        BoxPatternPickerDialog(
+            title = "设置笔记底纹样式",
+            currentPattern = patternTarget.note.backgroundPattern,
+            allowFollowBox = true,
+            onSelectPattern = { chosen ->
+                patternTargetNote = null
+                scope.launch {
+                    repository.updateNoteBackgroundPattern(patternTarget.note.id, chosen)
+                    val tip = when {
+                        chosen.isEmpty() -> "已设为跟随卡片盒底纹"
+                        chosen == BoxPatternCatalog.NOTE_FORCE_NONE -> "已设为无底纹"
+                        else -> "已更新笔记底纹样式"
+                    }
+                    snackbar.showSnackbar(tip)
+                }
+            },
+            onDismiss = { patternTargetNote = null },
+        )
+    }
+
     menuNote?.let { target ->
         WantAlertDialog(
             onDismissRequest = { if (!busy) menuNote = null },
@@ -751,6 +776,10 @@ fun HomeScreen(
                     }
                     HomeMenuAction("重新分配卡片盒", enabled = !busy) {
                         autoAssignBox(target)
+                    }
+                    HomeMenuAction("设置底纹样式", enabled = !busy) {
+                        menuNote = null
+                        patternTargetNote = target
                     }
                     HomeMenuAction("AI 总结", enabled = !busy) {
                         val id = target.note.id

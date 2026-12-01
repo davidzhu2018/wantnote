@@ -558,6 +558,12 @@ class NoteRepository(
 
     /** 重命名卡片盒；名字为空或与其他盒子重名时抛 [BoxNameConflict]。 */
     /** 0.27.0：更新卡片盒底纹配置（"" 表示无底纹，builtin:01..20 或本地图片相对路径）。 */
+    /** 0.27.2：长按卡片独立设置笔记底纹（不受卡片盒底纹约束）。 */
+    suspend fun updateNoteBackgroundPattern(noteId: String, pattern: String) {
+        val existing = notes.getById(noteId) ?: return
+        notes.upsert(existing.copy(backgroundPattern = pattern.trim(), updatedAt = System.currentTimeMillis()))
+    }
+
     suspend fun updateBoxBackgroundPattern(boxId: String, pattern: String): NoteBox? {
         val existing = boxes.getById(boxId) ?: return null
         val updated = existing.copy(backgroundPattern = pattern.trim())

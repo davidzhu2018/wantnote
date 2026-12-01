@@ -670,12 +670,33 @@ class V025FeaturesTest {
         assertEquals(null, com.davidzhu.wantnote.ui.insights.REVIEW_BG_PRESETS.first().color)
 
         // 3. 卡片盒内置 20 张淡色调底纹 & NoteBox 默认字段
-        assertEquals(20, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.size)
-        assertEquals(20, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.id }.distinct().size)
+        assertEquals(23, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.size)
+        assertEquals(23, com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.id }.distinct().size)
         val pat = com.davidzhu.wantnote.ui.components.BoxPatternCatalog.findBuiltin("builtin:01")
         assertTrue(pat != null && pat.name == "晨雾微蓝")
         assertTrue(com.davidzhu.wantnote.ui.components.BoxPatternCatalog.isCustomImage("media/custom_bg.jpg"))
         val box = com.davidzhu.wantnote.data.NoteBox(id = "b1", name = "读书", createdAt = 1L)
         assertEquals("", box.backgroundPattern)
+    }
+
+    @Test
+    fun v0272_notePatternOverrideAnd23Presets() {
+        val names = com.davidzhu.wantnote.ui.components.BoxPatternCatalog.PRESETS.map { it.name }
+        assertTrue("压纹纸" in names)
+        assertTrue("羊皮纸" in names)
+        assertTrue("木纹纸" in names)
+
+        assertEquals(
+            "builtin:22",
+            com.davidzhu.wantnote.ui.components.BoxPatternCatalog.resolveEffectivePattern("builtin:22", "builtin:01"),
+        )
+        assertEquals(
+            "",
+            com.davidzhu.wantnote.ui.components.BoxPatternCatalog.resolveEffectivePattern("none", "builtin:01"),
+        )
+        assertEquals(
+            "builtin:01",
+            com.davidzhu.wantnote.ui.components.BoxPatternCatalog.resolveEffectivePattern("", "builtin:01"),
+        )
     }
 }

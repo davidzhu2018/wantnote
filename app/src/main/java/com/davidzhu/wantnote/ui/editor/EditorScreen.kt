@@ -74,6 +74,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.davidzhu.wantnote.ui.components.WantTextField
 import com.davidzhu.wantnote.ui.components.BoxPatternBackground
+import com.davidzhu.wantnote.ui.components.BoxPatternCatalog
 import com.davidzhu.wantnote.ui.components.WantScaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -1256,7 +1257,7 @@ fun EditorScreen(
             backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
         )
         CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-        val activeBoxPattern = boxes.firstOrNull { it.id == noteRow?.boxId.orEmpty() }?.backgroundPattern.orEmpty()
+        val activeBoxPattern = BoxPatternCatalog.resolveEffectivePattern(noteRow?.backgroundPattern.orEmpty(), boxes.firstOrNull { it.id == noteRow?.boxId.orEmpty() }?.backgroundPattern.orEmpty())
         Box(
             modifier = Modifier
                 .fillMaxSize()

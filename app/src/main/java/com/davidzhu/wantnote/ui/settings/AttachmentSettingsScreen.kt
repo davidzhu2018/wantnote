@@ -187,18 +187,54 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(tick, settings.profileAvatarPath) {
         val avatarPath = settings.profileAvatarPath
-        val blocks = notes.getAllMediaBlocks()
+        val blocks = notes.getAllBlocks()
+        val allNotes = notes.getAllNotes()
+        val allBoxes = notes.getAllBoxes()
         val refs = mutableMapOf<String, MutableList<String>>()
+        val protectedPatternPaths = mutableSetOf<String>()
+
         blocks.forEach { block ->
             val path = block.mediaPath
             if (path.isNotBlank()) {
                 refs.getOrPut(path) { mutableListOf() }.add(block.noteId)
+                val liveCompanion = com.davidzhu.wantnote.media.LivePhotoHelper.companionVideoPath(path)
+                if (media.fileFor(liveCompanion).exists()) {
+                    refs.getOrPut(liveCompanion) { mutableListOf() }.add(block.noteId)
+                }
+            }
+            if (block.blockType == com.davidzhu.wantnote.data.BlockType.CODE &&
+                com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.isGalleryCodeBlock(block.text)
+            ) {
+                com.davidzhu.wantnote.ui.components.PhotoGalleryCodec.parseImagePaths(block.text).forEach { gPath ->
+                    if (gPath.isNotBlank() && !media.isRemote(gPath)) {
+                        refs.getOrPut(gPath) { mutableListOf() }.add(block.noteId)
+                    }
+                }
+            }
+        }
+        val galleryBodyRegex = Regex("(?s)```gallery\\s*\\n(.*?)\\n```")
+        allNotes.forEach { n ->
+            galleryBodyRegex.findAll(n.body).forEach { m ->
+                m.groupValues[1].lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.forEach { gPath ->
+                    if (!media.isRemote(gPath)) {
+                        refs.getOrPut(gPath) { mutableListOf() }.add(n.id)
+                    }
+                }
+            }
+            if (com.davidzhu.wantnote.ui.components.BoxPatternCatalog.isCustomImage(n.backgroundPattern)) {
+                protectedPatternPaths += n.backgroundPattern.trim()
+                refs.getOrPut(n.backgroundPattern.trim()) { mutableListOf() }.add(n.id)
+            }
+        }
+        allBoxes.forEach { b ->
+            if (com.davidzhu.wantnote.ui.components.BoxPatternCatalog.isCustomImage(b.backgroundPattern)) {
+                protectedPatternPaths += b.backgroundPattern.trim()
             }
         }
         val listed = media.listMediaFiles().map { file ->
             val relative = media.relativePathOf(file)
             val noteIds = refs[relative]?.distinct().orEmpty()
-            val isAvatar = MediaStorage.isAvatarProtected(relative, avatarPath)
+            val isAvatar = MediaStorage.isAvatarProtected(relative, avatarPath) || relative in protectedPatternPaths
             MediaStorage.StoredAttachment(
                 relativePath = relative,
                 file = file,
@@ -211,7 +247,7 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
         }
         val extra = refs.keys.filter { path -> listed.none { it.relativePath == path } }.map { path ->
             val file = media.fileFor(path)
-            val isAvatar = MediaStorage.isAvatarProtected(path, avatarPath)
+            val isAvatar = MediaStorage.isAvatarProtected(path, avatarPath) || path in protectedPatternPaths
             MediaStorage.StoredAttachment(
                 relativePath = path,
                 file = file,

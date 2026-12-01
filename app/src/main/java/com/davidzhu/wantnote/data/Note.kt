@@ -33,4 +33,6 @@ data class Note(
     val pinned: Boolean = false,
     val starred: Boolean = false,
     val reviewed: Boolean = false,
+    /** 0.27.2：笔记专属底纹（"" 继承卡片盒，"none" 强制无底纹，builtin:01..23 或本地图片相对路径）。 */
+    val backgroundPattern: String = "",
 )

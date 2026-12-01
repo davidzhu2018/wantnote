@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.27.2",
+            date = "2026-11-30",
+            items = listOf(
+                "长按笔记卡片弹出菜单新增「设置底纹样式」，支持单篇笔记独立设置底纹或强制无底纹，不受所属卡片盒底纹约束",
+                "内置底纹新增「压纹纸」「羊皮纸」「木纹纸」共 23 款，并优化前 20 款底纹：保留四周轮廓装饰，去除中间点与线，改为极淡单色微纹理",
+                "附件管理统计未引用文件时自动保护 Gallery 照片图集图片、自定义底纹图片与实况伴生视频，防止清理未引用附件时被误删",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.27.1",
             date = "2026-11-30",
             items = listOf(

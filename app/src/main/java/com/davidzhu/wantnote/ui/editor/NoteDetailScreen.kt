@@ -65,6 +65,7 @@ import com.davidzhu.wantnote.ui.components.TagChipRow
 import com.davidzhu.wantnote.ui.components.WantDropdownMenu
 import com.davidzhu.wantnote.ui.components.WantDropdownMenuItem
 import com.davidzhu.wantnote.ui.components.BoxPatternBackground
+import com.davidzhu.wantnote.ui.components.BoxPatternCatalog
 import com.davidzhu.wantnote.ui.components.WantScaffold
 import com.davidzhu.wantnote.ui.components.WantTextButton
 import com.davidzhu.wantnote.ui.components.WantBackTopBar
@@ -204,7 +205,7 @@ fun NoteDetailScreen(
         } else if (note != null) {
             val matchedBox = boxes.firstOrNull { it.id == note.boxId }
             val boxName = matchedBox?.name
-            val boxPattern = matchedBox?.backgroundPattern.orEmpty()
+            val boxPattern = BoxPatternCatalog.resolveEffectivePattern(note.backgroundPattern, matchedBox?.backgroundPattern.orEmpty())
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -1,13 +1,39 @@
 package com.davidzhu.wantnote.ui.components
 
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -16,22 +42,29 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.davidzhu.wantnote.ui.LocalMedia
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Text
 import kotlin.math.roundToInt
 
 enum class BoxTextureKind {
-    DOTS, GRID, DIAGONAL, WAVES, DIAMONDS, PETALS, RINGS, STRIPES, LEAVES, STARS
+    WASH_SOFT,
+    EMBOSSED,
+    PARCHMENT,
+    WOODGRAIN,
 }
 
 data class BuiltinBoxPattern(
@@ -40,36 +73,42 @@ data class BuiltinBoxPattern(
     val baseColor: Color,
     val accentColor: Color,
     val borderColor: Color,
-    val texture: BoxTextureKind,
+    val texture: BoxTextureKind = BoxTextureKind.WASH_SOFT,
 ) {
     val storageKey: String get() = "builtin:$id"
 }
 
 /**
- * 0.27.0：内置 20 张淡色调卡片盒底纹（优先保留四周轮廓边框与角花，深色主题下自动柔化融合）。
+ * 0.27.2：内置 23 款淡色调底纹（前 20 款保留四周双层轮廓并去除中间点线改为极淡单色微纹理，
+ * 新增 21 压纹纸、22 羊皮纸、23 木纹纸）。
  */
 object BoxPatternCatalog {
+    const val NOTE_FORCE_NONE = "none"
+
     val PRESETS: List<BuiltinBoxPattern> = listOf(
-        BuiltinBoxPattern("01", "晨雾微蓝", Color(0xFFF1F6FC), Color(0xFFDCE9F8), Color(0xFFADC8EB), BoxTextureKind.WAVES),
-        BuiltinBoxPattern("02", "暖杏羊皮", Color(0xFFFAF5EC), Color(0xFFF0E4D0), Color(0xFFD9C3A3), BoxTextureKind.GRID),
-        BuiltinBoxPattern("03", "樱雪粉雾", Color(0xFFFDF3F6), Color(0xFFF7DDE5), Color(0xFFE3B7C5), BoxTextureKind.PETALS),
-        BuiltinBoxPattern("04", "浅苔青瓷", Color(0xFFF1F8F4), Color(0xFFD9ECE1), Color(0xFFACCDB9), BoxTextureKind.LEAVES),
-        BuiltinBoxPattern("05", "淡紫薰衣", Color(0xFFF6F3FC), Color(0xFFE6DDF6), Color(0xFFC5B4E3), BoxTextureKind.DOTS),
-        BuiltinBoxPattern("06", "海盐薄荷", Color(0xFFEFF9F8), Color(0xFFD6EEEC), Color(0xFFA7D3CF), BoxTextureKind.RINGS),
-        BuiltinBoxPattern("07", "燕麦浅棕", Color(0xFFF8F4EE), Color(0xFFEAE0D2), Color(0xFFCBBBA4), BoxTextureKind.DIAGONAL),
-        BuiltinBoxPattern("08", "月光银灰", Color(0xFFF4F6F9), Color(0xFFE2E7EE), Color(0xFFBFC8D4), BoxTextureKind.DIAMONDS),
-        BuiltinBoxPattern("09", "蜜桃浅粉", Color(0xFFFEF4F0), Color(0xFFF9E0D6), Color(0xFFE5BCA9), BoxTextureKind.WAVES),
-        BuiltinBoxPattern("10", "青柚微绿", Color(0xFFF5FAEE), Color(0xFFE2EFD2), Color(0xFFBDD6A2), BoxTextureKind.DOTS),
-        BuiltinBoxPattern("11", "星砂米金", Color(0xFFFCF8EE), Color(0xFFF3E9CD), Color(0xFFDACA9A), BoxTextureKind.STARS),
-        BuiltinBoxPattern("12", "晴空微靛", Color(0xFFF2F5FD), Color(0xFFDDE5F9), Color(0xFFB2C3EB), BoxTextureKind.STRIPES),
-        BuiltinBoxPattern("13", "豆沙浅粉", Color(0xFFFAF2F3), Color(0xFFEDE0E2), Color(0xFFD0B6BA), BoxTextureKind.GRID),
-        BuiltinBoxPattern("14", "竹影浅青", Color(0xFFF1F9F5), Color(0xFFD9EEE4), Color(0xFFA9D1BE), BoxTextureKind.LEAVES),
-        BuiltinBoxPattern("15", "奶油鹅黄", Color(0xFFFEFAEE), Color(0xFFF8EECC), Color(0xFFE2CE8E), BoxTextureKind.PETALS),
-        BuiltinBoxPattern("16", "莫兰迪蓝", Color(0xFFF2F5F8), Color(0xFFDFE6EE), Color(0xFFB6C3D1), BoxTextureKind.RINGS),
-        BuiltinBoxPattern("17", "藕荷浅紫", Color(0xFFF9F3F8), Color(0xFFEDE0EC), Color(0xFFCFAEC9), BoxTextureKind.DIAMONDS),
-        BuiltinBoxPattern("18", "浅茶琥珀", Color(0xFFFAF5EF), Color(0xFFEDE1D2), Color(0xFFD1BA9E), BoxTextureKind.STRIPES),
-        BuiltinBoxPattern("19", "初雪微蓝", Color(0xFFF3F8FD), Color(0xFFE1EEF9), Color(0xFFB7D2EA), BoxTextureKind.STARS),
-        BuiltinBoxPattern("20", "暮云淡粉", Color(0xFFFBF3F7), Color(0xFFF2DFEA), Color(0xFFD8B4C9), BoxTextureKind.DIAGONAL),
+        BuiltinBoxPattern("01", "晨雾微蓝", Color(0xFFF1F6FC), Color(0xFFDCE9F8), Color(0xFFADC8EB)),
+        BuiltinBoxPattern("02", "暖杏素笺", Color(0xFFFAF5EC), Color(0xFFF0E4D0), Color(0xFFD9C3A3)),
+        BuiltinBoxPattern("03", "樱雪粉雾", Color(0xFFFDF3F6), Color(0xFFF7DDE5), Color(0xFFE3B7C5)),
+        BuiltinBoxPattern("04", "浅苔青瓷", Color(0xFFF1F8F4), Color(0xFFD9ECE1), Color(0xFFACCDB9)),
+        BuiltinBoxPattern("05", "淡紫薰衣", Color(0xFFF6F3FC), Color(0xFFE6DDF6), Color(0xFFC5B4E3)),
+        BuiltinBoxPattern("06", "海盐薄荷", Color(0xFFEFF9F8), Color(0xFFD6EEEC), Color(0xFFA7D3CF)),
+        BuiltinBoxPattern("07", "燕麦浅棕", Color(0xFFF8F4EE), Color(0xFFEAE0D2), Color(0xFFCBBBA4)),
+        BuiltinBoxPattern("08", "月光银灰", Color(0xFFF4F6F9), Color(0xFFE2E7EE), Color(0xFFBFC8D4)),
+        BuiltinBoxPattern("09", "蜜桃浅粉", Color(0xFFFEF4F0), Color(0xFFF9E0D6), Color(0xFFE5BCA9)),
+        BuiltinBoxPattern("10", "青柚微绿", Color(0xFFF5FAEE), Color(0xFFE2EFD2), Color(0xFFBDD6A2)),
+        BuiltinBoxPattern("11", "星砂米金", Color(0xFFFCF8EE), Color(0xFFF3E9CD), Color(0xFFDACA9A)),
+        BuiltinBoxPattern("12", "晴空微靛", Color(0xFFF2F5FD), Color(0xFFDDE5F9), Color(0xFFB2C3EB)),
+        BuiltinBoxPattern("13", "豆沙浅粉", Color(0xFFFAF2F3), Color(0xFFEDE0E2), Color(0xFFD0B6BA)),
+        BuiltinBoxPattern("14", "竹影浅青", Color(0xFFF1F9F5), Color(0xFFD9EEE4), Color(0xFFA9D1BE)),
+        BuiltinBoxPattern("15", "奶油鹅黄", Color(0xFFFEFAEE), Color(0xFFF8EECC), Color(0xFFE2CE8E)),
+        BuiltinBoxPattern("16", "莫兰迪蓝", Color(0xFFF2F5F8), Color(0xFFDFE6EE), Color(0xFFB6C3D1)),
+        BuiltinBoxPattern("17", "藕荷浅紫", Color(0xFFF9F3F8), Color(0xFFEDE0EC), Color(0xFFCFAEC9)),
+        BuiltinBoxPattern("18", "浅茶琥珀", Color(0xFFFAF5EF), Color(0xFFEDE1D2), Color(0xFFD1BA9E)),
+        BuiltinBoxPattern("19", "初雪微蓝", Color(0xFFF3F8FD), Color(0xFFE1EEF9), Color(0xFFB7D2EA)),
+        BuiltinBoxPattern("20", "暮云淡粉", Color(0xFFFBF3F7), Color(0xFFF2DFEA), Color(0xFFD8B4C9)),
+        BuiltinBoxPattern("21", "压纹纸", Color(0xFFF8F7F4), Color(0xFFEBE8E1), Color(0xFFCFCAC0), BoxTextureKind.EMBOSSED),
+        BuiltinBoxPattern("22", "羊皮纸", Color(0xFFF9F2E2), Color(0xFFEDE0C4), Color(0xFFCBB68D), BoxTextureKind.PARCHMENT),
+        BuiltinBoxPattern("23", "木纹纸", Color(0xFFF7F1E8), Color(0xFFEBDFCE), Color(0xFFC9B296), BoxTextureKind.WOODGRAIN),
     )
 
     fun findBuiltin(pattern: String): BuiltinBoxPattern? {
@@ -81,16 +120,20 @@ object BoxPatternCatalog {
 
     fun isCustomImage(pattern: String): Boolean {
         val clean = pattern.trim()
-        return clean.isNotEmpty() && !clean.startsWith("builtin:")
+        return clean.isNotEmpty() && clean != NOTE_FORCE_NONE && !clean.startsWith("builtin:")
+    }
+
+    /** 解析笔记最终生效底纹：笔记专属设置优先于卡片盒设置；"none" 强制无底纹。 */
+    fun resolveEffectivePattern(notePattern: String, boxPattern: String): String {
+        val cleanNote = notePattern.trim()
+        return when {
+            cleanNote == NOTE_FORCE_NONE -> ""
+            cleanNote.isNotEmpty() -> cleanNote
+            else -> boxPattern.trim()
+        }
     }
 }
 
-/**
- * 0.27.0：卡片盒底纹背景渲染器。
- *
- * - 内置 20 张底纹：根据当前卡片/页面容器尺寸动态绘制淡色调纹理与完整四周轮廓边框，确保各种尺寸视图下轮廓都不被裁剪；
- * - 用户上传底纹：采用九宫格（9-slice）边缘轮廓保留算法裁剪/拉伸绘制，优先保证底纹图片四周轮廓完整呈现。
- */
 @Composable
 fun BoxPatternBackground(
     pattern: String,
@@ -99,7 +142,7 @@ fun BoxPatternBackground(
     isFullPage: Boolean = false,
 ) {
     val clean = pattern.trim()
-    if (clean.isEmpty()) return
+    if (clean.isEmpty() || clean == BoxPatternCatalog.NOTE_FORCE_NONE) return
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -159,127 +202,93 @@ private fun DrawScope.drawBuiltinPattern(
             alpha = 1f,
         )
     } else {
-        preset.accentColor.copy(alpha = 0.42f)
+        preset.accentColor.copy(alpha = 0.45f)
     }
     drawRect(brush = Brush.verticalGradient(listOf(bgTop, bgBottom)))
 
-    val ink = if (isDark) preset.borderColor.copy(alpha = 0.16f) else preset.borderColor.copy(alpha = 0.34f)
-    val step = if (isFullPage) 36.dp.toPx() else 24.dp.toPx()
     when (preset.texture) {
-        BoxTextureKind.DOTS -> {
+        BoxTextureKind.WASH_SOFT -> {
+            // 极淡单色云雾晕染质感（无干扰阅读的中间点/线）
+            val washColor = if (isDark) preset.borderColor.copy(alpha = 0.05f) else preset.accentColor.copy(alpha = 0.22f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(washColor, Color.Transparent),
+                    center = Offset(size.width * 0.25f, size.height * 0.28f),
+                    radius = maxOf(size.width, size.height) * 0.55f,
+                ),
+                radius = maxOf(size.width, size.height) * 0.55f,
+                center = Offset(size.width * 0.25f, size.height * 0.28f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(washColor, Color.Transparent),
+                    center = Offset(size.width * 0.80f, size.height * 0.78f),
+                    radius = maxOf(size.width, size.height) * 0.50f,
+                ),
+                radius = maxOf(size.width, size.height) * 0.50f,
+                center = Offset(size.width * 0.80f, size.height * 0.78f),
+            )
+        }
+        BoxTextureKind.EMBOSSED -> {
+            // 压纹纸：柔和斜向压花凹凸微肌理（高光与极浅阴影交错）
+            val step = if (isFullPage) 14.dp.toPx() else 11.dp.toPx()
+            val highlight = if (isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.45f)
+            val shadow = if (isDark) preset.borderColor.copy(alpha = 0.06f) else preset.borderColor.copy(alpha = 0.14f)
             var y = step * 0.5f
             while (y < size.height) {
                 var x = step * 0.5f
                 while (x < size.width) {
-                    drawCircle(color = ink, radius = 1.8.dp.toPx(), center = Offset(x, y))
+                    drawRect(color = highlight, topLeft = Offset(x, y), size = Size(step * 0.42f, step * 0.42f))
+                    drawRect(color = shadow, topLeft = Offset(x + step * 0.1f, y + step * 0.1f), size = Size(step * 0.36f, step * 0.36f))
                     x += step
                 }
                 y += step
             }
         }
-        BoxTextureKind.GRID -> {
-            var x = step
+        BoxTextureKind.PARCHMENT -> {
+            // 羊皮纸：边缘复古微晕染 + 纸张柔和水渍云斑
+            val stain = if (isDark) preset.borderColor.copy(alpha = 0.07f) else preset.accentColor.copy(alpha = 0.36f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(stain, Color.Transparent),
+                    center = Offset(size.width * 0.18f, size.height * 0.22f),
+                    radius = maxOf(size.width, size.height) * 0.45f,
+                ),
+                radius = maxOf(size.width, size.height) * 0.45f,
+                center = Offset(size.width * 0.18f, size.height * 0.22f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(stain, Color.Transparent),
+                    center = Offset(size.width * 0.82f, size.height * 0.72f),
+                    radius = maxOf(size.width, size.height) * 0.48f,
+                ),
+                radius = maxOf(size.width, size.height) * 0.48f,
+                center = Offset(size.width * 0.82f, size.height * 0.72f),
+            )
+        }
+        BoxTextureKind.WOODGRAIN -> {
+            // 木纹纸：极浅温润纵向/波浪木质年轮纹理
+            val grain = if (isDark) preset.borderColor.copy(alpha = 0.08f) else preset.borderColor.copy(alpha = 0.16f)
+            val cols = if (isFullPage) 10 else 7
+            val spacing = (size.width / cols).coerceAtLeast(14.dp.toPx())
+            var x = spacing * 0.5f
+            var idx = 0
             while (x < size.width) {
-                drawLine(color = ink, start = Offset(x, 0f), end = Offset(x, size.height), strokeWidth = 0.7.dp.toPx())
-                x += step
-            }
-            var y = step
-            while (y < size.height) {
-                drawLine(color = ink, start = Offset(0f, y), end = Offset(size.width, y), strokeWidth = 0.7.dp.toPx())
-                y += step
-            }
-        }
-        BoxTextureKind.DIAGONAL -> {
-            var x = -size.height
-            while (x < size.width + size.height) {
-                drawLine(color = ink, start = Offset(x, 0f), end = Offset(x + size.height, size.height), strokeWidth = 0.8.dp.toPx())
-                x += step
-            }
-        }
-        BoxTextureKind.STRIPES -> {
-            var y = step * 0.6f
-            while (y < size.height) {
-                drawLine(color = ink, start = Offset(0f, y), end = Offset(size.width, y), strokeWidth = 0.9.dp.toPx())
-                y += step
-            }
-        }
-        BoxTextureKind.WAVES -> {
-            var y = step
-            while (y < size.height) {
-                val path = Path()
-                path.moveTo(0f, y)
-                var x = 0f
-                while (x < size.width) {
-                    path.quadraticTo(x + step * 0.5f, y - 4.dp.toPx(), x + step, y)
-                    path.quadraticTo(x + step * 1.5f, y + 4.dp.toPx(), x + step * 2f, y)
-                    x += step * 2f
+                val path = Path().apply {
+                    moveTo(x, 0f)
+                    val amp = (if (idx % 2 == 0) 4.dp else 7.dp).toPx()
+                    quadraticTo(x + amp, size.height * 0.33f, x - amp * 0.5f, size.height * 0.66f)
+                    quadraticTo(x + amp * 0.4f, size.height * 0.85f, x, size.height)
                 }
-                drawPath(path = path, color = ink, style = Stroke(width = 0.9.dp.toPx()))
-                y += step
-            }
-        }
-        BoxTextureKind.DIAMONDS -> {
-            val r = step * 0.28f
-            var y = step * 0.5f
-            while (y < size.height) {
-                var x = step * 0.5f
-                while (x < size.width) {
-                    val p = Path().apply {
-                        moveTo(x, y - r)
-                        lineTo(x + r, y)
-                        lineTo(x, y + r)
-                        lineTo(x - r, y)
-                        close()
-                    }
-                    drawPath(path = p, color = ink, style = Stroke(width = 0.8.dp.toPx()))
-                    x += step
-                }
-                y += step
-            }
-        }
-        BoxTextureKind.RINGS -> {
-            var y = step * 0.6f
-            while (y < size.height) {
-                var x = step * 0.6f
-                while (x < size.width) {
-                    drawCircle(color = ink, radius = step * 0.24f, center = Offset(x, y), style = Stroke(width = 0.8.dp.toPx()))
-                    x += step * 1.3f
-                }
-                y += step * 1.3f
-            }
-        }
-        BoxTextureKind.PETALS, BoxTextureKind.LEAVES -> {
-            var y = step * 0.6f
-            while (y < size.height) {
-                var x = step * 0.6f
-                while (x < size.width) {
-                    drawOval(
-                        color = ink,
-                        topLeft = Offset(x - 3.dp.toPx(), y - 6.dp.toPx()),
-                        size = Size(6.dp.toPx(), 12.dp.toPx()),
-                        style = Stroke(width = 0.8.dp.toPx()),
-                    )
-                    x += step * 1.4f
-                }
-                y += step * 1.4f
-            }
-        }
-        BoxTextureKind.STARS -> {
-            var y = step * 0.5f
-            while (y < size.height) {
-                var x = step * 0.5f
-                while (x < size.width) {
-                    val d = 3.5.dp.toPx()
-                    drawLine(ink, Offset(x - d, y), Offset(x + d, y), strokeWidth = 0.8.dp.toPx())
-                    drawLine(ink, Offset(x, y - d), Offset(x, y + d), strokeWidth = 0.8.dp.toPx())
-                    x += step * 1.25f
-                }
-                y += step * 1.25f
+                drawPath(path = path, color = grain, style = Stroke(width = 0.9.dp.toPx()))
+                x += spacing
+                idx += 1
             }
         }
     }
 
-    // 优先保证四周轮廓完整展示：绘制外圈双层轮廓框与四角装饰
+    // 保留四周双层轮廓边框
     val edgeColor = if (isDark) preset.borderColor.copy(alpha = 0.38f) else preset.borderColor.copy(alpha = 0.72f)
     val inset = if (isFullPage) 10.dp.toPx() else 6.dp.toPx()
     val cornerR = if (isFullPage) 14.dp.toPx() else 10.dp.toPx()
@@ -304,10 +313,6 @@ private fun DrawScope.drawBuiltinPattern(
     }
 }
 
-/**
- * 0.27.0：九宫格（9-slice）自适应裁剪绘制用户上传底纹图片，
- * 优先保证图片四周 16% 轮廓区域完整对齐容器四边与四角，不受视图高宽比影响。
- */
 private fun DrawScope.drawNineSlicePreservingEdges(
     bitmap: Bitmap,
     isDark: Boolean,
@@ -355,6 +360,154 @@ private fun DrawScope.drawNineSlicePreservingEdges(
             )
         }
     }
-    // 叠加轻柔表面遮罩确保文字可读性
     drawRect(color = overlayBase.copy(alpha = if (isDark) 0.42f else 0.22f))
+}
+
+/**
+ * 0.27.2：可复用底纹选择器弹窗（支持卡片盒管理与单篇笔记长按设置底纹）。
+ */
+@Composable
+fun BoxPatternPickerDialog(
+    title: String,
+    currentPattern: String,
+    allowFollowBox: Boolean,
+    onSelectPattern: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val media = LocalMedia.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val path = runCatching {
+                withContext(Dispatchers.IO) { media.importImage(uri, compress = false) }
+            }.getOrNull()
+            if (!path.isNullOrBlank()) {
+                onSelectPattern(path)
+            }
+        }
+    }
+
+    WantAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (allowFollowBox) {
+                            WantTextButton(onClick = { onSelectPattern("") }) {
+                                Text("跟随卡片盒")
+                            }
+                            WantTextButton(onClick = { onSelectPattern(BoxPatternCatalog.NOTE_FORCE_NONE) }) {
+                                Text("无底纹")
+                            }
+                        } else {
+                            WantTextButton(onClick = { onSelectPattern("") }) {
+                                Text("恢复无底纹")
+                            }
+                        }
+                    }
+                    WantTextButton(
+                        onClick = {
+                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    ) {
+                        Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("上传图片", modifier = Modifier.padding(start = 4.dp))
+                    }
+                }
+                if (BoxPatternCatalog.isCustomImage(currentPattern)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)),
+                    ) {
+                        BoxPatternBackground(
+                            pattern = currentPattern,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        Text(
+                            "当前：已上传自定义底纹",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Text(
+                    "内置 ${BoxPatternCatalog.PRESETS.size} 款淡色调底纹（点击即应用）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(BoxPatternCatalog.PRESETS, key = { it.id }) { preset ->
+                        val isSelected = currentPattern == preset.storageKey
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectPattern(preset.storageKey) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.8.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ),
+                            ) {
+                                BoxPatternBackground(
+                                    pattern = preset.storageKey,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = "已选中",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .size(16.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = preset.name,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            WantTextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
