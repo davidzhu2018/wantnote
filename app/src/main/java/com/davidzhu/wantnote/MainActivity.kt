@@ -36,11 +36,25 @@ import com.davidzhu.wantnote.ui.LocalSettings
 import com.davidzhu.wantnote.ui.LocalSync
 import com.davidzhu.wantnote.ui.LocalTransfer
 import com.davidzhu.wantnote.ui.WantNoteApp
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.davidzhu.wantnote.ui.theme.WantNoteTheme
 import com.davidzhu.wantnote.ui.theme.loadEditorFontFamily
 
 class MainActivity : ComponentActivity() {
+    private val pendingShortcut = MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_SHORTCUT_ACTION)?.takeIf { it.isNotBlank() }?.let {
+            pendingShortcut.value = it
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        intent?.getStringExtra(EXTRA_SHORTCUT_ACTION)?.takeIf { it.isNotBlank() }?.let {
+            pendingShortcut.value = it
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as WantNoteApplication
@@ -62,11 +76,22 @@ class MainActivity : ComponentActivity() {
                     LocalTransfer provides app.importExportService,
                     com.davidzhu.wantnote.ui.LocalDinox provides app.dinoxSync,
                 ) {
-                    WantNoteApp()
+                    val shortcutAction by pendingShortcut.collectAsStateWithLifecycle()
+                    WantNoteApp(
+                        pendingShortcutAction = shortcutAction,
+                        onConsumeShortcutAction = { pendingShortcut.value = null },
+                    )
                     StorageAccessGate()
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_SHORTCUT_ACTION = "shortcut_action"
+        const val SHORTCUT_QUICK_NOTE = "quick_note"
+        const val SHORTCUT_WEB_CLIP = "web_clip"
+        const val SHORTCUT_RECORD_AUDIO = "record_audio"
     }
 }
 

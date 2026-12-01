@@ -265,10 +265,10 @@ class V025FeaturesTest {
             listOf("账号与概览", "外观与编辑", "内容管理", "数据与智能", "其他"),
             groups.map { it.title },
         )
-        assertEquals(11, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
+        assertEquals(12, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
         assertEquals(listOf("账号管理", "数据统计"), groups[0].entries.map { it.title })
         assertEquals(listOf("通用设置", "编辑器设置"), groups[1].entries.map { it.title })
-        assertEquals(listOf("卡片盒管理", "标签管理", "附件管理"), groups[2].entries.map { it.title })
+        assertEquals(listOf("卡片盒管理", "标签管理", "附件管理", "剪藏管理"), groups[2].entries.map { it.title })
         assertEquals(listOf("备份与同步", "数据管理", "AI设置"), groups[3].entries.map { it.title })
         assertEquals(listOf("关于"), groups[4].entries.map { it.title })
     }
@@ -745,5 +745,91 @@ class V025FeaturesTest {
         assertTrue(!decoded[1].success)
         assertEquals("420ms", com.davidzhu.wantnote.sync.CloudSyncHistoryStore.formatDuration(420L))
         assertEquals("1.5s", com.davidzhu.wantnote.sync.CloudSyncHistoryStore.formatDuration(1540L))
+    }
+
+    @Test
+    fun v0290_clipperSettings_defaultsAndContentControlFiltering() {
+        val defaults = com.davidzhu.wantnote.transfer.ClipperSettings()
+        assertTrue(defaults.enabled)
+        assertTrue(defaults.clipImages)
+        assertTrue(defaults.clipVideos)
+        assertTrue(defaults.clipAudios)
+        assertFalse(defaults.autoTranscribeAudio)
+        assertFalse(defaults.autoTranscribeVideo)
+
+        val html = """
+            <html><head><title>多媒体测试页</title></head><body><article>
+            <p>正文段落内容足够长以便被识别为主要内容区域，测试图片视频音频开关控制。</p>
+            <img src="https://cdn.example.com/a.jpg" alt="图A" />
+            <audio src="https://cdn.example.com/b.mp3" title="语音B"></audio>
+            <video src="https://cdn.example.com/c.mp4"></video>
+            </article></body></html>
+        """.trimIndent()
+
+        val allOn = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://example.com/post/1",
+            html = html,
+            resolveImagePath = { "media/a.jpg" },
+            resolveAudioPath = { "media/b.mp3" },
+            resolveVideoPath = { "media/c.mp4" },
+            clipImages = true,
+            clipVideos = true,
+            clipAudios = true,
+        )
+        assertEquals(1, allOn.imageCount)
+        assertEquals(1, allOn.audioCount)
+        assertEquals(1, allOn.videoCount)
+        assertEquals(listOf("media/b.mp3"), allOn.localAudioPaths)
+        assertEquals(listOf("media/c.mp4"), allOn.localVideoPaths)
+
+        val allOff = WebClipperService.parseHtmlToClippedArticle(
+            url = "https://example.com/post/1",
+            html = html,
+            resolveImagePath = { "media/a.jpg" },
+            resolveAudioPath = { "media/b.mp3" },
+            resolveVideoPath = { "media/c.mp4" },
+            clipImages = false,
+            clipVideos = false,
+            clipAudios = false,
+        )
+        assertEquals(0, allOff.imageCount)
+        assertEquals(0, allOff.audioCount)
+        assertEquals(0, allOff.videoCount)
+        assertTrue(allOff.localAudioPaths.isEmpty())
+        assertTrue(allOff.localVideoPaths.isEmpty())
+        assertFalse(allOff.markdown.contains("media/a.jpg"))
+        assertFalse(allOff.markdown.contains("media/b.mp3"))
+        assertFalse(allOff.markdown.contains("media/c.mp4"))
+    }
+
+    @Test
+    fun v0290_xiaoyuzhouCollectionExtraction_andMultiLineQueueUrls() {
+        assertTrue(WebClipperService.isXiaoyuzhouCollectionUrl("https://www.xiaoyuzhoufm.com/podcast/6021f949a789fca4eff4492c"))
+        assertTrue(WebClipperService.isXiaoyuzhouCollectionUrl("https://www.xiaoyuzhoufm.com/collection/abc123456789"))
+        assertFalse(WebClipperService.isXiaoyuzhouCollectionUrl("https://www.xiaoyuzhoufm.com/episode/65a1b2c3d4e5f6a7b8c9d0e1"))
+
+        val html = """
+            <html><body>
+            <a href="/episode/65a1b2c3d4e5f6a7b8c9d0e1">第一期</a>
+            <a href="https://www.xiaoyuzhoufm.com/episode/65a1b2c3d4e5f6a7b8c9d0e2">第二期</a>
+            <a href="/episode/65a1b2c3d4e5f6a7b8c9d0e1">重复链接</a>
+            </body></html>
+        """.trimIndent()
+        val urls = WebClipperService.extractXiaoyuzhouCollectionUrls(
+            rawUrl = "https://www.xiaoyuzhoufm.com/podcast/6021f949a789fca4eff4492c",
+            html = html,
+        )
+        assertEquals(
+            listOf(
+                "https://www.xiaoyuzhoufm.com/episode/65a1b2c3d4e5f6a7b8c9d0e1",
+                "https://www.xiaoyuzhoufm.com/episode/65a1b2c3d4e5f6a7b8c9d0e2",
+            ),
+            urls,
+        )
+
+        val multi = com.davidzhu.wantnote.transfer.WebClipperTaskQueue.extractTargetUrls(
+            "https://example.com/a\nhttps://example.com/b\nhttps://example.com/a",
+        )
+        assertEquals(listOf("https://example.com/a", "https://example.com/b"), multi)
     }
 }

@@ -66,6 +66,7 @@ val SettingsGroups = listOf(
             SettingsEntry("卡片盒管理", "卡片盒增删查改", "settings/boxes"),
             SettingsEntry("标签管理", "增删查改、颜色和子标签", "settings/tags"),
             SettingsEntry("附件管理", "文件、图片、音频、视频与压缩", "settings/attachments"),
+            SettingsEntry("剪藏管理", "剪藏总开关、内容控制与自动转录", "settings/clipper"),
         ),
     ),
     SettingsGroup(

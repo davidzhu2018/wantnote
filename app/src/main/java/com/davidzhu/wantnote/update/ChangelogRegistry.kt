@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.29.0",
+            date = "2026-12-01",
+            items = listOf(
+                "优化主页下拉刷新交互：移除下拉刷新时与右上角云同步图标同时出现的多余刷新转圈图标",
+                "设置页「内容管理」新增「剪藏管理」：支持剪藏总开关（关闭后禁用剪藏、置灰子选项并隐藏长按加号悬浮菜单中的剪藏入口）、图片/视频/音频内容控制（默认全选）及音频/视频自动转录开关",
+                "新增长按桌面图标 App Shortcuts 快捷菜单：支持一键直达「速记」「剪藏」「录音」",
+                "重构网页剪藏为后台异步任务队列：提交链接即可关闭弹窗无需等待，前台顶部实时显示剪藏进度，支持小宇宙合集自动拆解为任务队列依次剪藏",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.28.2",
             date = "2026-12-01",
             items = listOf(

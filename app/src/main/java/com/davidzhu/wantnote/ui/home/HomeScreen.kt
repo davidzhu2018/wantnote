@@ -517,6 +517,7 @@ fun HomeScreen(
                 PullToRefreshBox(
                     isRefreshing = isPullRefreshing,
                     onRefresh = { triggerPullRefresh(checkUpdate = true) },
+                    indicator = {},
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),

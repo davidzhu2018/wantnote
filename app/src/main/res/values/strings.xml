@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">想记</string>
+    <string name="shortcut_quick_note_label">速记</string>
+    <string name="shortcut_web_clip_label">剪藏</string>
+    <string name="shortcut_record_audio_label">录音</string>
 </resources>

@@ -94,7 +94,16 @@ import com.davidzhu.wantnote.ui.settings.StatsScreen
 import com.davidzhu.wantnote.ui.settings.AiSettingsScreen
 import com.davidzhu.wantnote.ui.settings.AttachmentSettingsScreen
 import com.davidzhu.wantnote.ui.settings.BackupSyncScreen
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.text.style.TextOverflow
+import com.davidzhu.wantnote.MainActivity
+import com.davidzhu.wantnote.transfer.ClipperEnqueueResult
+import com.davidzhu.wantnote.transfer.ClipperQueueState
+import com.davidzhu.wantnote.transfer.ClipperSettingsStore
+import com.davidzhu.wantnote.transfer.WebClipperTaskQueue
+import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.settings.BoxManagementScreen
+import com.davidzhu.wantnote.ui.settings.ClipperSettingsScreen
 import com.davidzhu.wantnote.ui.settings.EditorSettingsScreen
 import com.davidzhu.wantnote.ui.settings.GeneralSettingsScreen
 import com.davidzhu.wantnote.ui.settings.ImportExportScreen
@@ -114,7 +123,10 @@ private enum class MainTab(
 }
 
 @Composable
-fun WantNoteApp() {
+fun WantNoteApp(
+    pendingShortcutAction: String? = null,
+    onConsumeShortcutAction: () -> Unit = {},
+) {
     val nav = rememberNavController()
     val notes = LocalNotes.current
     val settingsRepo = LocalSettings.current
@@ -200,9 +212,21 @@ fun WantNoteApp() {
     val media = LocalMedia.current
     val boxes by notes.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
     var creatingNote by remember { mutableStateOf(false) }
+    val clipperSettings by ClipperSettingsStore.observe(context).collectAsStateWithLifecycle()
+    val clipperQueueState by WebClipperTaskQueue.state.collectAsStateWithLifecycle()
     var plusMenuOpen by remember { mutableStateOf(false) }
     var recorderDialogOpen by remember { mutableStateOf(false) }
     var clipperDialogOpen by remember { mutableStateOf(false) }
+    var handledClipperResultId by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(clipperQueueState.lastResultId) {
+        val id = clipperQueueState.lastResultId
+        val msg = clipperQueueState.lastResultMessage
+        if (id > 0L && id != handledClipperResultId && !msg.isNullOrBlank()) {
+            handledClipperResultId = id
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     fun createAndOpen() {
         if (creatingNote) return
@@ -214,6 +238,24 @@ fun WantNoteApp() {
             } finally {
                 creatingNote = false
             }
+        }
+    }
+
+    // 0.29.0：响应桌面长按 App Shortcuts（速记 / 剪藏 / 录音）
+    LaunchedEffect(pendingShortcutAction) {
+        val action = pendingShortcutAction ?: return@LaunchedEffect
+        onConsumeShortcutAction()
+        plusMenuOpen = false
+        when (action) {
+            MainActivity.SHORTCUT_QUICK_NOTE -> createAndOpen()
+            MainActivity.SHORTCUT_WEB_CLIP -> {
+                if (clipperSettings.enabled) {
+                    clipperDialogOpen = true
+                } else {
+                    Toast.makeText(context, "剪藏功能已在设置中关闭", Toast.LENGTH_SHORT).show()
+                }
+            }
+            MainActivity.SHORTCUT_RECORD_AUDIO -> recorderDialogOpen = true
         }
     }
 
@@ -321,6 +363,9 @@ fun WantNoteApp() {
             composable("settings/attachments") {
                 AttachmentSettingsScreen(onBack = { nav.popBackStack() })
             }
+            composable("settings/clipper") {
+                ClipperSettingsScreen(onBack = { nav.popBackStack() })
+            }
             composable("settings/sync") {
                 BackupSyncScreen(onBack = { nav.popBackStack() })
             }
@@ -420,6 +465,7 @@ fun WantNoteApp() {
                 .padding(bottom = 28.dp),
         ) {
             QuickCreateActionBar(
+                showWebClip = clipperSettings.enabled,
                 onQuickNote = {
                     plusMenuOpen = false
                     createAndOpen()
@@ -437,6 +483,19 @@ fun WantNoteApp() {
                     filePickerLauncher.launch(LocalFileImportService.PICKER_MIME_TYPES)
                 },
             )
+        }
+
+        // 0.29.0：前台全局后台剪藏进度悬浮条
+        AnimatedVisibility(
+            visible = clipperQueueState.isRunning,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            ClipperQueueProgressBanner(state = clipperQueueState)
         }
         }
     }
@@ -460,24 +519,31 @@ fun WantNoteApp() {
         WebClipperDialog(
             boxes = boxes,
             onDismiss = { clipperDialogOpen = false },
-            onClipped = { article, targetBoxName, targetBoxId ->
-                clipperDialogOpen = false
-                scope.launch {
-                    val note = notes.createBlank()
-                    notes.saveMarkdown(note.id, article.title, article.markdown)
-                    val resolvedBoxId = targetBoxId ?: run {
-                        val existing = boxes.firstOrNull { it.name.trim() == targetBoxName }
-                        if (existing != null) {
-                            existing.id
+            onSubmitAsync = { rawInput, targetBoxName, targetBoxId ->
+                when (
+                    val res = WebClipperTaskQueue.enqueue(
+                        context = context,
+                        rawInput = rawInput,
+                        targetBoxName = targetBoxName,
+                        targetBoxId = targetBoxId,
+                        notes = notes,
+                        media = media,
+                    )
+                ) {
+                    is ClipperEnqueueResult.Accepted -> {
+                        clipperDialogOpen = false
+                        val tip = if (res.hasCollectionUrl) {
+                            "已提交小宇宙合集，正在后台解析并排队剪藏，无需等待"
+                        } else if (res.initialCount > 1) {
+                            "已将 ${res.initialCount} 条链接加入后台剪藏队列，无需等待"
                         } else {
-                            notes.createBox(targetBoxName)?.id
-                                ?: boxes.firstOrNull { it.name.trim() == targetBoxName }?.id
+                            "已开始后台剪藏，可切出去做其他事情"
                         }
+                        Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                        null
                     }
-                    if (!resolvedBoxId.isNullOrBlank()) {
-                        notes.assignNoteToBox(note.id, resolvedBoxId)
-                    }
-                    openDetail(note.id)
+                    ClipperEnqueueResult.Disabled -> "剪藏总开关已关闭，请先在「设置 - 剪藏管理」中开启"
+                    ClipperEnqueueResult.InvalidUrl -> "请输入有效的网页链接（以 http:// 或 https:// 开头）"
                 }
             },
         )
@@ -485,7 +551,62 @@ fun WantNoteApp() {
 }
 
 @Composable
+private fun ClipperQueueProgressBanner(state: ClipperQueueState) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                role = LiquidGlassSurfaceRole.CARD,
+                baseColor = MaterialTheme.colorScheme.surface,
+                elevationOverride = 10.dp,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCut,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = state.stageLabel.ifBlank { "正在后台剪藏…" },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.totalCount > 0) {
+                Text(
+                    text = "${state.completedCount}/${state.totalCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        if (state.totalCount > 1) {
+            WantLinearProgressIndicator(
+                progress = { (state.completedCount.toFloat() / state.totalCount.toFloat()).coerceIn(0.05f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
 private fun QuickCreateActionBar(
+    showWebClip: Boolean,
     onQuickNote: () -> Unit,
     onRecordAudio: () -> Unit,
     onWebClip: () -> Unit,
@@ -516,12 +637,14 @@ private fun QuickCreateActionBar(
             onClick = onRecordAudio,
             modifier = Modifier.weight(1f),
         )
-        QuickCreateActionItem(
-            icon = Icons.Outlined.ContentCut,
-            label = "剪藏",
-            onClick = onWebClip,
-            modifier = Modifier.weight(1f),
-        )
+        if (showWebClip) {
+            QuickCreateActionItem(
+                icon = Icons.Outlined.ContentCut,
+                label = "剪藏",
+                onClick = onWebClip,
+                modifier = Modifier.weight(1f),
+            )
+        }
         QuickCreateActionItem(
             icon = Icons.Outlined.FileUpload,
             label = "上传文件",

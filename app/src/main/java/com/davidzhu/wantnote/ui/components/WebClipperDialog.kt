@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,13 +17,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,43 +33,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.davidzhu.wantnote.data.NoteBox
-import com.davidzhu.wantnote.transfer.ClippedArticle
 import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
 import com.davidzhu.wantnote.transfer.WebClipperService
-import com.davidzhu.wantnote.ui.LocalMedia
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 
 /**
- * 0.24.2：网页剪藏弹窗。
+ * 0.29.0：网页剪藏弹窗（异步后台队列版）。
  *
  * - 打开时自动检查剪贴板并提取其中的 URL，检测到链接时主动提示用户是否剪藏；
- * - 目标卡片盒采用下拉列表选择，默认选中名为「剪藏」的卡片盒（不存在时会在剪藏保存阶段自动创建）；
- * - 剪藏时自动下载文章内图片（含微信公众号防盗链图片）保存到本机附件目录。
+ * - 提交链接后立即加入后台异步任务队列并关闭弹窗，无需在界面等待，前台顶部会实时提示进度；
+ * - 支持小宇宙合集链接自动拆解为任务队列，逐条剪藏。
  */
 @Composable
 fun WebClipperDialog(
     boxes: List<NoteBox>,
     onDismiss: () -> Unit,
-    onClipped: (article: ClippedArticle, targetBoxName: String, targetBoxId: String?) -> Unit,
+    onSubmitAsync: (rawInput: String, targetBoxName: String, targetBoxId: String?) -> String?,
 ) {
     val context = LocalContext.current
-    val media = LocalMedia.current
-    val scope = rememberCoroutineScope()
     val historyStore = remember(context) { WebClipperHistoryStore(context) }
 
     var urlInput by remember { mutableStateOf("") }
     var clipboardUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var clipboardDismissed by remember { mutableStateOf(false) }
-    var clipping by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var boxMenuExpanded by remember { mutableStateOf(false) }
 
     val existingClipBox = remember(boxes) {
         boxes.firstOrNull { it.name.trim() == WebClipperService.DEFAULT_CLIP_BOX_NAME }
     }
-    // null 表示使用默认「剪藏」卡片盒（存在则归入，不存在则自动创建）
     var selectedBoxId by remember(existingClipBox?.id) { mutableStateOf(existingClipBox?.id) }
     val selectedBoxLabel = remember(selectedBoxId, boxes) {
         selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id }?.name }
@@ -86,41 +77,49 @@ fun WebClipperDialog(
         clipboardUrls = WebClipperService.extractUrls(clipText).filterNot { historyStore.isClipped(it) }
     }
 
-    fun startClip(rawUrl: String) {
-        if (clipping) return
-        val normalized = WebClipperService.normalizeUrl(rawUrl)
-        if (normalized == null) {
-            errorMessage = "请输入有效的网页链接（以 http:// 或 https:// 开头）"
-            return
-        }
-        errorMessage = null
-        clipping = true
-        scope.launch {
-            val result = WebClipperService.clipUrl(
-                rawUrl = normalized,
-                saveLocalStream = { input, ext, maxBytes -> media.saveStream(input, ext, maxBytes) },
-            )
-            clipping = false
-            result.onSuccess { article ->
-                historyStore.markClipped(normalized)
-                historyStore.markClipped(article.url)
-                val chosenBox = selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id } }
-                val targetName = chosenBox?.name ?: WebClipperService.DEFAULT_CLIP_BOX_NAME
-                onClipped(article, targetName, chosenBox?.id)
-            }.onFailure { err ->
-                errorMessage = err.message ?: "网页剪藏失败，请检查网络或链接是否可访问"
-            }
+    fun submit(rawInput: String) {
+        val chosenBox = selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id } }
+        val targetName = chosenBox?.name ?: WebClipperService.DEFAULT_CLIP_BOX_NAME
+        val err = onSubmitAsync(rawInput, targetName, chosenBox?.id)
+        if (err != null) {
+            errorMessage = err
+        } else {
+            errorMessage = null
         }
     }
 
     WantAlertDialog(
-        onDismissRequest = { if (!clipping) onDismiss() },
+        onDismissRequest = onDismiss,
         title = { Text("网页剪藏") },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp),
+                    )
+                    Text(
+                        text = "提交后将在后台异步剪藏，无需在此界面等待，可随时切出去做其他事情；前台顶部会实时显示进度（支持小宇宙合集自动排队剪藏）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 val detectedUrl = clipboardUrls.firstOrNull()
                 if (detectedUrl != null && !clipboardDismissed) {
                     Column(
@@ -152,24 +151,21 @@ fun WebClipperDialog(
                             WantButton(
                                 onClick = {
                                     urlInput = detectedUrl
-                                    startClip(detectedUrl)
+                                    submit(detectedUrl)
                                 },
-                                enabled = !clipping,
                             ) {
-                                Text("立即剪藏")
+                                Text("后台剪藏")
                             }
                             WantTextButton(
                                 onClick = {
                                     urlInput = detectedUrl
                                     clipboardDismissed = true
                                 },
-                                enabled = !clipping,
                             ) {
                                 Text("仅填入")
                             }
                             WantTextButton(
                                 onClick = { clipboardDismissed = true },
-                                enabled = !clipping,
                             ) {
                                 Text("忽略")
                             }
@@ -183,8 +179,10 @@ fun WebClipperDialog(
                         urlInput = it
                         errorMessage = null
                     },
-                    label = "粘贴或输入网页链接（https://...）",
-                    singleLine = true,
+                    label = "粘贴网页链接或小宇宙合集链接（支持多行）",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -200,7 +198,7 @@ fun WebClipperDialog(
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                             .border(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                            .clickable(enabled = !clipping) { boxMenuExpanded = true }
+                            .clickable { boxMenuExpanded = true }
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -260,16 +258,6 @@ fun WebClipperDialog(
                     }
                 }
 
-                if (clipping) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "正在抓取网页正文、图片与音视频…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage.orEmpty(),
@@ -281,16 +269,15 @@ fun WebClipperDialog(
         },
         confirmButton = {
             WantButton(
-                onClick = { startClip(urlInput) },
-                enabled = !clipping && urlInput.isNotBlank(),
+                onClick = { submit(urlInput) },
+                enabled = urlInput.isNotBlank(),
             ) {
-                Text(if (clipping) "剪藏中…" else "开始剪藏")
+                Text("开始后台剪藏")
             }
         },
         dismissButton = {
             WantTextButton(
                 onClick = onDismiss,
-                enabled = !clipping,
             ) {
                 Text("取消")
             }

@@ -20,6 +20,8 @@ data class ClippedArticle(
     val imageCount: Int = 0,
     val audioCount: Int = 0,
     val videoCount: Int = 0,
+    val localAudioPaths: List<String> = emptyList(),
+    val localVideoPaths: List<String> = emptyList(),
 )
 
 /**
@@ -118,9 +120,76 @@ object WebClipperService {
      * 抓取并解析网页；传入 [saveLocalStream] 后通过流式下载落盘图片、小宇宙音频、微信语音与视频号视频，
      * 避免大体积音频/视频占用过多内存。
      */
+    /** 判断是否为小宇宙播客/合集列表页（非单集 /episode/ 链接）。 */
+    fun isXiaoyuzhouCollectionUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase(Locale.ROOT)
+        if ("xiaoyuzhoufm.com" !in lower) return false
+        if ("/episode/" in lower) return false
+        return "/podcast/" in lower ||
+            "/collection/" in lower ||
+            "/episodes" in lower ||
+            "/topic/" in lower ||
+            "/playlist/" in lower
+    }
+
+    /**
+     * 0.29.0：从小宇宙合集/播客列表 HTML 中提取去重后的单集链接（纯函数，便于单测）。
+     * 兼容 `<a href="/episode/...">`、完整 URL 以及 `__NEXT_DATA__` JSON 中的 `"eid":"..."`。
+     */
+    fun extractXiaoyuzhouCollectionUrls(
+        rawUrl: String,
+        html: String,
+        maxItems: Int = 50,
+    ): List<String> {
+        if (!isXiaoyuzhouCollectionUrl(rawUrl) && "xiaoyuzhoufm.com" !in rawUrl.lowercase(Locale.ROOT)) {
+            return emptyList()
+        }
+        val ids = LinkedHashSet<String>()
+        val hrefPattern = Regex("""(?:https?://(?:www\.|m\.)?xiaoyuzhoufm\.com)?/episode/([A-Za-z0-9_-]{8,40})""")
+        hrefPattern.findAll(html).forEach { m ->
+            val id = m.groupValues[1]
+            if (id.isNotBlank()) ids.add(id)
+        }
+        if (ids.isEmpty()) {
+            val eidPattern = Regex(""""eid"\s*:\s*"([A-Za-z0-9_-]{8,40})"""")
+            eidPattern.findAll(html).forEach { m ->
+                val id = m.groupValues[1]
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        return ids.take(maxItems).map { "https://www.xiaoyuzhoufm.com/episode/$it" }
+    }
+
+    /** 若为小宇宙合集/播客页，抓取页面并拆解为单集链接队列；否则原样返回单条列表。 */
+    suspend fun expandCollectionIfNeeded(rawUrl: String): List<String> = withContext(Dispatchers.IO) {
+        val normalized = normalizeUrl(rawUrl) ?: return@withContext emptyList()
+        if (!isXiaoyuzhouCollectionUrl(normalized)) return@withContext listOf(normalized)
+        runCatching {
+            val req = Request.Builder()
+                .url(normalized)
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", WebClipperPlatformParsers.refererForMedia(normalized, normalized))
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use listOf(normalized)
+                val bytes = resp.body?.bytes() ?: return@use listOf(normalized)
+                val charset = detectCharset(resp.header("Content-Type"), bytes)
+                val html = String(bytes, charset)
+                val finalUrl = resp.request.url.toString()
+                val episodes = extractXiaoyuzhouCollectionUrls(finalUrl, html)
+                if (episodes.isNotEmpty()) episodes else listOf(finalUrl)
+            }
+        }.getOrDefault(listOf(normalized))
+    }
+
     suspend fun clipUrl(
         rawUrl: String,
         saveLocalStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = null,
+        clipImages: Boolean = true,
+        clipVideos: Boolean = true,
+        clipAudios: Boolean = true,
     ): Result<ClippedArticle> = withContext(Dispatchers.IO) {
         runCatching {
             val url = normalizeUrl(rawUrl) ?: throw IllegalArgumentException("请输入有效的网页链接（http/https）")
@@ -215,9 +284,12 @@ object WebClipperService {
                 parseHtmlToClippedArticle(
                     url = finalUrl,
                     html = html,
-                    resolveImagePath = imgResolver,
-                    resolveAudioPath = audioResolver,
-                    resolveVideoPath = videoResolver,
+                    resolveImagePath = if (clipImages) imgResolver else null,
+                    resolveAudioPath = if (clipAudios) audioResolver else null,
+                    resolveVideoPath = if (clipVideos) videoResolver else null,
+                    clipImages = clipImages,
+                    clipVideos = clipVideos,
+                    clipAudios = clipAudios,
                 )
             }
         }
@@ -304,6 +376,9 @@ object WebClipperService {
         resolveImagePath: ((resolvedUrl: String) -> String?)? = null,
         resolveAudioPath: ((resolvedUrl: String) -> String?)? = null,
         resolveVideoPath: ((resolvedUrl: String) -> String?)? = null,
+        clipImages: Boolean = true,
+        clipVideos: Boolean = true,
+        clipAudios: Boolean = true,
     ): ClippedArticle {
         val cleaned = stripNoiseTags(html)
         val platform = WebClipperPlatformParsers.extractPlatformSpecific(url, html, cleaned)
@@ -318,6 +393,8 @@ object WebClipperService {
         val seenImages = mutableSetOf<String>()
         val seenAudios = mutableSetOf<String>()
         val seenVideos = mutableSetOf<String>()
+        val savedAudioPaths = mutableListOf<String>()
+        val savedVideoPaths = mutableListOf<String>()
 
         fun resolveBestImage(imgUrl: String): String {
             val resolver = resolveImagePath ?: return imgUrl
@@ -330,6 +407,7 @@ object WebClipperService {
         }
 
         fun emitImage(imgUrl: String, alt: String): String {
+            if (!clipImages) return ""
             seenImages += imgUrl
             imageCount += 1
             val target = resolveBestImage(imgUrl)
@@ -337,10 +415,12 @@ object WebClipperService {
         }
 
         fun emitAudio(audioUrl: String, label: String): String {
+            if (!clipAudios) return ""
             seenAudios += audioUrl
             audioCount += 1
             val localPath = resolveAudioPath?.invoke(audioUrl)
             return if (localPath != null) {
+                savedAudioPaths += localPath
                 "\n\n${LocalFileImportService.attachmentDoubleLink(localPath, label)}\n\n"
             } else {
                 "\n\n[音频: $label]($audioUrl)\n\n"
@@ -348,10 +428,12 @@ object WebClipperService {
         }
 
         fun emitVideo(videoUrl: String): String {
+            if (!clipVideos) return ""
             seenVideos += videoUrl
             videoCount += 1
             val localPath = resolveVideoPath?.invoke(videoUrl)
             return if (localPath != null) {
+                savedVideoPaths += localPath
                 "\n\n[视频]($localPath)\n\n"
             } else {
                 "\n\n[视频链接]($videoUrl)\n\n"
@@ -392,14 +474,20 @@ object WebClipperService {
 
         val pinnedAudioVideoSection = buildString {
             hoistedMediaLines.forEach { append(it).append("\n\n") }
-            platform.extraAudioUrls
-                .mapNotNull { (u, lbl) -> resolveUrl(url, u)?.let { it to lbl } }
-                .filter { it.first !in seenAudios }
-                .forEach { (u, lbl) -> append(emitAudio(u, lbl)) }
+            if (clipAudios) {
+                platform.extraAudioUrls
+                    .mapNotNull { (u, lbl) -> resolveUrl(url, u)?.let { it to lbl } }
+                    .filter { it.first !in seenAudios }
+                    .forEach { (u, lbl) -> append(emitAudio(u, lbl)) }
+            }
 
-            val candidateVideos = platform.extraVideoUrls
-                .mapNotNull { resolveUrl(url, it) }
-                .filter { it !in seenVideos }
+            val candidateVideos = if (clipVideos) {
+                platform.extraVideoUrls
+                    .mapNotNull { resolveUrl(url, it) }
+                    .filter { it !in seenVideos }
+            } else {
+                emptyList()
+            }
             if (candidateVideos.isNotEmpty()) {
                 val isSingleVideoHost = "xiaohongshu.com" in url.lowercase(Locale.ROOT) ||
                     "xhslink.com" in url.lowercase(Locale.ROOT)
@@ -411,6 +499,7 @@ object WebClipperService {
                             downloadedLocal = local
                             seenVideos += cand
                             videoCount += 1
+                            savedVideoPaths += local
                             break
                         }
                     }
@@ -425,9 +514,13 @@ object WebClipperService {
             }
         }.trim()
 
-        val remainingExtraImgs = platform.extraImageUrls
-            .mapNotNull { resolveUrl(url, it) }
-            .filter { it !in seenImages }
+        val remainingExtraImgs = if (clipImages) {
+            platform.extraImageUrls
+                .mapNotNull { resolveUrl(url, it) }
+                .filter { it !in seenImages }
+        } else {
+            emptyList()
+        }
         val lowerUrl = url.lowercase(Locale.ROOT)
         val isGalleryPost = remainingExtraImgs.size >= 2 && (
             "mp.weixin.qq.com" in lowerUrl ||
@@ -480,6 +573,8 @@ object WebClipperService {
             imageCount = imageCount,
             audioCount = audioCount,
             videoCount = videoCount,
+            localAudioPaths = savedAudioPaths.distinct(),
+            localVideoPaths = savedVideoPaths.distinct(),
         )
     }
 
