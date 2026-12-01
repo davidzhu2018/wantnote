@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.27.3",
+            date = "2026-11-30",
+            items = listOf(
+                "修复长按笔记卡片设置底纹样式未持久化生效的问题（NoteDao 补齐 backgroundPattern 列更新与直接更新语句），并补齐极简视图底纹渲染，同时消除弹窗内网格嵌套滚动冲突",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.27.2",
             date = "2026-11-30",
             items = listOf(

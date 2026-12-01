@@ -451,56 +451,63 @@ fun BoxPatternPickerDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(BoxPatternCatalog.PRESETS, key = { it.id }) { preset ->
-                        val isSelected = currentPattern == preset.storageKey
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectPattern(preset.storageKey) },
+                    BoxPatternCatalog.PRESETS.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 0.8.dp,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(10.dp),
-                                    ),
-                            ) {
-                                BoxPatternBackground(
-                                    pattern = preset.storageKey,
-                                    shape = RoundedCornerShape(10.dp),
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CheckCircle,
-                                        contentDescription = "已选中",
-                                        tint = MaterialTheme.colorScheme.primary,
+                            rowItems.forEach { preset ->
+                                val isSelected = currentPattern == preset.storageKey
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onSelectPattern(preset.storageKey) },
+                                ) {
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(3.dp)
-                                            .size(16.dp),
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(
+                                                width = if (isSelected) 2.dp else 0.8.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                shape = RoundedCornerShape(10.dp),
+                                            ),
+                                    ) {
+                                        BoxPatternBackground(
+                                            pattern = preset.storageKey,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CheckCircle,
+                                                contentDescription = "已选中",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(3.dp)
+                                                    .size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                             }
-                            Text(
-                                text = preset.name,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
+                            repeat(4 - rowItems.size) {
+                                Box(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }

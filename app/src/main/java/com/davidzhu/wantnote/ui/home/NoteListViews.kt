@@ -560,7 +560,7 @@ private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: 
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(items, key = { it.note.id }) { item ->
-            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 5, multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
+            NoteCard(onClick = { onOpenNote(item.note.id) }, onLongClick = { onLongPressNote(item.note.id) }, elevation = 5, backgroundPattern = BoxPatternCatalog.resolveEffectivePattern(item.note.backgroundPattern, item.noteBox?.backgroundPattern.orEmpty()), multiSelectMode = multiSelectMode, selected = item.note.id in selectedIds, onToggleSelect = { onToggleSelect(item.note.id) }) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

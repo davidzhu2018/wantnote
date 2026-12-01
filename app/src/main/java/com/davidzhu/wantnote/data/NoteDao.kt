@@ -222,7 +222,7 @@ interface NoteDao {
             createdAt = :createdAt, updatedAt = :updatedAt, boxId = :boxId,
             locationName = :locationName, locationAddress = :locationAddress,
             locationLat = :locationLat, locationLng = :locationLng,
-            pinned = :pinned, starred = :starred
+            pinned = :pinned, starred = :starred, backgroundPattern = :backgroundPattern
         WHERE id = :id
         """,
     )
@@ -240,6 +240,7 @@ interface NoteDao {
         locationLng: Double,
         pinned: Boolean,
         starred: Boolean,
+        backgroundPattern: String,
     )
 
     @Transaction
@@ -248,6 +249,7 @@ interface NoteDao {
             updateColumns(
                 note.id, note.title, note.body, note.mdPath, note.createdAt, note.updatedAt, note.boxId,
                 note.locationName, note.locationAddress, note.locationLat, note.locationLng, note.pinned, note.starred,
+                note.backgroundPattern,
             )
         }
     }
@@ -259,10 +261,14 @@ interface NoteDao {
                 updateColumns(
                     note.id, note.title, note.body, note.mdPath, note.createdAt, note.updatedAt, note.boxId,
                     note.locationName, note.locationAddress, note.locationLat, note.locationLng, note.pinned, note.starred,
+                    note.backgroundPattern,
                 )
             }
         }
     }
+
+    @Query("UPDATE notes SET backgroundPattern = :pattern, updatedAt = :updatedAt WHERE id = :noteId")
+    suspend fun updateBackgroundPattern(noteId: String, pattern: String, updatedAt: Long)
 
     /** 0.18.0：更新笔记的地点 POI（传空串即清除位置）。 */
     @Query(
