@@ -878,4 +878,68 @@ class V025FeaturesTest {
         assertFalse(WebClipperService.isSupportedClipUrl("ftp://example.com/file"))
         assertFalse(WebClipperService.isSupportedClipUrl("   "))
     }
+
+    @Test
+    fun v0292_webDavPropfindXmlParsing_extractsFilesAndSizes() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <d:multistatus xmlns:d="DAV:">
+              <d:response>
+                <d:href>/dav/wantnote/media/</d:href>
+                <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/dav/wantnote/media/photo%201.jpg</d:href>
+                <d:propstat><d:prop><d:getcontentlength>12345</d:getcontentlength></d:prop></d:propstat>
+              </d:response>
+              <d:response>
+                <d:href>/dav/wantnote/media/voice.m4a</d:href>
+                <d:propstat><d:prop><d:getcontentlength>98765</d:getcontentlength></d:prop></d:propstat>
+              </d:response>
+            </d:multistatus>
+        """.trimIndent()
+        val parsed = com.davidzhu.wantnote.sync.WebDavClient.parsePropfindFileSizes(xml)
+        assertEquals(2, parsed.size)
+        assertEquals(12345L, parsed["photo 1.jpg"])
+        assertEquals(98765L, parsed["voice.m4a"])
+    }
+
+    @Test
+    fun v0292_syncIncrementalPlanner_detectsEmptyIdenticalAndDelta() {
+        val n1 = com.davidzhu.wantnote.data.Note(id = "n1", title = "A", body = "hello", createdAt = 1L, updatedAt = 10L)
+        val n2 = com.davidzhu.wantnote.data.Note(id = "n2", title = "B", body = "world", createdAt = 2L, updatedAt = 20L)
+        val a1 = com.davidzhu.wantnote.sync.SyncAttachment("media/a.jpg", 100L, "sha1")
+        val a2 = com.davidzhu.wantnote.sync.SyncAttachment("media/b.jpg", 200L, "sha2")
+
+        val local = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 1000L,
+            notes = listOf(n1, n2),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            attachments = listOf(a1, a2),
+        )
+        // 1. 云端为空 -> 自动全量上传
+        val fullPlan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(local, null)
+        assertTrue(fullPlan.isFullUpload)
+        assertTrue(fullPlan.hasChanges)
+        assertEquals(2, fullPlan.attachmentsToUpload.size)
+
+        // 2. 本地与云端完全一致 -> 增量比对无变更，跳过上传
+        val noChangePlan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(local, local.copy(exportedAt = 999L))
+        assertFalse(noChangePlan.isFullUpload)
+        assertFalse(noChangePlan.hasChanges)
+        assertTrue(noChangePlan.attachmentsToUpload.isEmpty())
+
+        // 3. 仅 n2 更新且新增 a2 -> 仅增量上传变更项
+        val remoteOlder = local.copy(
+            notes = listOf(n1, n2.copy(updatedAt = 15L, body = "old")),
+            attachments = listOf(a1),
+        )
+        val deltaPlan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(local, remoteOlder)
+        assertFalse(deltaPlan.isFullUpload)
+        assertTrue(deltaPlan.hasChanges)
+        assertEquals(1, deltaPlan.changedNoteCount)
+        assertEquals(listOf(a2), deltaPlan.attachmentsToUpload)
+    }
 }

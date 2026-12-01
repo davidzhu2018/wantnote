@@ -250,13 +250,13 @@ fun WantNoteApp(
         clipboardChangeTick,
         clipperSettings.enabled,
         clipperSettings.autoWatchClipboard,
-        clipperDialogOpen,
     ) {
         if (!windowInfo.isWindowFocused || !clipperSettings.enabled || !clipperSettings.autoWatchClipboard || clipperDialogOpen) {
             return@LaunchedEffect
         }
         // 稍作延迟以确保系统剪贴板在窗口获焦后可读
         delay(200L)
+        if (clipperDialogOpen) return@LaunchedEffect
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clipText = runCatching {
             cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
@@ -264,6 +264,8 @@ fun WantNoteApp(
         val candidate = WebClipperService.extractUrls(clipText)
             .firstOrNull { historyStore.shouldPromptClipboard(it) }
         if (candidate != null) {
+            // 0.29.2：一经触发即刻标记该链接已提示，确保无论用户点击取消、后台剪藏、开始后台剪藏或其他按钮都只弹一次
+            historyStore.markDismissed(candidate)
             autoClipPromptUrl = candidate
             clipperDialogOpen = true
         }

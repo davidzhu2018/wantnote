@@ -154,7 +154,7 @@ object CloudSyncCoordinator {
                 val remoteTs = runCatching { sync.fetchRemoteManifestTimestamp() }.getOrNull()
                 val lastKnownRemote = store.lastKnownRemoteExportedAt()
                 if (remoteTs != null && remoteTs > 0L && remoteTs > lastKnownRemote) {
-                    val dlRes = sync.download { p, stage -> _syncProgress.value = p to stage }
+                    val dlRes = sync.download(forceFull = false) { p, stage -> _syncProgress.value = p to stage }
                     if (dlRes.isSuccess) {
                         downloaded = true
                         store.setLastKnownRemoteExportedAt(remoteTs)
@@ -169,7 +169,7 @@ object CloudSyncCoordinator {
 
             val lastSyncedLocal = store.lastSyncedLocalUpdatedAt()
             if (latestLocalUpdatedAt > 0L && latestLocalUpdatedAt > lastSyncedLocal) {
-                val upRes = sync.upload { p, stage -> _syncProgress.value = p to stage }
+                val upRes = sync.upload(forceFull = false) { p, stage -> _syncProgress.value = p to stage }
                 if (upRes.isSuccess) {
                     uploaded = true
                     store.setLastSyncedLocalUpdatedAt(latestLocalUpdatedAt)

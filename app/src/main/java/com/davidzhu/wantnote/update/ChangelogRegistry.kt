@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.29.2",
+            date = "2026-12-01",
+            items = listOf(
+                "修复 WebDAV 上传时提示服务器拒绝写入 manifest.json：修复目录列举正则导致重复全量传附件触发限流的问题，改用通用二进制 Content-Type 并增加无 Overwrite 头重试及先删后写兜底策略",
+                "全面升级 WebDAV 与 S3 云同步为增量同步：手动上传/下载、首页同步图标与下拉刷新均先比对差异仅同步变更内容（仅云端或本地为空时自动全量同步），并新增「强制上传到云端」与「强制下载到本地」按钮",
+                "修复剪贴板自动监听弹窗重复弹出问题：无论用户点击取消、后台剪藏、开始后台剪藏或忽略，同一链接均严格只弹一次",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.29.1",
             date = "2026-12-01",
             items = listOf(

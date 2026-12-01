@@ -79,6 +79,9 @@ fun WebClipperDialog(
     }
 
     fun submit(rawInput: String) {
+        WebClipperService.extractUrls(rawInput).forEach { historyStore.markDismissed(it) }
+        initialPromptUrl?.takeIf { it.isNotBlank() }?.let { historyStore.markDismissed(it) }
+        clipboardUrls.forEach { historyStore.markDismissed(it) }
         val chosenBox = selectedBoxId?.let { id -> boxes.firstOrNull { it.id == id } }
         val targetName = chosenBox?.name ?: WebClipperService.DEFAULT_CLIP_BOX_NAME
         val err = onSubmitAsync(rawInput, targetName, chosenBox?.id)
@@ -168,6 +171,7 @@ fun WebClipperDialog(
                             }
                             WantTextButton(
                                 onClick = {
+                                    historyStore.markDismissed(detectedUrl)
                                     urlInput = detectedUrl
                                     clipboardDismissed = true
                                 },

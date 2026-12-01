@@ -1,6 +1,7 @@
 package com.davidzhu.wantnote.sync
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.davidzhu.wantnote.data.AiProvider
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.DinoxCachedBox
@@ -126,29 +127,71 @@ class CloudSyncService(
     }
 
     suspend fun upload(
+        forceFull: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         var contentSummary = "本地快照"
+        var directionLabel = if (forceFull) "强制上传" else "上传（增量）"
         val settings = resolvedSettings()
         val result = runCatching {
             onProgress(0.05f, "正在连接云端存储…")
             validate(settings)
             val backend = clientFor(settings)
             backend.ensureAppFolder()
-            onProgress(0.15f, "正在整理本地笔记与配置快照…")
+            onProgress(0.12f, "正在整理本地笔记与配置快照…")
             val snapshot = exportSnapshot()
-            contentSummary = "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 附件 ${snapshot.attachments.size} 个 · 字体 ${snapshot.fonts.size} 个" 
-            val remoteMediaSizes = runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
-            val remoteFontSizes = runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
-            val totalFiles = (snapshot.attachments.size + snapshot.fonts.size).coerceAtLeast(1)
+
+            val plan = if (forceFull) {
+                SyncIncrementalPlanner.UploadDiffPlan(
+                    isFullUpload = true,
+                    hasChanges = true,
+                    changedNoteCount = snapshot.notes.size,
+                    attachmentsToUpload = snapshot.attachments,
+                    fontsToUpload = snapshot.fonts,
+                )
+            } else {
+                onProgress(0.18f, "正在拉取云端清单进行增量比对…")
+                val remoteSnapshot = runCatching {
+                    SyncSnapshot.fromJson(backend.getText("wantnote/manifest.json"))
+                }.getOrNull()
+                SyncIncrementalPlanner.planUpload(snapshot, remoteSnapshot)
+            }
+
+            if (!forceFull && plan.isFullUpload) {
+                directionLabel = "上传（全量）"
+            }
+
+            if (!forceFull && !plan.hasChanges) {
+                contentSummary = "增量比对无变更（共 ${snapshot.notes.size} 篇笔记）"
+                onProgress(1f, "云端已是最新")
+                return@runCatching "云端已是最新（增量比对无变更，跳过上传）"
+            }
+
+            val remoteMediaSizes = if (forceFull) {
+                emptyMap()
+            } else {
+                runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
+            }
+            val remoteFontSizes = if (forceFull) {
+                emptyMap()
+            } else {
+                runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
+            }
+
+            val attachmentsToSend = plan.attachmentsToUpload
+            val fontsToSend = plan.fontsToUpload
+            val totalFiles = (attachmentsToSend.size + fontsToSend.size).coerceAtLeast(1)
             var doneFiles = 0
-            snapshot.attachments.forEach { item ->
+            var uploadedFiles = 0
+
+            attachmentsToSend.forEach { item ->
                 val file = media.fileFor(item.relativePath)
                 if (file.exists() && file.length() > 0L) {
                     val remoteSize = remoteMediaSizes[file.name]
-                    if (remoteSize == null || remoteSize != file.length()) {
+                    if (forceFull || remoteSize == null || remoteSize != file.length()) {
                         runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
+                            .onSuccess { uploadedFiles += 1 }
                             .onFailure { err ->
                                 val msg = err.message.orEmpty()
                                 if ("403" !in msg && "400" !in msg) throw err
@@ -156,14 +199,18 @@ class CloudSyncService(
                     }
                 }
                 doneFiles += 1
-                onProgress(0.15f + 0.7f * (doneFiles.toFloat() / totalFiles), "正在上传附件 ($doneFiles/$totalFiles)…")
+                onProgress(
+                    0.22f + 0.65f * (doneFiles.toFloat() / totalFiles),
+                    if (forceFull) "正在强制上传附件 ($doneFiles/$totalFiles)…" else "正在增量上传附件 ($doneFiles/$totalFiles)…",
+                )
             }
-            snapshot.fonts.forEach { item ->
+            fontsToSend.forEach { item ->
                 val file = media.fileFor(item.relativePath)
                 if (file.exists() && file.length() > 0L) {
                     val remoteSize = remoteFontSizes[file.name]
-                    if (remoteSize == null || remoteSize != file.length()) {
+                    if (forceFull || remoteSize == null || remoteSize != file.length()) {
                         runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
+                            .onSuccess { uploadedFiles += 1 }
                             .onFailure { err ->
                                 val msg = err.message.orEmpty()
                                 if ("403" !in msg && "400" !in msg) throw err
@@ -171,8 +218,12 @@ class CloudSyncService(
                     }
                 }
                 doneFiles += 1
-                onProgress(0.15f + 0.7f * (doneFiles.toFloat() / totalFiles), "正在上传字体 ($doneFiles/$totalFiles)…")
+                onProgress(
+                    0.22f + 0.65f * (doneFiles.toFloat() / totalFiles),
+                    if (forceFull) "正在强制上传字体 ($doneFiles/$totalFiles)…" else "正在增量上传字体 ($doneFiles/$totalFiles)…",
+                )
             }
+
             onProgress(0.92f, "正在流式写入并上传清单 manifest.json…")
             val tempManifest = File.createTempFile("wantnote-manifest-", ".json", context?.cacheDir)
             try {
@@ -182,7 +233,18 @@ class CloudSyncService(
                 runCatching { tempManifest.delete() }
             }
             onProgress(1f, "上传完成")
-            "已上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒、${snapshot.attachments.size} 个附件与全部用户配置"
+            contentSummary = if (forceFull || plan.isFullUpload) {
+                "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 上传文件 $uploadedFiles 个"
+            } else {
+                "增量笔记 ${plan.changedNoteCount} 篇 · 上传文件 $uploadedFiles 个"
+            }
+            if (forceFull) {
+                "已强制全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体"
+            } else if (plan.isFullUpload) {
+                "云端为空，已全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体"
+            } else {
+                "已增量上传：变更 ${plan.changedNoteCount} 条笔记、新增/更新 $uploadedFiles 个附件/字体"
+            }
         }.recoverCatching { error ->
             throw SyncException(safe(error, settings))
         }
@@ -190,7 +252,7 @@ class CloudSyncService(
             CloudSyncHistoryStore(ctx).record(
                 CloudSyncHistoryRecord(
                     startedAt = startedAt,
-                    direction = "上传",
+                    direction = directionLabel,
                     summary = contentSummary,
                     success = result.isSuccess,
                     resultMessage = result.getOrElse { it.message ?: "上传失败" },
@@ -202,10 +264,12 @@ class CloudSyncService(
     }
 
     suspend fun download(
+        forceFull: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         var contentSummary = "云端快照"
+        var directionLabel = if (forceFull) "强制下载" else "下载（增量）"
         val settings = resolvedSettings()
         val result = runCatching {
             onProgress(0.08f, "正在连接云端读取清单…")
@@ -214,49 +278,82 @@ class CloudSyncService(
             val text = backend.getText("wantnote/manifest.json")
             onProgress(0.2f, "正在解析云端快照…")
             val snapshot = SyncSnapshot.fromJson(text)
-            contentSummary = "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 附件 ${snapshot.attachments.size} 个" 
-
-            // 1. 先合并/创建远端卡片盒，建立 remoteBoxId -> localBoxId 映射。
-            val boxIdMap = mutableMapOf<String, String>()
-            snapshot.boxes.forEach { remoteBox ->
-                val localBox = notes.mergeRemoteBox(remoteBox)
-                boxIdMap[remoteBox.id] = localBox.id
-            }
-
-            onProgress(0.35f, "正在合并 ${snapshot.notes.size} 条笔记…")
-            // 1.5 0.23.0（P1 Tombstone 同步删除语义）：通过 SyncConflictResolver 传播远端删除墓碑。
             val localNotesNow = notes.getAllNotes()
-            val localTombstones = runCatching { notes.getAllDeletedNotes() }.getOrDefault(emptyList())
-            val diffPlan = SyncConflictResolver.computePlan(
-                localNotes = localNotesNow,
-                remoteNotes = snapshot.notes,
-                localTombstones = localTombstones,
-                remoteTombstones = snapshot.deletedNotes,
-            )
-            diffPlan.toDeleteLocalIds.forEach { delId ->
-                runCatching { notes.deleteNote(delId) }
+            val localWasEmpty = localNotesNow.isEmpty()
+            if (!forceFull && localWasEmpty) {
+                directionLabel = "下载（全量）"
             }
-            if (diffPlan.mergedTombstones.isNotEmpty()) {
-                runCatching { notes.upsertDeletedNotes(diffPlan.mergedTombstones) }
-            }
-            val applyIds = diffPlan.toApplyRemote.mapTo(HashSet()) { it.id }
+            contentSummary = "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 附件 ${snapshot.attachments.size} 个"
 
-            // 2. 合并笔记与块（携带映射后的卡片盒归属）。
+            val boxIdMap = mutableMapOf<String, String>()
             var applied = 0
-            val blocksByNote = snapshot.blocks.groupBy { it.noteId }
-            snapshot.notes.forEach { remote ->
-                if (remote.id !in applyIds) return@forEach
-                val mappedBoxId = resolveMappedBoxId(
-                    rawBoxId = remote.boxId,
-                    fallbackName = snapshot.noteBoxNames[remote.id].orEmpty(),
-                    boxIdMap = boxIdMap,
-                    exportedAt = snapshot.exportedAt,
+            var deletedLocalCount = 0
+
+            if (forceFull && db != null) {
+                onProgress(0.35f, "正在强制清空本地并写入云端全量数据…")
+                db.withTransaction {
+                    db.tagDao().deleteAllCrossRefs()
+                    db.noteLinkDao().deleteAll()
+                    db.blockDao().deleteAll()
+                    db.noteDao().deleteAll()
+                    db.noteBoxDao().deleteAll()
+                    db.tagDao().deleteAll()
+                    if (snapshot.boxes.isNotEmpty()) db.noteBoxDao().upsertAll(snapshot.boxes)
+                    if (snapshot.notes.isNotEmpty()) db.noteDao().upsertAll(snapshot.notes)
+                    if (snapshot.blocks.isNotEmpty()) {
+                        db.blockDao().upsertAll(
+                            snapshot.blocks.mapIndexed { idx, b -> b.copy(sortOrder = idx) },
+                        )
+                    }
+                }
+                snapshot.boxes.forEach { boxIdMap[it.id] = it.id }
+                if (snapshot.deletedNotes.isNotEmpty()) {
+                    runCatching { notes.upsertDeletedNotes(snapshot.deletedNotes) }
+                }
+                applied = snapshot.notes.size
+            } else {
+                // 1. 先合并/创建远端卡片盒，建立 remoteBoxId -> localBoxId 映射。
+                snapshot.boxes.forEach { remoteBox ->
+                    val localBox = notes.mergeRemoteBox(remoteBox)
+                    boxIdMap[remoteBox.id] = localBox.id
+                }
+
+                onProgress(0.35f, "正在增量比对并合并 ${snapshot.notes.size} 条笔记…")
+                // 1.5 0.23.0（P1 Tombstone 同步删除语义）：通过 SyncConflictResolver 传播远端删除墓碑。
+                val localTombstones = runCatching { notes.getAllDeletedNotes() }.getOrDefault(emptyList())
+                val diffPlan = SyncConflictResolver.computePlan(
+                    localNotes = localNotesNow,
+                    remoteNotes = snapshot.notes,
+                    localTombstones = localTombstones,
+                    remoteTombstones = snapshot.deletedNotes,
                 )
-                val used = notes.mergeRemoteNote(
-                    remote.copy(boxId = mappedBoxId),
-                    blocksByNote[remote.id].orEmpty(),
-                )
-                if (used) applied += 1
+                diffPlan.toDeleteLocalIds.forEach { delId ->
+                    runCatching {
+                        notes.deleteNote(delId)
+                        deletedLocalCount += 1
+                    }
+                }
+                if (diffPlan.mergedTombstones.isNotEmpty()) {
+                    runCatching { notes.upsertDeletedNotes(diffPlan.mergedTombstones) }
+                }
+                val applyIds = diffPlan.toApplyRemote.mapTo(HashSet()) { it.id }
+
+                // 2. 合并笔记与块（携带映射后的卡片盒归属）。
+                val blocksByNote = snapshot.blocks.groupBy { it.noteId }
+                snapshot.notes.forEach { remote ->
+                    if (remote.id !in applyIds) return@forEach
+                    val mappedBoxId = resolveMappedBoxId(
+                        rawBoxId = remote.boxId,
+                        fallbackName = snapshot.noteBoxNames[remote.id].orEmpty(),
+                        boxIdMap = boxIdMap,
+                        exportedAt = snapshot.exportedAt,
+                    )
+                    val used = notes.mergeRemoteNote(
+                        remote.copy(boxId = mappedBoxId),
+                        blocksByNote[remote.id].orEmpty(),
+                    )
+                    if (used) applied += 1
+                }
             }
             onProgress(0.65f, "正在同步本地 Markdown 文件与双链…")
             runCatching { notes.ensureMarkdownFiles() }
@@ -340,11 +437,12 @@ class CloudSyncService(
                 notes.attachTag(ref.noteId, localTagId)
             }
 
-            // 8. 下载附件与自定义字体。
+            // 8. 下载附件与自定义字体（强制下载时无视本地缓存全部重下；增量模式跳过大小一致的本地文件）。
             var downloaded = 0
-            (snapshot.attachments + snapshot.fonts).forEach { item ->
+            val allRemoteFiles = snapshot.attachments + snapshot.fonts
+            allRemoteFiles.forEachIndexed { idx, item ->
                 val dest = media.fileFor(item.relativePath)
-                val need = !dest.exists() || dest.length() != item.size
+                val need = forceFull || !dest.exists() || dest.length() != item.size
                 if (need) {
                     dest.parentFile?.mkdirs()
                     val tmp = File(dest.parentFile, dest.name + ".part")
@@ -356,16 +454,29 @@ class CloudSyncService(
                     }
                     downloaded += 1
                 }
+                if (allRemoteFiles.isNotEmpty()) {
+                    onProgress(0.8f + 0.18f * ((idx + 1).toFloat() / allRemoteFiles.size), "正在下载文件 (${idx + 1}/${allRemoteFiles.size})…")
+                }
             }
-            "已下载合并：更新或新增 $applied 条笔记、${snapshot.boxes.size} 个卡片盒，写入 $downloaded 个文件并恢复用户配置（未提及的本地笔记已保留）"
+            onProgress(1f, "下载完成")
+            when {
+                forceFull ->
+                    "已强制全量下载覆盖：$applied 条笔记、${snapshot.boxes.size} 个卡片盒、$downloaded 个附件/字体与用户配置"
+                localWasEmpty ->
+                    "本地为空，已全量下载 $applied 条笔记、${snapshot.boxes.size} 个卡片盒与 $downloaded 个附件/字体"
+                applied == 0 && deletedLocalCount == 0 && downloaded == 0 ->
+                    "本地已是最新（增量比对无变更）"
+                else ->
+                    "已增量下载合并：更新或新增 $applied 条笔记，写入 $downloaded 个文件并同步配置"
+            }
         }.recoverCatching { error ->
             throw SyncException(safe(error, settings))
         }
-            context?.let { ctx ->
+        context?.let { ctx ->
             CloudSyncHistoryStore(ctx).record(
                 CloudSyncHistoryRecord(
                     startedAt = startedAt,
-                    direction = "下载",
+                    direction = directionLabel,
                     summary = contentSummary,
                     success = result.isSuccess,
                     resultMessage = result.getOrElse { it.message ?: "下载失败" },
@@ -1163,5 +1274,88 @@ internal data class SyncSnapshot(
             }
             return out
         }
+    }
+}
+
+
+/**
+ * 0.29.2：云同步增量上传比对器（同时适用于 WebDAV 与 S3，纯函数便于 JVM 单测）。
+ *
+ * - 当云端为空（manifest 不存在或无任何笔记/卡片盒/附件）时，自动执行全量上传；
+ * - 当云端已有快照时，仅上传新增/更新的附件与字体，若笔记/配置/附件均无变化则跳过上传。
+ */
+internal object SyncIncrementalPlanner {
+    data class UploadDiffPlan(
+        val isFullUpload: Boolean,
+        val hasChanges: Boolean,
+        val changedNoteCount: Int,
+        val attachmentsToUpload: List<SyncAttachment>,
+        val fontsToUpload: List<SyncAttachment>,
+    )
+
+    fun planUpload(local: SyncSnapshot, remote: SyncSnapshot?): UploadDiffPlan {
+        if (remote == null || (remote.notes.isEmpty() && remote.boxes.isEmpty() && remote.attachments.isEmpty())) {
+            return UploadDiffPlan(
+                isFullUpload = true,
+                hasChanges = true,
+                changedNoteCount = local.notes.size,
+                attachmentsToUpload = local.attachments,
+                fontsToUpload = local.fonts,
+            )
+        }
+
+        val remoteNotesById = remote.notes.associateBy { it.id }
+        var changedNotes = 0
+        local.notes.forEach { n ->
+            val r = remoteNotesById[n.id]
+            if (r == null ||
+                r.updatedAt != n.updatedAt ||
+                r.title != n.title ||
+                r.body != n.body ||
+                r.boxId != n.boxId ||
+                r.pinned != n.pinned ||
+                r.starred != n.starred ||
+                r.reviewed != n.reviewed ||
+                r.backgroundPattern != n.backgroundPattern
+            ) {
+                changedNotes += 1
+            }
+        }
+        val notesRemoved = remote.notes.any { it.id !in local.notes.mapTo(HashSet()) { n -> n.id } }
+
+        val remoteAttMap = remote.attachments.associateBy { it.relativePath }
+        val attachmentsToUpload = local.attachments.filter { att ->
+            val r = remoteAttMap[att.relativePath]
+            r == null || r.size != att.size || (att.sha256.isNotEmpty() && r.sha256 != att.sha256)
+        }
+
+        val remoteFontMap = remote.fonts.associateBy { it.relativePath }
+        val fontsToUpload = local.fonts.filter { f ->
+            val r = remoteFontMap[f.relativePath]
+            r == null || r.size != f.size || (f.sha256.isNotEmpty() && r.sha256 != f.sha256)
+        }
+
+        val metaChanged = local.boxes != remote.boxes ||
+            local.tags != remote.tags ||
+            local.noteTags != remote.noteTags ||
+            local.noteLinks != remote.noteLinks ||
+            local.deletedNotes != remote.deletedNotes ||
+            local.userSettings != remote.userSettings ||
+            local.aiProviders != remote.aiProviders ||
+            local.dinoxSyncRules != remote.dinoxSyncRules
+
+        val hasChanges = changedNotes > 0 ||
+            notesRemoved ||
+            metaChanged ||
+            attachmentsToUpload.isNotEmpty() ||
+            fontsToUpload.isNotEmpty()
+
+        return UploadDiffPlan(
+            isFullUpload = false,
+            hasChanges = hasChanges,
+            changedNoteCount = changedNotes,
+            attachmentsToUpload = attachmentsToUpload,
+            fontsToUpload = fontsToUpload,
+        )
     }
 }

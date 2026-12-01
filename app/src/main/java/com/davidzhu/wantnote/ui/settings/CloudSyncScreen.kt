@@ -434,22 +434,72 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text("测试并保存") }
         Spacer(modifier = Modifier.height(8.dp))
+        var confirmForceAction by remember { mutableStateOf<String?>(null) }
         WantTextButton(
             onClick = {
-                runAction("正在准备上传…") { cb ->
+                runAction("正在增量上传…") { cb ->
                     sync.saveCredentialsSecurely(draft())
-                    sync.upload(cb)
+                    sync.upload(forceFull = false, onProgress = cb)
                 }
             },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("上传") }
+        ) { Text("上传（增量）") }
         Spacer(modifier = Modifier.height(8.dp))
         WantTextButton(
-            onClick = { runAction("正在准备下载…") { cb -> sync.download(cb) } },
+            onClick = { runAction("正在增量下载…") { cb -> sync.download(forceFull = false, onProgress = cb) } },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("下载") }
+        ) { Text("下载（增量）") }
+        Spacer(modifier = Modifier.height(8.dp))
+        WantTextButton(
+            onClick = { confirmForceAction = "upload" },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("强制上传到云端", color = MaterialTheme.colorScheme.error) }
+        Spacer(modifier = Modifier.height(8.dp))
+        WantTextButton(
+            onClick = { confirmForceAction = "download" },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("强制下载到本地", color = MaterialTheme.colorScheme.error) }
+
+        if (confirmForceAction != null) {
+            val isUpload = confirmForceAction == "upload"
+            WantAlertDialog(
+                onDismissRequest = { confirmForceAction = null },
+                title = { Text(if (isUpload) "强制上传到云端？" else "强制下载到本地？") },
+                text = {
+                    Text(
+                        if (isUpload) {
+                            "将跳过内容比对，强制把本地全部笔记、附件与配置全量上传并覆盖云端数据，是否继续？"
+                        } else {
+                            "将跳过内容比对，强制清空本地笔记并用云端全量数据覆盖本地，是否继续？"
+                        },
+                    )
+                },
+                confirmButton = {
+                    WantButton(
+                        onClick = {
+                            confirmForceAction = null
+                            if (isUpload) {
+                                runAction("正在强制全量上传…") { cb ->
+                                    sync.saveCredentialsSecurely(draft())
+                                    sync.upload(forceFull = true, onProgress = cb)
+                                }
+                            } else {
+                                runAction("正在强制全量下载…") { cb ->
+                                    sync.download(forceFull = true, onProgress = cb)
+                                }
+                            }
+                        },
+                    ) { Text(if (isUpload) "确认强制上传" else "确认强制下载") }
+                },
+                dismissButton = {
+                    WantTextButton(onClick = { confirmForceAction = null }) { Text("取消") }
+                },
+            )
+        }
         if (busy) {
             Spacer(modifier = Modifier.height(14.dp))
             WantLinearProgressIndicator(

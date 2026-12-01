@@ -117,22 +117,7 @@ internal class WebDavClient(
         }.getOrNull() ?: return emptyMap()
         if (resp.code !in 200..299) return emptyMap()
 
-        val result = HashMap<String, Long>()
-        val responseRegex = Regex("""(?is)<[^>]*:?response[^>]*>(.*?)</[^>]*:?response>""")
-        val hrefRegex = Regex("""(?is)<[^>]*:?href[^>]*>(.*?)</[^>]*:?href>""")
-        val lenRegex = Regex("""(?is)<[^>]*:?getcontentlength[^>]*>(\d+)</[^>]*:?getcontentlength>""")
-        responseRegex.findAll(resp.body).forEach { m ->
-            val block = m.groupValues[1]
-            val href = hrefRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
-            if (href.isEmpty() || href.endsWith("/")) return@forEach
-            val decodedName = runCatching {
-                URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
-            }.getOrDefault(href.substringAfterLast('/'))
-            if (decodedName.isBlank()) return@forEach
-            val size = lenRegex.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
-            result[decodedName] = size
-        }
-        return result
+        return parsePropfindFileSizes(resp.body)
     }
 
     fun put(relative: String, file: File) {
@@ -141,14 +126,14 @@ internal class WebDavClient(
     }
 
     fun putJsonFile(relative: String, file: File) {
-        val mediaType = "application/json; charset=utf-8".toMediaType()
-        putWithRetry(relative) { file.asRequestBody(mediaType) }
+        val mediaType = "application/octet-stream".toMediaType()
+        putWithRetry(relative, allowDeleteFallback = true) { file.asRequestBody(mediaType) }
     }
 
     fun putText(relative: String, text: String) {
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        val mediaType = "application/json; charset=utf-8".toMediaType()
-        putWithRetry(relative) { bytes.toRequestBody(mediaType) }
+        val mediaType = "application/octet-stream".toMediaType()
+        putWithRetry(relative, allowDeleteFallback = true) { bytes.toRequestBody(mediaType) }
     }
 
     fun put(relative: String, input: InputStream, length: Long, contentType: String) {
@@ -171,35 +156,57 @@ internal class WebDavClient(
         }
     }
 
-    private fun putWithRetry(relative: String, bodyFactory: () -> RequestBody) {
+    private fun putWithRetry(
+        relative: String,
+        allowDeleteFallback: Boolean = false,
+        bodyFactory: () -> RequestBody,
+    ) {
         val parent = relative.trim('/').substringBeforeLast('/', "")
         if (parent.isNotEmpty() && parent !in verifiedFolders) {
             runCatching { ensureFolder(parent) }
         }
-        val headers = mapOf("Overwrite" to "T")
         val targetUrl = join(relative)
         var response = execute(
             method = "PUT",
             url = targetUrl,
             body = bodyFactory(),
-            extraHeaders = headers,
+            extraHeaders = mapOf("Overwrite" to "T"),
         )
-        if (response.code in setOf(403, 404, 409, 423, 429, 503)) {
+        // 第 2 次重试：部分 WebDAV 代理/服务商拒绝 PUT 携带 Overwrite 头或需要重新确认父目录
+        if (response.code in setOf(400, 403, 404, 405, 409, 423, 429, 503)) {
             if (parent.isNotEmpty()) {
                 verifiedFolders.remove(parent)
                 runCatching { ensureFolder(parent) }
             }
-            runCatching { Thread.sleep(600L) }
+            runCatching { Thread.sleep(800L) }
             response = execute(
                 method = "PUT",
                 url = targetUrl,
                 body = bodyFactory(),
-                extraHeaders = headers,
+                extraHeaders = emptyMap(),
+            )
+        }
+        // 第 3 次兜底（主要针对 manifest.json 等覆盖写文件）：先 DELETE 再 PUT（兼容禁止直接覆盖的 WebDAV 服务）
+        if (allowDeleteFallback && response.code in setOf(403, 405, 409, 412, 423, 429, 503)) {
+            runCatching {
+                execute(
+                    method = "DELETE",
+                    url = targetUrl,
+                    body = null,
+                    extraHeaders = emptyMap(),
+                )
+            }
+            runCatching { Thread.sleep(1500L) }
+            response = execute(
+                method = "PUT",
+                url = targetUrl,
+                body = bodyFactory(),
+                extraHeaders = emptyMap(),
             )
         }
         if (response.code !in 200..299) {
             val hint = if (response.code == 403) {
-                "（服务器拒绝写入 $relative，请检查权限、文件名或是否触发服务商限流）"
+                "（服务器拒绝写入 $relative，请检查 WebDAV 目录写权限、地址是否指向可写子目录或是否触发服务商限流）"
             } else {
                 ""
             }
@@ -328,6 +335,26 @@ internal class WebDavClient(
                 "<d:propfind xmlns:d=\"DAV:\">" +
                 "<d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop>" +
                 "</d:propfind>"
+
+        /** 0.29.2：解析 PROPFIND Depth:1 XML 响应中的文件名与大小映射（纯函数，便于单测）。 */
+        internal fun parsePropfindFileSizes(xml: String): Map<String, Long> {
+            val result = HashMap<String, Long>()
+            val responseRegex = Regex("""(?is)<[^>]*:?response(?:\s[^>]*)?>(.*?)</[^>]*:?response>""")
+            val hrefRegex = Regex("""(?is)<[^>]*:?href(?:\s[^>]*)?>(.*?)</[^>]*:?href>""")
+            val lenRegex = Regex("""(?is)<[^>]*:?getcontentlength(?:\s[^>]*)?>(\d+)</[^>]*:?getcontentlength>""")
+            responseRegex.findAll(xml).forEach { m ->
+                val block = m.groupValues[1]
+                val href = hrefRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                if (href.isEmpty() || href.endsWith("/")) return@forEach
+                val decodedName = runCatching {
+                    URLDecoder.decode(href.substringAfterLast('/'), "UTF-8")
+                }.getOrDefault(href.substringAfterLast('/'))
+                if (decodedName.isBlank()) return@forEach
+                val size = lenRegex.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+                result[decodedName] = size
+            }
+            return result
+        }
 
         fun normalizeBase(raw: String): String {
             var value = raw.trim()
