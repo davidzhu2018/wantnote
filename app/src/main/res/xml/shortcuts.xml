@@ -14,19 +14,6 @@
         </intent>
     </shortcut>
     <shortcut
-        android:shortcutId="shortcut_web_clip"
-        android:enabled="true"
-        android:icon="@drawable/ic_shortcut_web_clip"
-        android:shortcutShortLabel="@string/shortcut_web_clip_label"
-        android:shortcutLongLabel="@string/shortcut_web_clip_label">
-        <intent
-            android:action="com.davidzhu.wantnote.action.SHORTCUT"
-            android:targetPackage="com.davidzhu.wantnote"
-            android:targetClass="com.davidzhu.wantnote.MainActivity">
-            <extra android:name="shortcut_action" android:value="web_clip" />
-        </intent>
-    </shortcut>
-    <shortcut
         android:shortcutId="shortcut_record_audio"
         android:enabled="true"
         android:icon="@drawable/ic_shortcut_record_audio"

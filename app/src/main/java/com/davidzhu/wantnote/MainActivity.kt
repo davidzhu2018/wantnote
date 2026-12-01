@@ -27,6 +27,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.AppSettings
+import com.davidzhu.wantnote.transfer.ClipperSettingsStore
 import com.davidzhu.wantnote.data.AppStorage
 import com.davidzhu.wantnote.ui.LocalAi
 import com.davidzhu.wantnote.ui.LocalBackup
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
             pendingShortcut.value = it
         }
         super.onCreate(savedInstanceState)
+        AppShortcutsManager.sync(this, ClipperSettingsStore.load(this).enabled)
         enableEdgeToEdge()
         val app = application as WantNoteApplication
         setContent {

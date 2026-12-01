@@ -48,13 +48,14 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 fun WebClipperDialog(
     boxes: List<NoteBox>,
+    initialPromptUrl: String? = null,
     onDismiss: () -> Unit,
     onSubmitAsync: (rawInput: String, targetBoxName: String, targetBoxId: String?) -> String?,
 ) {
     val context = LocalContext.current
     val historyStore = remember(context) { WebClipperHistoryStore(context) }
 
-    var urlInput by remember { mutableStateOf("") }
+    var urlInput by remember(initialPromptUrl) { mutableStateOf(initialPromptUrl.orEmpty()) }
     var clipboardUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var clipboardDismissed by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -74,7 +75,7 @@ fun WebClipperDialog(
         val clipText = runCatching {
             cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
         }.getOrNull()
-        clipboardUrls = WebClipperService.extractUrls(clipText).filterNot { historyStore.isClipped(it) }
+        clipboardUrls = WebClipperService.extractUrls(clipText).filter { historyStore.shouldPromptClipboard(it) }
     }
 
     fun submit(rawInput: String) {
@@ -88,8 +89,17 @@ fun WebClipperDialog(
         }
     }
 
+    fun handleCancel() {
+        val candidate = initialPromptUrl?.takeIf { it.isNotBlank() }
+            ?: clipboardUrls.firstOrNull()
+        if (!candidate.isNullOrBlank()) {
+            historyStore.markDismissed(candidate)
+        }
+        onDismiss()
+    }
+
     WantAlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::handleCancel,
         title = { Text("网页剪藏") },
         text = {
             Column(
@@ -165,7 +175,10 @@ fun WebClipperDialog(
                                 Text("仅填入")
                             }
                             WantTextButton(
-                                onClick = { clipboardDismissed = true },
+                                onClick = {
+                                    historyStore.markDismissed(detectedUrl)
+                                    clipboardDismissed = true
+                                },
                             ) {
                                 Text("忽略")
                             }
@@ -277,7 +290,7 @@ fun WebClipperDialog(
         },
         dismissButton = {
             WantTextButton(
-                onClick = onDismiss,
+                onClick = ::handleCancel,
             ) {
                 Text("取消")
             }

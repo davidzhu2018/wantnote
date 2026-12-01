@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.29.1",
+            date = "2026-12-01",
+            items = listOf(
+                "重点修复视频转录闪退问题：重写音频/视频音轨解码为全流式低内存落盘模式，不再将大视频文件整包读入内存，兼容 32-bit Float/8-bit/16-bit PCM 输出并补全异常兜底",
+                "完善本地备份与恢复：同步备份与恢复全部云备份设置项（WebDAV/S3 接入地址、Keystore 加密密码/Secret Key、同步方式、定时自动同步与变更检测自动同步开关及周期）与剪藏设置",
+                "剪藏管理新增「自动监听剪贴板链接」开关：检测到支持剪藏的链接时自动弹窗提示；点击取消/忽略或已剪藏过的链接均不再重复提示",
+                "优化桌面 App Shortcuts 联动：当剪藏总开关关闭时，自动从长按桌面图标快捷菜单中移除「剪藏」入口",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.29.0",
             date = "2026-12-01",
             items = listOf(

@@ -832,4 +832,50 @@ class V025FeaturesTest {
         )
         assertEquals(listOf("https://example.com/a", "https://example.com/b"), multi)
     }
+
+    @Test
+    fun v0291_audioPcmDecoder_streamingWavAndNonWavDetection() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("wn_v0291_").toFile()
+        try {
+            // 1. 模拟 MP4 文件头，确保不走 readBytes 快路径
+            val fakeMp4 = java.io.File(tmpDir, "sample.mp4")
+            fakeMp4.writeBytes(byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()) + ByteArray(64))
+            assertFalse(com.davidzhu.wantnote.audio.AudioPcmDecoder.isSmallStandardWavFile(fakeMp4))
+
+            // 2. 构造标准 16kHz 单声道 WAV，验证流式输出 WAV 与流式切片文件
+            val pcmPayload = ByteArray(3200) { (it % 127).toByte() }
+            val srcWav = java.io.File(tmpDir, "src.wav")
+            srcWav.outputStream().use { out ->
+                out.write(com.davidzhu.wantnote.audio.AudioPcmDecoder.buildWavHeader(pcmPayload.size.toLong(), 16000, 1))
+                out.write(pcmPayload)
+            }
+            assertTrue(com.davidzhu.wantnote.audio.AudioPcmDecoder.isSmallStandardWavFile(srcWav))
+
+            val outWav = java.io.File(tmpDir, "out.wav")
+            val written = com.davidzhu.wantnote.audio.AudioPcmDecoder.decodeTo16kMonoWavFile(srcWav, outWav)
+            assertEquals(pcmPayload.size.toLong(), written)
+            assertEquals(44L + pcmPayload.size, outWav.length())
+
+            val chunkFiles = com.davidzhu.wantnote.audio.AudioPcmDecoder.decodeTo16kMonoPcmChunkFiles(
+                file = srcWav,
+                tempDir = tmpDir,
+                maxChunkBytes = 1000,
+            )
+            assertEquals(4, chunkFiles.size)
+            assertEquals(pcmPayload.size.toLong(), chunkFiles.sumOf { it.length() })
+            chunkFiles.forEach { it.delete() }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun v0291_clipperAutoWatchClipboardDefaultsAndSupportedUrlFilter() {
+        val cfg = com.davidzhu.wantnote.transfer.ClipperSettings()
+        assertTrue(cfg.autoWatchClipboard)
+        assertTrue(WebClipperService.isSupportedClipUrl("https://mp.weixin.qq.com/s/demo123"))
+        assertTrue(WebClipperService.isSupportedClipUrl("https://www.xiaoyuzhoufm.com/podcast/6021f949a789fca4eff4492c"))
+        assertFalse(WebClipperService.isSupportedClipUrl("ftp://example.com/file"))
+        assertFalse(WebClipperService.isSupportedClipUrl("   "))
+    }
 }

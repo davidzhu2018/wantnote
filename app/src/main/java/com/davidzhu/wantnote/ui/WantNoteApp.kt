@@ -100,6 +100,12 @@ import com.davidzhu.wantnote.MainActivity
 import com.davidzhu.wantnote.transfer.ClipperEnqueueResult
 import com.davidzhu.wantnote.transfer.ClipperQueueState
 import com.davidzhu.wantnote.transfer.ClipperSettingsStore
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalWindowInfo
+import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
+import com.davidzhu.wantnote.transfer.WebClipperService
 import com.davidzhu.wantnote.transfer.WebClipperTaskQueue
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.settings.BoxManagementScreen
@@ -217,7 +223,51 @@ fun WantNoteApp(
     var plusMenuOpen by remember { mutableStateOf(false) }
     var recorderDialogOpen by remember { mutableStateOf(false) }
     var clipperDialogOpen by remember { mutableStateOf(false) }
+    var autoClipPromptUrl by remember { mutableStateOf<String?>(null) }
     var handledClipperResultId by remember { mutableStateOf(0L) }
+    val historyStore = remember(context) { WebClipperHistoryStore(context) }
+    val windowInfo = LocalWindowInfo.current
+    var clipboardChangeTick by remember { mutableStateOf(0) }
+
+    // 0.29.1：前台监听剪贴板变化 + 窗口重新获得焦点时自动检测支持剪藏的链接
+    DisposableEffect(context, clipperSettings.enabled, clipperSettings.autoWatchClipboard) {
+        if (!clipperSettings.enabled || !clipperSettings.autoWatchClipboard) {
+            onDispose { }
+        } else {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                clipboardChangeTick += 1
+            }
+            runCatching { cm?.addPrimaryClipChangedListener(listener) }
+            onDispose {
+                runCatching { cm?.removePrimaryClipChangedListener(listener) }
+            }
+        }
+    }
+
+    LaunchedEffect(
+        windowInfo.isWindowFocused,
+        clipboardChangeTick,
+        clipperSettings.enabled,
+        clipperSettings.autoWatchClipboard,
+        clipperDialogOpen,
+    ) {
+        if (!windowInfo.isWindowFocused || !clipperSettings.enabled || !clipperSettings.autoWatchClipboard || clipperDialogOpen) {
+            return@LaunchedEffect
+        }
+        // 稍作延迟以确保系统剪贴板在窗口获焦后可读
+        delay(200L)
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipText = runCatching {
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()
+        val candidate = WebClipperService.extractUrls(clipText)
+            .firstOrNull { historyStore.shouldPromptClipboard(it) }
+        if (candidate != null) {
+            autoClipPromptUrl = candidate
+            clipperDialogOpen = true
+        }
+    }
 
     LaunchedEffect(clipperQueueState.lastResultId) {
         val id = clipperQueueState.lastResultId
@@ -518,7 +568,11 @@ fun WantNoteApp(
     if (clipperDialogOpen) {
         WebClipperDialog(
             boxes = boxes,
-            onDismiss = { clipperDialogOpen = false },
+            initialPromptUrl = autoClipPromptUrl,
+            onDismiss = {
+                clipperDialogOpen = false
+                autoClipPromptUrl = null
+            },
             onSubmitAsync = { rawInput, targetBoxName, targetBoxId ->
                 when (
                     val res = WebClipperTaskQueue.enqueue(
@@ -532,6 +586,7 @@ fun WantNoteApp(
                 ) {
                     is ClipperEnqueueResult.Accepted -> {
                         clipperDialogOpen = false
+                        autoClipPromptUrl = null
                         val tip = if (res.hasCollectionUrl) {
                             "已提交小宇宙合集，正在后台解析并排队剪藏，无需等待"
                         } else if (res.initialCount > 1) {

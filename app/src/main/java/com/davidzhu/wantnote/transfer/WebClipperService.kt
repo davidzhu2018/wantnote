@@ -48,9 +48,32 @@ class WebClipperHistoryStore(context: Context) {
         prefs.edit().putStringSet(KEY_CLIPPED_URLS, trimmed).apply()
     }
 
+    fun isDismissed(url: String): Boolean {
+        val key = normalizeKey(url)
+        if (key.isEmpty()) return false
+        val set = prefs.getStringSet(KEY_DISMISSED_URLS, emptySet()).orEmpty()
+        return key in set
+    }
+
+    fun markDismissed(url: String) {
+        val key = normalizeKey(url)
+        if (key.isEmpty()) return
+        val next = prefs.getStringSet(KEY_DISMISSED_URLS, emptySet()).orEmpty().toMutableSet()
+        next.add(key)
+        val trimmed = if (next.size > MAX_HISTORY) next.toList().takeLast(MAX_HISTORY).toSet() else next
+        prefs.edit().putStringSet(KEY_DISMISSED_URLS, trimmed).apply()
+    }
+
+    /** 0.29.1：判断该链接是否满足自动弹窗剪藏条件（支持剪藏、未剪藏过且用户未取消忽略）。 */
+    fun shouldPromptClipboard(url: String): Boolean {
+        if (!WebClipperService.isSupportedClipUrl(url)) return false
+        return !isClipped(url) && !isDismissed(url)
+    }
+
     companion object {
         private const val PREFS_NAME = "wantnote_web_clipper_history"
         private const val KEY_CLIPPED_URLS = "clipped_urls"
+        private const val KEY_DISMISSED_URLS = "dismissed_urls"
         private const val MAX_HISTORY = 500
 
         fun normalizeKey(url: String): String {
@@ -101,6 +124,17 @@ object WebClipperService {
             .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
             .distinct()
             .toList()
+    }
+
+    /** 0.29.1：判断链接是否为受支持的可剪藏网页链接（过滤非 http(s) 与明确不支持的平台）。 */
+    fun isSupportedClipUrl(rawUrl: String): Boolean {
+        val normalized = normalizeUrl(rawUrl) ?: return false
+        if (!normalized.startsWith("http://", ignoreCase = true) &&
+            !normalized.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        return WebClipperPlatformParsers.unsupportedReasonFor(normalized) == null
     }
 
     /** 规范化用户输入的 URL（缺少协议时自动补 https://）。 */

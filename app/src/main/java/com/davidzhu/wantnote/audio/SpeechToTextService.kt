@@ -2,6 +2,7 @@
 
 package com.davidzhu.wantnote.audio
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -270,10 +271,13 @@ object SpeechToTextService {
     }
 
     private fun transcribeAliyunNls(file: File, config: SttConfig): TranscriptionResult {
+        var chunkFiles: List<File> = emptyList()
         return try {
-            val pcmChunks = AudioPcmDecoder.decodeTo16kMonoPcmChunks(file)
-            if (pcmChunks.isEmpty()) {
-                return TranscriptionResult.Error("音频解码结果为空，请确认文件未损坏")
+            val tempDir = file.parentFile?.takeIf { it.exists() && it.canWrite() }
+                ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            chunkFiles = AudioPcmDecoder.decodeTo16kMonoPcmChunkFiles(file, tempDir)
+            if (chunkFiles.isEmpty()) {
+                return TranscriptionResult.Error("音视频解码结果为空，请确认文件包含有效音轨且未损坏")
             }
 
             val regions = candidateAliyunRegions(config.aliyunRegion)
@@ -290,12 +294,13 @@ object SpeechToTextService {
                 var hit40000010 = false
                 var otherError: String? = null
 
-                for (chunk in pcmChunks) {
+                for (chunkFile in chunkFiles) {
+                    val chunkBytes = chunkFile.readBytes()
                     val res = callAliyunAsrChunk(
                         region = region,
                         appKey = config.aliyunAppKey.trim(),
                         token = token,
-                        pcmChunk = chunk,
+                        pcmChunk = chunkBytes,
                     )
                     if (res.ok) {
                         if (res.text.isNotEmpty()) results += res.text
@@ -310,7 +315,6 @@ object SpeechToTextService {
                 }
 
                 if (hit40000010) {
-                    // 当前地域报 40000010（常见于商用版/AppKey 开在另一地域），自动尝试下一地域
                     continue
                 }
                 if (otherError != null) {
@@ -326,8 +330,12 @@ object SpeechToTextService {
             }
 
             TranscriptionResult.Error(format40000010Message(last40000010Detail.orEmpty()))
-        } catch (e: Exception) {
-            TranscriptionResult.Error("阿里云 NLS 转录出错：${e.message ?: e.javaClass.simpleName}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            TranscriptionResult.Error("阿里云 NLS 转录出错：${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            chunkFiles.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -347,18 +355,16 @@ object SpeechToTextService {
     ): TranscriptionResult {
         var tempWav: File? = null
         return try {
-            // 若输入为视频文件（如微信视频号），先在端侧提取音轨为 16kHz 单声道 WAV 再上传转录
+            // 若输入为视频文件（如微信视频号），流式提取音轨直接落盘为 16kHz 单声道 WAV，避免大视频内存溢出闪退
             val uploadFile = if (isVideoPath(file.name)) {
-                val pcm = AudioPcmDecoder.decodeTo16kMonoPcm(file)
-                if (pcm.isEmpty()) {
+                val tempDir = file.parentFile?.takeIf { it.exists() && it.canWrite() }
+                    ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+                val wav = File.createTempFile("wantnote_vid_audio_", ".wav", tempDir)
+                tempWav = wav
+                val pcmBytes = AudioPcmDecoder.decodeTo16kMonoWavFile(file, wav)
+                if (pcmBytes <= 0L) {
                     return TranscriptionResult.Error("未能从视频中提取到有效音轨")
                 }
-                val wav = File.createTempFile("wantnote_vid_audio_", ".wav", file.parentFile)
-                wav.outputStream().use { out ->
-                    out.write(AudioPcmDecoder.buildWavHeader(pcm.size.toLong(), AudioPcmDecoder.TARGET_SAMPLE_RATE, 1))
-                    out.write(pcm)
-                }
-                tempWav = wav
                 wav
             } else {
                 file
@@ -389,8 +395,10 @@ object SpeechToTextService {
                     TranscriptionResult.Success(text = text, providerLabel = providerLabel)
                 }
             }
-        } catch (e: Exception) {
-            TranscriptionResult.Error("$providerLabel 转录出错：${e.message ?: e.javaClass.simpleName}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            TranscriptionResult.Error("$providerLabel 转录出错：${t.message ?: t.javaClass.simpleName}")
         } finally {
             runCatching { tempWav?.delete() }
         }

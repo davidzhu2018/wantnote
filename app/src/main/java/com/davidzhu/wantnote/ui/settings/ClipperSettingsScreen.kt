@@ -52,7 +52,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
             ClipperSectionCard(title = "剪藏总开关") {
                 ClipperSwitchRow(
                     title = "开启网页剪藏",
-                    subtitle = "关闭后将禁止剪藏，隐藏长按加号菜单中的剪藏入口，下方设置项同步置灰",
+                    subtitle = "关闭后将禁止剪藏，隐藏长按加号菜单与桌面快捷方式中的剪藏入口，下方设置项同步置灰",
                     checked = settings.enabled,
                     enabled = true,
                     onCheckedChange = { checked ->
@@ -61,7 +61,23 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
                 )
             }
 
-            // 2. 内容控制
+            // 2. 剪贴板监听
+            ClipperSectionCard(
+                title = "剪贴板监听",
+                modifier = Modifier.alpha(if (masterOn) 1f else 0.45f),
+            ) {
+                ClipperSwitchRow(
+                    title = "自动监听剪贴板链接",
+                    subtitle = "进入应用时自动检测剪贴板中支持剪藏的链接并弹窗提示；点击取消或已剪藏过的链接不再重复提示",
+                    checked = settings.autoWatchClipboard,
+                    enabled = masterOn,
+                    onCheckedChange = { checked ->
+                        ClipperSettingsStore.update(context) { it.copy(autoWatchClipboard = checked) }
+                    },
+                )
+            }
+
+            // 3. 内容控制
             ClipperSectionCard(
                 title = "内容控制",
                 modifier = Modifier.alpha(if (masterOn) 1f else 0.45f),

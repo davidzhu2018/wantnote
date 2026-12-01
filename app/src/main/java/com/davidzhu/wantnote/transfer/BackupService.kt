@@ -8,6 +8,10 @@ import com.davidzhu.wantnote.data.BlockType
 import com.davidzhu.wantnote.data.DinoxCachedBox
 import com.davidzhu.wantnote.data.DinoxSyncRule
 import com.davidzhu.wantnote.data.MediaStorage
+import com.davidzhu.wantnote.sync.AutoCloudSyncConfig
+import com.davidzhu.wantnote.sync.AutoCloudSyncStore
+import com.davidzhu.wantnote.sync.CloudSyncCoordinator
+import com.davidzhu.wantnote.sync.SyncCredentialVault
 import com.davidzhu.wantnote.sync.dinox.DinoxBoxSyncWorker
 import com.davidzhu.wantnote.data.Note
 import com.davidzhu.wantnote.data.NoteBlock
@@ -192,7 +196,26 @@ class BackupService(
                 putBytes("data/note_boxes.json", boxesToJson(allBoxes))
                 putBytes("data/dinox_sync_rules.json", syncRulesToJson(allSyncRules, allBoxes))
                 putBytes("data/dinox_cached_boxes.json", dinoxBoxesToJson(allDinoxBoxes))
-                putBytes("data/settings.json", settingsToJson(settings))
+                val vault = runCatching { SyncCredentialVault(context) }.getOrNull()
+                val effectiveWebDavPwd = runCatching { vault?.loadWebDavPassword() }.getOrNull()
+                    .orEmpty().ifBlank { settings.webdavPassword }
+                val effectiveS3Secret = runCatching { vault?.loadS3SecretKey() }.getOrNull()
+                    .orEmpty().ifBlank { settings.s3SecretKey }
+                val settingsWithCloudSecrets = settings.copy(
+                    webdavPassword = effectiveWebDavPwd,
+                    s3SecretKey = effectiveS3Secret,
+                )
+                val autoSyncCfg = runCatching { AutoCloudSyncStore(context).load() }
+                    .getOrDefault(AutoCloudSyncConfig())
+                val clipperCfg = runCatching { ClipperSettingsStore.load(context) }
+                    .getOrDefault(ClipperSettings())
+
+                putBytes("data/settings.json", settingsToJson(settingsWithCloudSecrets))
+                putBytes(
+                    "data/cloud_sync_settings.json",
+                    cloudSyncSettingsToJson(settingsWithCloudSecrets, autoSyncCfg),
+                )
+                putBytes("data/clipper_settings.json", clipperSettingsToJson(clipperCfg))
                 putBytes("data/ai_providers.json", providersToJson(providers))
 
                 var done = 0
@@ -368,7 +391,51 @@ class BackupService(
             tagList.forEach { db.tagDao().upsert(it) }
             if (validRefs.isNotEmpty()) db.tagDao().upsertCrossRefs(validRefs)
             providers.forEach { db.aiProviderDao().upsert(it) }
-            db.settingsDao().upsert(settings.copy(id = 1))
+            val cloudSyncBundle = byName["data/cloud_sync_settings.json"]?.let { entry ->
+                runCatching { cloudSyncSettingsFromJson(readText(zip, entry)) }.getOrNull()
+            }
+            val mergedWebDavPwd = cloudSyncBundle?.webdavPassword?.ifBlank { settings.webdavPassword }
+                ?: settings.webdavPassword
+            val mergedS3Secret = cloudSyncBundle?.s3SecretKey?.ifBlank { settings.s3SecretKey }
+                ?: settings.s3SecretKey
+            val mergedSettings = settings.copy(
+                id = 1,
+                syncMethod = cloudSyncBundle?.syncMethod?.ifBlank { settings.syncMethod } ?: settings.syncMethod,
+                webdavUrl = cloudSyncBundle?.webdavUrl?.ifBlank { settings.webdavUrl } ?: settings.webdavUrl,
+                webdavUsername = cloudSyncBundle?.webdavUsername?.ifBlank { settings.webdavUsername } ?: settings.webdavUsername,
+                s3Endpoint = cloudSyncBundle?.s3Endpoint?.ifBlank { settings.s3Endpoint } ?: settings.s3Endpoint,
+                s3Bucket = cloudSyncBundle?.s3Bucket?.ifBlank { settings.s3Bucket } ?: settings.s3Bucket,
+                s3Region = cloudSyncBundle?.s3Region?.ifBlank { settings.s3Region } ?: settings.s3Region,
+                s3AccessKey = cloudSyncBundle?.s3AccessKey?.ifBlank { settings.s3AccessKey } ?: settings.s3AccessKey,
+                s3Prefix = cloudSyncBundle?.s3Prefix?.ifBlank { settings.s3Prefix } ?: settings.s3Prefix,
+                // 优先写入 Keystore 加密存储；若当前环境无 Keystore 则保留在 Room 兜底
+                webdavPassword = mergedWebDavPwd,
+                s3SecretKey = mergedS3Secret,
+            )
+            val vaultedOk = runCatching {
+                val vault = SyncCredentialVault(context)
+                vault.saveWebDavPassword(mergedWebDavPwd)
+                vault.saveS3SecretKey(mergedS3Secret)
+                true
+            }.getOrDefault(false)
+            db.settingsDao().upsert(
+                if (vaultedOk) mergedSettings.copy(webdavPassword = "", s3SecretKey = "") else mergedSettings,
+            )
+        }
+
+        // 0.29.1：恢复自动云同步设置（定时同步/变更检测同步）及剪藏设置并重新调度后台任务
+        byName["data/cloud_sync_settings.json"]?.let { entry ->
+            runCatching {
+                val restored = cloudSyncSettingsFromJson(readText(zip, entry))
+                AutoCloudSyncStore(context).save(restored.autoSync)
+                CloudSyncCoordinator.applySchedule(context, restored.autoSync)
+            }
+        }
+        byName["data/clipper_settings.json"]?.let { entry ->
+            runCatching {
+                val restoredClipper = clipperSettingsFromJson(readText(zip, entry))
+                ClipperSettingsStore.save(context, restoredClipper)
+            }
         }
 
         // 0.9.0：旧备份的笔记没有 mdPath/Markdown 文件 —— 恢复后统一补写，
@@ -821,6 +888,83 @@ class BackupService(
         val parts = cleaned.split('/').filter { it.isNotEmpty() && it != "." }
         if (parts.isEmpty() || parts.any { it == ".." }) return null
         return parts.joinToString("/")
+    }
+
+    internal data class CloudSyncSettingsBackup(
+        val syncMethod: String,
+        val webdavUrl: String,
+        val webdavUsername: String,
+        val webdavPassword: String,
+        val s3Endpoint: String,
+        val s3Bucket: String,
+        val s3Region: String,
+        val s3AccessKey: String,
+        val s3SecretKey: String,
+        val s3Prefix: String,
+        val autoSync: AutoCloudSyncConfig,
+    )
+
+    internal fun cloudSyncSettingsToJson(
+        settings: AppSettings,
+        autoSync: AutoCloudSyncConfig,
+    ): String = JSONObject()
+        .put("syncMethod", settings.syncMethod)
+        .put("webdavUrl", settings.webdavUrl)
+        .put("webdavUsername", settings.webdavUsername)
+        .put("webdavPassword", settings.webdavPassword)
+        .put("s3Endpoint", settings.s3Endpoint)
+        .put("s3Bucket", settings.s3Bucket)
+        .put("s3Region", settings.s3Region)
+        .put("s3AccessKey", settings.s3AccessKey)
+        .put("s3SecretKey", settings.s3SecretKey)
+        .put("s3Prefix", settings.s3Prefix)
+        .put("intervalSyncEnabled", autoSync.intervalSyncEnabled)
+        .put("intervalMinutes", autoSync.intervalMinutes)
+        .put("changeSyncEnabled", autoSync.changeSyncEnabled)
+        .toString()
+
+    internal fun cloudSyncSettingsFromJson(text: String): CloudSyncSettingsBackup {
+        val obj = JSONObject(text)
+        return CloudSyncSettingsBackup(
+            syncMethod = obj.optString("syncMethod", ""),
+            webdavUrl = obj.optString("webdavUrl", ""),
+            webdavUsername = obj.optString("webdavUsername", ""),
+            webdavPassword = obj.optString("webdavPassword", ""),
+            s3Endpoint = obj.optString("s3Endpoint", ""),
+            s3Bucket = obj.optString("s3Bucket", ""),
+            s3Region = obj.optString("s3Region", ""),
+            s3AccessKey = obj.optString("s3AccessKey", ""),
+            s3SecretKey = obj.optString("s3SecretKey", ""),
+            s3Prefix = obj.optString("s3Prefix", ""),
+            autoSync = AutoCloudSyncConfig(
+                intervalSyncEnabled = obj.optBoolean("intervalSyncEnabled", false),
+                intervalMinutes = obj.optInt("intervalMinutes", 30).coerceIn(15, 1440),
+                changeSyncEnabled = obj.optBoolean("changeSyncEnabled", false),
+            ),
+        )
+    }
+
+    internal fun clipperSettingsToJson(cfg: ClipperSettings): String = JSONObject()
+        .put("enabled", cfg.enabled)
+        .put("clipImages", cfg.clipImages)
+        .put("clipVideos", cfg.clipVideos)
+        .put("clipAudios", cfg.clipAudios)
+        .put("autoTranscribeAudio", cfg.autoTranscribeAudio)
+        .put("autoTranscribeVideo", cfg.autoTranscribeVideo)
+        .put("autoWatchClipboard", cfg.autoWatchClipboard)
+        .toString()
+
+    internal fun clipperSettingsFromJson(text: String): ClipperSettings {
+        val obj = JSONObject(text)
+        return ClipperSettings(
+            enabled = obj.optBoolean("enabled", true),
+            clipImages = obj.optBoolean("clipImages", true),
+            clipVideos = obj.optBoolean("clipVideos", true),
+            clipAudios = obj.optBoolean("clipAudios", true),
+            autoTranscribeAudio = obj.optBoolean("autoTranscribeAudio", false),
+            autoTranscribeVideo = obj.optBoolean("autoTranscribeVideo", false),
+            autoWatchClipboard = obj.optBoolean("autoWatchClipboard", true),
+        )
     }
 
     companion object {

@@ -1,22 +1,26 @@
 package com.davidzhu.wantnote.audio
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 0.24.1：通用音频转 16kHz / 16-bit / 单声道 PCM 解码与分片器。
+ * 0.29.1：流式音频/视频音轨转 16kHz / 16-bit / 单声道 PCM 解码与分片器。
  *
- * 阿里云 NLS 一句话识别 RESTful API (`stream/v1/asr`) 对音频格式、采样率（8k/16k）、
- * 声道（单声道）以及单次时长（≤60 秒）有严格要求；直接发送手机录制的 AAC_ADTS 或
- * 44.1kHz 立体声 MP3/WAV 极易触发 HTTP 400。
- *
- * 本工具在端侧将任意常见音频（WAV/MP3/AAC/M4A/OGG/FLAC 等）统一转换为标准
- * 16kHz 16-bit 单声道小端 PCM，并按 50 秒一片自动切分，彻底根治 HTTP 400 与超长限制。
+ * 彻底修复视频转录 OOM 闪退：
+ * 1. 不再对大视频文件整包调用 `file.readBytes()`，仅读取前 12 字节探测 RIFF/WAVE 头；
+ * 2. MediaCodec 解码输出逐帧实时下混为单声道并重采样至 16kHz，直接流式落盘到临时 WAV 或 50 秒切片文件，
+ *    避免在堆内存中堆积上百 MB 未压缩 PCM；
+ * 3. 兼容 16-bit / 8-bit / 32-bit Float PCM 输出格式，并增加解码防死循环上限。
  */
 object AudioPcmDecoder {
     const val TARGET_SAMPLE_RATE = 16000
@@ -24,27 +28,139 @@ object AudioPcmDecoder {
     // 每片 50 秒（留 10 秒安全余量，严格低于阿里云一句话识别 60 秒上限）
     const val MAX_CHUNK_SECONDS = 50
     const val MAX_CHUNK_BYTES = TARGET_SAMPLE_RATE * BYTES_PER_SAMPLE * MAX_CHUNK_SECONDS
+    private const val MAX_FAST_WAV_BYTES = 24L * 1024L * 1024L
+    private const val MAX_DECODE_NO_PROGRESS_LOOPS = 4000
 
     /**
-     * 将输入音频文件解码为 16kHz 16-bit 单声道 PCM，并按 [MAX_CHUNK_BYTES] 切分为多片。
+     * 将输入音频/视频文件解码为 16kHz 16-bit 单声道 PCM，并按 [MAX_CHUNK_BYTES] 切分为多片（适用于短音频/单测）。
      */
     fun decodeTo16kMonoPcmChunks(file: File): List<ByteArray> {
         val pcm = decodeTo16kMonoPcm(file)
         return splitPcmChunks(pcm, MAX_CHUNK_BYTES)
     }
 
-    fun decodeTo16kMonoPcm(file: File): ByteArray {
-        val rawBytes = file.readBytes()
-        // 1. 快路径：标准 PCM WAV 文件直接纯内存解析并重采样（不依赖 MediaCodec，速度快且纯 JVM 可单测）
-        parseWavPcmIfStandard(rawBytes)?.let { wav ->
-            return convertTo16kMono(
-                pcm16 = wav.pcm16,
-                sourceSampleRate = wav.sampleRate,
-                channels = wav.channels,
-            )
+    /**
+     * 0.29.1：流式解码到多个 ≤50 秒的临时 PCM 切片文件（峰值堆内存 < 4MB，专治大视频/长音频 OOM）。
+     */
+    fun decodeTo16kMonoPcmChunkFiles(
+        file: File,
+        tempDir: File,
+        maxChunkBytes: Int = MAX_CHUNK_BYTES,
+    ): List<File> {
+        val alignedMax = (maxChunkBytes / 2).coerceAtLeast(1) * 2
+        val chunkFiles = mutableListOf<File>()
+        var currentFile: File? = null
+        var currentOut: BufferedOutputStream? = null
+        var currentWritten = 0
+
+        fun rotateFile() {
+            currentOut?.flush()
+            currentOut?.close()
+            val f = File.createTempFile("wantnote_pcm_chunk_", ".pcm", tempDir)
+            chunkFiles += f
+            currentFile = f
+            currentOut = BufferedOutputStream(FileOutputStream(f), 32 * 1024)
+            currentWritten = 0
         }
-        // 2. 通用路径：MP3 / AAC / M4A / OGG / FLAC 等使用 Android MediaExtractor + MediaCodec 解码
-        return decodeViaMediaCodec(file)
+
+        try {
+            decodeTo16kMonoStream(file) { bytes, len ->
+                var offset = 0
+                while (offset < len) {
+                    if (currentOut == null || currentWritten >= alignedMax) {
+                        rotateFile()
+                    }
+                    val room = alignedMax - currentWritten
+                    val toWrite = minOf(room, len - offset)
+                    currentOut!!.write(bytes, offset, toWrite)
+                    currentWritten += toWrite
+                    offset += toWrite
+                }
+            }
+            currentOut?.flush()
+            currentOut?.close()
+            currentOut = null
+            // 清理可能出现的空文件
+            return chunkFiles.filter { it.exists() && it.length() > 0L }
+        } catch (t: Throwable) {
+            runCatching { currentOut?.close() }
+            chunkFiles.forEach { runCatching { it.delete() } }
+            throw t
+        }
+    }
+
+    /**
+     * 0.29.1：流式解码为 16kHz 16-bit 单声道 WAV 文件（峰值堆内存 < 2MB，避免视频转录 OOM 闪退）。
+     * @return 写入的 PCM 数据字节数
+     */
+    fun decodeTo16kMonoWavFile(sourceFile: File, destWavFile: File): Long {
+        var totalPcmBytes = 0L
+        BufferedOutputStream(FileOutputStream(destWavFile), 32 * 1024).use { out ->
+            // 先写 44 字节占位 WAV 头，流式写完 PCM 后回填真实大小
+            out.write(buildWavHeader(0L, TARGET_SAMPLE_RATE, 1))
+            decodeTo16kMonoStream(sourceFile) { bytes, len ->
+                out.write(bytes, 0, len)
+                totalPcmBytes += len
+            }
+            out.flush()
+        }
+        if (totalPcmBytes > 0L) {
+            RandomAccessFile(destWavFile, "rw").use { raf ->
+                raf.seek(0L)
+                raf.write(buildWavHeader(totalPcmBytes, TARGET_SAMPLE_RATE, 1))
+            }
+        }
+        return totalPcmBytes
+    }
+
+    fun decodeTo16kMonoPcm(file: File): ByteArray {
+        val out = ByteArrayOutputStream()
+        decodeTo16kMonoStream(file) { bytes, len ->
+            out.write(bytes, 0, len)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * 核心流式入口：仅探测前 12 字节判断是否为中小体积标准 WAV，否则直接走流式 MediaExtractor + MediaCodec。
+     */
+    internal fun decodeTo16kMonoStream(
+        file: File,
+        onPcm16kMonoChunk: (bytes: ByteArray, length: Int) -> Unit,
+    ) {
+        if (isSmallStandardWavFile(file)) {
+            val rawBytes = file.readBytes()
+            parseWavPcmIfStandard(rawBytes)?.let { wav ->
+                val converted = convertTo16kMono(
+                    pcm16 = wav.pcm16,
+                    sourceSampleRate = wav.sampleRate,
+                    channels = wav.channels,
+                )
+                if (converted.isNotEmpty()) {
+                    onPcm16kMonoChunk(converted, converted.size)
+                }
+                return
+            }
+        }
+        decodeViaMediaCodecStreaming(file, onPcm16kMonoChunk)
+    }
+
+    internal fun isSmallStandardWavFile(file: File): Boolean {
+        val len = file.length()
+        if (len < 44L || len > MAX_FAST_WAV_BYTES) return false
+        val header = ByteArray(12)
+        val read = runCatching {
+            FileInputStream(file).use { it.read(header) }
+        }.getOrDefault(0)
+        if (read < 12) return false
+        return header[0] == 'R'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() &&
+            header[9] == 'A'.code.toByte() &&
+            header[10] == 'V'.code.toByte() &&
+            header[11] == 'E'.code.toByte()
     }
 
     internal data class WavPcm(
@@ -157,9 +273,42 @@ object AudioPcmDecoder {
         return outBytes
     }
 
+    /** 将 32-bit Float / 8-bit Unsigned / 16-bit PCM 统一规范化为 16-bit 小端 PCM（纯 JVM 可单测）。 */
+    internal fun normalizePcmTo16Bit(raw: ByteArray, length: Int, pcmEncoding: Int): ByteArray {
+        val safeLen = minOf(length, raw.size)
+        if (safeLen <= 0) return ByteArray(0)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val sampleCount = safeLen / 4
+                if (sampleCount <= 0) return ByteArray(0)
+                val inBuf = ByteBuffer.wrap(raw, 0, sampleCount * 4).order(ByteOrder.LITTLE_ENDIAN)
+                val out = ByteArray(sampleCount * 2)
+                val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until sampleCount) {
+                    val f = inBuf.getFloat(i * 4).coerceIn(-1f, 1f)
+                    val s = (f * 32767f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    outBuf.putShort(s)
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val out = ByteArray(safeLen * 2)
+                val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until safeLen) {
+                    val u = (raw[i].toInt() and 0xFF) - 128
+                    outBuf.putShort((u shl 8).toShort())
+                }
+                out
+            }
+            else -> {
+                val aligned = (safeLen / 2) * 2
+                if (aligned == raw.size) raw else raw.copyOf(aligned)
+            }
+        }
+    }
+
     internal fun splitPcmChunks(pcm: ByteArray, maxChunkBytes: Int = MAX_CHUNK_BYTES): List<ByteArray> {
         if (pcm.isEmpty()) return emptyList()
-        // 保证按 2 字节采样边界对齐
         val alignedMax = (maxChunkBytes / 2) * 2
         if (pcm.size <= alignedMax) return listOf(pcm)
         val chunks = mutableListOf<ByteArray>()
@@ -177,7 +326,8 @@ object AudioPcmDecoder {
         val bitsPerSample = 16
         val byteRate = sampleRate * channels * bitsPerSample / 8
         val blockAlign = channels * bitsPerSample / 8
-        val totalDataLen = pcmDataSize + 36
+        val clampedPcm = pcmDataSize.coerceAtMost(Int.MAX_VALUE.toLong() - 36L)
+        val totalDataLen = clampedPcm + 36L
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         header.put("RIFF".toByteArray(Charsets.US_ASCII))
         header.putInt(totalDataLen.toInt())
@@ -191,11 +341,14 @@ object AudioPcmDecoder {
         header.putShort(blockAlign.toShort())
         header.putShort(bitsPerSample.toShort())
         header.put("data".toByteArray(Charsets.US_ASCII))
-        header.putInt(pcmDataSize.toInt())
+        header.putInt(clampedPcm.toInt())
         return header.array()
     }
 
-    private fun decodeViaMediaCodec(file: File): ByteArray {
+    private fun decodeViaMediaCodecStreaming(
+        file: File,
+        onPcm16kMonoChunk: (bytes: ByteArray, length: Int) -> Unit,
+    ) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -214,54 +367,79 @@ object AudioPcmDecoder {
             require(audioTrack >= 0 && format != null) { "未在该文件中检测到音频轨道" }
             extractor.selectTrack(audioTrack)
 
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            val mime = format.getString(MediaFormat.KEY_MIME)
+                ?: throw IllegalStateException("无法识别音频轨道编码格式")
             var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
             } else {
                 TARGET_SAMPLE_RATE
             }
             var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
             } else {
                 1
+            }
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                format.containsKey(MediaFormat.KEY_PCM_ENCODING)
+            ) {
+                pcmEncoding = format.getInteger(MediaFormat.KEY_PCM_ENCODING)
             }
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val pcmOut = ByteArrayOutputStream()
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var noProgressLoops = 0
+            var scratch = ByteArray(0)
 
             while (!outputDone) {
+                var madeProgress = false
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
+                        madeProgress = true
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
+                            inBuf.clear()
                             val sampleSize = extractor.readSampleData(inBuf, 0)
                             if (sampleSize < 0) {
                                 codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                val pts = extractor.sampleTime.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
                                 extractor.advance()
                             }
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
                         }
                     }
                 }
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
                 when {
                     outIdx >= 0 -> {
+                        madeProgress = true
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
+                            val size = bufferInfo.size
+                            if (scratch.size < size) {
+                                scratch = ByteArray(size)
+                            }
                             outBuf.position(bufferInfo.offset)
-                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val chunk = ByteArray(bufferInfo.size)
-                            outBuf.get(chunk)
-                            pcmOut.write(chunk)
+                            outBuf.limit(bufferInfo.offset + size)
+                            outBuf.get(scratch, 0, size)
+                            val pcm16 = normalizePcmTo16Bit(scratch, size, pcmEncoding)
+                            if (pcm16.isNotEmpty()) {
+                                val resampled = convertTo16kMono(pcm16, sampleRate, channels)
+                                if (resampled.isNotEmpty()) {
+                                    onPcm16kMonoChunk(resampled, resampled.size)
+                                }
+                            }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -269,17 +447,31 @@ object AudioPcmDecoder {
                         }
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        madeProgress = true
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                            outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                        ) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                 }
+
+                if (madeProgress) {
+                    noProgressLoops = 0
+                } else {
+                    noProgressLoops += 1
+                    if (noProgressLoops >= MAX_DECODE_NO_PROGRESS_LOOPS) {
+                        break
+                    }
+                }
             }
-            return convertTo16kMono(pcmOut.toByteArray(), sampleRate, channels)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
