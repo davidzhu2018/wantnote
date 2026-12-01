@@ -273,8 +273,7 @@ fun NoteDetailScreen(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    }
-        }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 // 标签行：右侧永远有「+」，没有标签时也能加。
                 TagChipRow(
@@ -376,6 +375,7 @@ fun NoteDetailScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
+            }
             }
         }
     }

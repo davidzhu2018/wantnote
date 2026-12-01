@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.27.1",
+            date = "2026-11-30",
+            items = listOf(
+                "紧急修复笔记详情页因外层底纹容器括号提前闭合导致标题、标签与正文段落错位倒序的问题，恢复正常自上而下阅读排版",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.27.0",
             date = "2026-11-30",
             items = listOf(
