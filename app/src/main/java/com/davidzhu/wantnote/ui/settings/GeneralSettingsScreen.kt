@@ -56,7 +56,18 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
             UiStyleDropdownRow(
                 selected = settings.uiStyleOption,
                 onSelect = { style ->
-                    scope.launch { settingsRepo.update { it.copy(uiStyle = style.name) } }
+                    scope.launch {
+                        settingsRepo.update { cur ->
+                            if (style == com.davidzhu.wantnote.data.UiStyle.QMUI) {
+                                cur.copy(
+                                    uiStyle = style.name,
+                                    themeName = com.davidzhu.wantnote.data.ThemePalette.AZURE.name,
+                                )
+                            } else {
+                                cur.copy(uiStyle = style.name)
+                            }
+                        }
+                    }
                 },
             )
             if (settings.uiStyleOption == com.davidzhu.wantnote.data.UiStyle.CUSTOM) {

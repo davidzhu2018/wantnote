@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.1",
+            date = "2026-12-01",
+            items = listOf(
+                "QMUI 风格支持全主题实时切换，选择 QMUI 时默认配套「蔚蓝」主题配色，并可随时切换至任意其他主题",
+                "自定义 UI 风格全面升级可视化配置界面：新增顶部实时组件组合预览面板及卡片/按钮/顶底栏/弹窗/标签 5 大组件微缩图预览卡片",
+                "推进 Windows 四段式桌面客户端 0.30.1 真实功能：支持 WebDAV 云同步配置与双向拉取/上传、卡片盒新建、标签筛选、日历归档与数据统计视图",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.0",
             date = "2026-12-01",
             items = listOf(

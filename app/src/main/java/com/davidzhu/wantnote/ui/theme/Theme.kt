@@ -307,20 +307,20 @@ fun WantNoteTheme(
             accentDark = rawPalette.accentDark,
         )
         UiStyle.QMUI -> Palette(
-            // 0.30.0：参考 Tencent/QMUI_Android 经典规范（浅灰底 #F5F6F8、纯白卡片、QMUI 品牌蓝 #1B88EE、清晰分隔线）
-            lightBg = Color(0xFFF5F6F8),
-            lightInk = Color(0xFF1F2329),
-            lightMuted = Color(0xFF6B7280),
-            lightVariant = Color(0xFFFFFFFF),
-            lightOutline = Color(0xFFE5E7EB),
-            darkBg = Color(0xFF141619),
-            darkInk = Color(0xFFF3F4F6),
-            darkMuted = Color(0xFF9CA3AF),
-            darkVariant = Color(0xFF1E2126),
-            darkOutline = Color(0xFF2E333B),
-            highlight = Color(0xFF31BDF3),
-            accentLight = Color(0xFF1B88EE),
-            accentDark = Color(0xFF4BA3F5),
+            // 0.30.1：QMUI 风格完整支持所有主题切换（默认配套「蔚蓝」主题），基于当前主题派生高对比清爽表面与清晰分隔线
+            lightBg = lerp(rawPalette.lightBg, Color(0xFFF5F6F8), 0.18f),
+            lightInk = rawPalette.lightInk,
+            lightMuted = rawPalette.lightMuted,
+            lightVariant = lerp(rawPalette.lightVariant, Color.White, 0.82f),
+            lightOutline = lerp(rawPalette.lightOutline, Color(0xFFE5E7EB), 0.25f),
+            darkBg = rawPalette.darkBg,
+            darkInk = rawPalette.darkInk,
+            darkMuted = rawPalette.darkMuted,
+            darkVariant = lerp(rawPalette.darkVariant, Color.White, 0.04f),
+            darkOutline = rawPalette.darkOutline,
+            highlight = rawPalette.highlight,
+            accentLight = rawPalette.accentLight,
+            accentDark = rawPalette.accentDark,
         )
         else -> rawPalette
     }

@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.davidzhu.wantnote"
-version = "0.30.0"
+version = "0.30.1"
 
 kotlin {
     jvmToolchain(17)
@@ -50,7 +50,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "WantNote"
-            packageVersion = "0.30.0"
+            packageVersion = "0.30.1"
             description = "想记 WantNote — 跨平台卡片笔记桌面端"
             vendor = "WantNote"
             windows {
