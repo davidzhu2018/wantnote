@@ -78,6 +78,8 @@ import androidx.navigationevent.NavigationEventDispatcherOwner
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.davidzhu.wantnote.data.LiquidGlassSurfaceRole
 import com.davidzhu.wantnote.data.UiStyle
+import com.davidzhu.wantnote.data.CustomButtonStyle
+import com.davidzhu.wantnote.ui.theme.LocalCustomUiStyle
 import com.davidzhu.wantnote.ui.theme.LocalUiStyle
 import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.Calendar
@@ -255,8 +257,20 @@ fun WantButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val fill = LocalFillDialogButtons.current
-    val isCoui = LocalUiStyle.current == UiStyle.COUI
-    val btnShape = shape ?: if (isCoui) RoundedCornerShape(999.dp) else RoundedCornerShape(13.dp)
+    val uiStyle = LocalUiStyle.current
+    val customStyle = LocalCustomUiStyle.current
+    val isCoui = uiStyle == UiStyle.COUI
+    val btnShape = shape ?: when (uiStyle) {
+        UiStyle.COUI -> RoundedCornerShape(999.dp)
+        UiStyle.QMUI -> RoundedCornerShape(8.dp)
+        UiStyle.CUSTOM -> when (customStyle.buttonStyle) {
+            CustomButtonStyle.PILL -> RoundedCornerShape(999.dp)
+            CustomButtonStyle.ROUNDED -> RoundedCornerShape(13.dp)
+            CustomButtonStyle.SHARP -> RoundedCornerShape(6.dp)
+            CustomButtonStyle.OUTLINED -> RoundedCornerShape(10.dp)
+        }
+        UiStyle.MIUIX -> RoundedCornerShape(13.dp)
+    }
     val baseColor = if (enabled) {
         MiuixTheme.colorScheme.primary
     } else {
@@ -302,8 +316,20 @@ fun WantTextButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val fill = LocalFillDialogButtons.current
-    val isCoui = LocalUiStyle.current == UiStyle.COUI
-    val btnShape = shape ?: if (isCoui) RoundedCornerShape(999.dp) else RoundedCornerShape(13.dp)
+    val uiStyle = LocalUiStyle.current
+    val customStyle = LocalCustomUiStyle.current
+    val isCoui = uiStyle == UiStyle.COUI
+    val btnShape = shape ?: when (uiStyle) {
+        UiStyle.COUI -> RoundedCornerShape(999.dp)
+        UiStyle.QMUI -> RoundedCornerShape(8.dp)
+        UiStyle.CUSTOM -> when (customStyle.buttonStyle) {
+            CustomButtonStyle.PILL -> RoundedCornerShape(999.dp)
+            CustomButtonStyle.ROUNDED -> RoundedCornerShape(13.dp)
+            CustomButtonStyle.SHARP -> RoundedCornerShape(6.dp)
+            CustomButtonStyle.OUTLINED -> RoundedCornerShape(10.dp)
+        }
+        UiStyle.MIUIX -> RoundedCornerShape(13.dp)
+    }
     val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
     val liftedSurface = if (isCoui) {
         if (isDark) MiuixTheme.colorScheme.primary.copy(alpha = 0.18f) else MiuixTheme.colorScheme.primary.copy(alpha = 0.10f)

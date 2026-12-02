@@ -24,6 +24,12 @@ import com.davidzhu.wantnote.data.LiquidGlassSpec
 import com.davidzhu.wantnote.data.LiquidGlassSurfaceRole
 import com.davidzhu.wantnote.data.LiquidGlassTier
 import com.davidzhu.wantnote.data.UiStyle
+import com.davidzhu.wantnote.data.CustomBarStyle
+import com.davidzhu.wantnote.data.CustomButtonStyle
+import com.davidzhu.wantnote.data.CustomCardStyle
+import com.davidzhu.wantnote.data.CustomChipStyle
+import com.davidzhu.wantnote.data.CustomDialogStyle
+import com.davidzhu.wantnote.ui.theme.LocalCustomUiStyle
 import com.davidzhu.wantnote.ui.theme.LocalUiStyle
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -47,7 +53,61 @@ fun Modifier.liquidGlassSurface(
 ): Modifier {
     val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f || isSystemInDarkTheme()
     val uiStyle = LocalUiStyle.current
-    if (uiStyle == UiStyle.COUI) {
+    val customStyle = LocalCustomUiStyle.current
+
+    val useQmuiFlat = uiStyle == UiStyle.QMUI || (
+        uiStyle == UiStyle.CUSTOM && when (role) {
+            LiquidGlassSurfaceRole.CARD -> customStyle.cardStyle == CustomCardStyle.QMUI_FLAT
+            LiquidGlassSurfaceRole.BAR -> customStyle.barStyle == CustomBarStyle.SOLID_FLAT || customStyle.barStyle == CustomBarStyle.MINIMAL_OUTLINE
+            LiquidGlassSurfaceRole.DIALOG -> customStyle.dialogStyle == CustomDialogStyle.QMUI_CLEAN
+            LiquidGlassSurfaceRole.BUTTON -> customStyle.buttonStyle == CustomButtonStyle.SHARP || customStyle.buttonStyle == CustomButtonStyle.OUTLINED
+            LiquidGlassSurfaceRole.CHIP -> customStyle.chipStyle == CustomChipStyle.OUTLINE_TAG || customStyle.chipStyle == CustomChipStyle.SOFT_RECT
+            LiquidGlassSurfaceRole.FAB -> false
+        }
+    )
+    if (useQmuiFlat) {
+        val isOutlinedCustom = uiStyle == UiStyle.CUSTOM && (
+            (role == LiquidGlassSurfaceRole.BUTTON && customStyle.buttonStyle == CustomButtonStyle.OUTLINED) ||
+                (role == LiquidGlassSurfaceRole.BAR && customStyle.barStyle == CustomBarStyle.MINIMAL_OUTLINE)
+            )
+        val qmuiElevation = when (role) {
+            LiquidGlassSurfaceRole.DIALOG -> 6.dp
+            LiquidGlassSurfaceRole.BAR -> 2.dp
+            LiquidGlassSurfaceRole.FAB -> 6.dp
+            else -> 0.5.dp
+        }
+        val fill = if (isOutlinedCustom) Color.Transparent else baseColor
+        val strokeColor = if (isOutlinedCustom) {
+            MiuixTheme.colorScheme.primary.copy(alpha = 0.72f)
+        } else {
+            MiuixTheme.colorScheme.outline.copy(alpha = if (isDark) 0.55f else 0.85f)
+        }
+        return this
+            .shadow(elevation = qmuiElevation, shape = shape, clip = false)
+            .clip(shape)
+            .background(fill)
+            .border(width = if (isOutlinedCustom) 1.2.dp else 0.8.dp, color = strokeColor, shape = shape)
+    }
+
+    val useMaterialElevated = uiStyle == UiStyle.CUSTOM &&
+        role == LiquidGlassSurfaceRole.CARD &&
+        customStyle.cardStyle == CustomCardStyle.MATERIAL_ELEVATED
+    if (useMaterialElevated) {
+        return this
+            .shadow(elevation = 6.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(baseColor)
+    }
+
+    val useCouiLuminous = uiStyle == UiStyle.COUI || (
+        uiStyle == UiStyle.CUSTOM && when (role) {
+            LiquidGlassSurfaceRole.CARD -> customStyle.cardStyle == CustomCardStyle.COUI_LUMINOUS
+            LiquidGlassSurfaceRole.BAR -> customStyle.barStyle == CustomBarStyle.LUMINOUS_BAR
+            LiquidGlassSurfaceRole.DIALOG -> customStyle.dialogStyle == CustomDialogStyle.ROUNDED_SOFT
+            else -> false
+        }
+    )
+    if (useCouiLuminous) {
         // 0.17.3：COUI（ColorOS 17 凝光视效）表面：柔和凝光轮廓光 + 轻量通透投影 + 纯净面色。
         val couiElevation = when (role) {
             LiquidGlassSurfaceRole.BUTTON -> 2.dp

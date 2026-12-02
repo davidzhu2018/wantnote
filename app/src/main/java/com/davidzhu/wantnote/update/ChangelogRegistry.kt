@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.0",
+            date = "2026-12-01",
+            items = listOf(
+                "UI 风格新增「QMUI」（参考 Tencent/QMUI_Android 清爽浅灰底、QMUI 品牌蓝与利落微圆角规范）",
+                "UI 风格新增「自定义风格」（参考 awesome-github-android-ui），支持按卡片、按钮、顶底栏、弹窗与标签 5 大组件自由搭配样式并即时生效",
+                "全局默认字体大小调整为「小（0.85x）」",
+                "Windows 四段式桌面客户端 0.30.0 首次完成编译并产出 Windows x64 便携运行包",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.29.4",
             date = "2026-12-01",
             items = listOf(

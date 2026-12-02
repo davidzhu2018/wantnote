@@ -46,7 +46,7 @@ enum class FontScaleOption(val label: String, val scale: Float) {
 
     companion object {
         fun fromStorage(value: String?): FontScaleOption {
-            return entries.firstOrNull { it.name == value } ?: STANDARD
+            return entries.firstOrNull { it.name == value } ?: SMALL
         }
     }
 }
@@ -81,6 +81,8 @@ enum class SyncMethod(val label: String) {
 enum class UiStyle(val label: String) {
     MIUIX("MiuiX"),
     COUI("COUI"),
+    QMUI("QMUI"),
+    CUSTOM("自定义风格"),
     ;
 
     companion object {
@@ -110,7 +112,7 @@ enum class EditorFontOption(val id: String, val label: String, val assetPath: St
 data class AppSettings(
     @PrimaryKey val id: Int = 1,
     val themeName: String = ThemePalette.PAPER.name,
-    val fontScale: String = FontScaleOption.STANDARD.name,
+    val fontScale: String = FontScaleOption.SMALL.name,
     val dayNight: String = DayNightMode.LIGHT.name,
     val compressImages: Boolean = true,
     val homeView: String = HomeViewMode.CARD.name,

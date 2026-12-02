@@ -978,4 +978,21 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.data.FontScaleOption.fromStorage("XSMALL"),
         )
     }
+
+    @Test
+    fun v0300_uiStylesQmuiCustom_andDefaultSmallFont() {
+        assertEquals(com.davidzhu.wantnote.data.FontScaleOption.SMALL, com.davidzhu.wantnote.data.AppSettings.DEFAULT.fontScaleOption)
+        assertEquals(com.davidzhu.wantnote.data.FontScaleOption.SMALL, com.davidzhu.wantnote.data.FontScaleOption.fromStorage(null))
+
+        assertEquals(4, com.davidzhu.wantnote.data.UiStyle.entries.size)
+        assertEquals("QMUI", com.davidzhu.wantnote.data.UiStyle.QMUI.label)
+        assertEquals("自定义风格", com.davidzhu.wantnote.data.UiStyle.CUSTOM.label)
+        assertEquals(com.davidzhu.wantnote.data.UiStyle.QMUI, com.davidzhu.wantnote.data.UiStyle.fromStorage("qmui"))
+        assertEquals(com.davidzhu.wantnote.data.UiStyle.CUSTOM, com.davidzhu.wantnote.data.UiStyle.fromStorage("CUSTOM"))
+
+        val customCfg = com.davidzhu.wantnote.data.CustomUiStyleConfig()
+        assertEquals(com.davidzhu.wantnote.data.CustomCardStyle.QMUI_FLAT, customCfg.cardStyle)
+        assertEquals(com.davidzhu.wantnote.data.CustomButtonStyle.ROUNDED, customCfg.buttonStyle)
+        assertEquals(com.davidzhu.wantnote.data.CustomBarStyle.SOLID_FLAT, customCfg.barStyle)
+    }
 }

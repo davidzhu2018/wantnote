@@ -72,9 +72,7 @@ class FileDesktopNoteStore(
     private fun writeMarkdownFile(note: DesktopNote) {
         val md = buildString {
             if (note.title.isNotBlank()) {
-                append("# ").append(note.title.trim()).append("
-
-")
+                append("# ").append(note.title.trim()).append("\n\n")
             }
             append(note.body)
         }

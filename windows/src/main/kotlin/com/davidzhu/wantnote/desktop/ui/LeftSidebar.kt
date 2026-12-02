@@ -236,7 +236,7 @@ fun DesktopLeftSidebar(
                             .background(DesktopPalette.BrandBlue)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text("0.29.4", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                        Text("0.30.0", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Medium)
                     }
                     Icon(
                         imageVector = Icons.Outlined.Settings,

@@ -13,6 +13,7 @@ import top.yukonga.miuix.kmp.theme.defaultTextStyles
 import top.yukonga.miuix.kmp.theme.darkColorScheme as miuixDarkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -31,6 +32,9 @@ import com.davidzhu.wantnote.data.DayNightMode
 import com.davidzhu.wantnote.data.ThemeColorSet
 import com.davidzhu.wantnote.data.ThemeCustoms
 import com.davidzhu.wantnote.data.ThemePalette
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.data.CustomUiStyleConfig
+import com.davidzhu.wantnote.data.CustomUiStyleStore
 import com.davidzhu.wantnote.data.UiStyle
 
 val Paper = Color(0xFFF7F2EA)
@@ -50,6 +54,7 @@ val LocalWantNoteColors = staticCompositionLocalOf {
 val LocalFontScale = staticCompositionLocalOf { 1.0f }
 
 val LocalUiStyle = staticCompositionLocalOf { UiStyle.MIUIX }
+val LocalCustomUiStyle = staticCompositionLocalOf { CustomUiStyleConfig() }
 
 private data class Palette(
     val lightBg: Color,
@@ -285,8 +290,8 @@ fun WantNoteTheme(
     val rawPalette = resolvePalette(settings.themeName, customs)
     // 0.18.0：COUI 风格基于用户所选主题（纸色/墨色/青松/暮粉/自建主题）派生凝光通透表面，
     // 切换主题时背景、卡片、强调色与描边全部实时联动，不再锁死单一色板。
-    val palette = if (uiStyle == UiStyle.COUI) {
-        Palette(
+    val palette = when (uiStyle) {
+        UiStyle.COUI -> Palette(
             lightBg = lerp(rawPalette.lightBg, Color(0xFFF6F7F9), 0.22f),
             lightInk = rawPalette.lightInk,
             lightMuted = rawPalette.lightMuted,
@@ -301,8 +306,23 @@ fun WantNoteTheme(
             accentLight = rawPalette.accentLight,
             accentDark = rawPalette.accentDark,
         )
-    } else {
-        rawPalette
+        UiStyle.QMUI -> Palette(
+            // 0.30.0：参考 Tencent/QMUI_Android 经典规范（浅灰底 #F5F6F8、纯白卡片、QMUI 品牌蓝 #1B88EE、清晰分隔线）
+            lightBg = Color(0xFFF5F6F8),
+            lightInk = Color(0xFF1F2329),
+            lightMuted = Color(0xFF6B7280),
+            lightVariant = Color(0xFFFFFFFF),
+            lightOutline = Color(0xFFE5E7EB),
+            darkBg = Color(0xFF141619),
+            darkInk = Color(0xFFF3F4F6),
+            darkMuted = Color(0xFF9CA3AF),
+            darkVariant = Color(0xFF1E2126),
+            darkOutline = Color(0xFF2E333B),
+            highlight = Color(0xFF31BDF3),
+            accentLight = Color(0xFF1B88EE),
+            accentDark = Color(0xFF4BA3F5),
+        )
+        else -> rawPalette
     }
     val dark = when (settings.dayNightMode) {
         DayNightMode.LIGHT -> false
@@ -326,7 +346,7 @@ fun WantNoteTheme(
             onPrimary = onPrimaryColor,
             background = palette.darkBg,
             onBackground = palette.darkInk,
-            surface = if (uiStyle == UiStyle.COUI) palette.darkVariant else palette.darkBg,
+            surface = if (uiStyle == UiStyle.COUI || uiStyle == UiStyle.QMUI) palette.darkVariant else palette.darkBg,
             onSurface = palette.darkInk,
             surfaceVariant = palette.darkVariant,
             onSurfaceVariant = palette.darkMuted,
@@ -341,7 +361,7 @@ fun WantNoteTheme(
             onPrimary = onPrimaryColor,
             background = palette.lightBg,
             onBackground = palette.lightInk,
-            surface = if (uiStyle == UiStyle.COUI) palette.lightVariant else palette.lightBg,
+            surface = if (uiStyle == UiStyle.COUI || uiStyle == UiStyle.QMUI) palette.lightVariant else palette.lightBg,
             onSurface = palette.lightInk,
             surfaceVariant = palette.lightVariant,
             onSurfaceVariant = palette.lightMuted,
@@ -375,7 +395,7 @@ fun WantNoteTheme(
         } else {
             base
         }
-        if (uiStyle == UiStyle.COUI) {
+        if (uiStyle == UiStyle.COUI || uiStyle == UiStyle.QMUI) {
             val cardBg = if (dark) palette.darkVariant else palette.lightVariant
             withAccent.copy(
                 primary = primaryColor,
@@ -391,11 +411,14 @@ fun WantNoteTheme(
         }
     }
     val miuixTextStyles = remember(scale, fontFamily) { scaledTextStyles(scale, fontFamily) }
+    val ctx = LocalView.current.context
+    val customUiStyle by CustomUiStyleStore.observe(ctx).collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalWantNoteColors provides WantNoteColors(highlight = palette.highlight),
         LocalFontScale provides scale,
         LocalEditorFontFamily provides fontFamily,
         LocalUiStyle provides uiStyle,
+        LocalCustomUiStyle provides customUiStyle,
     ) {
         MiuixTheme(colors = miuixColors, textStyles = miuixTextStyles) {
             MaterialTheme(

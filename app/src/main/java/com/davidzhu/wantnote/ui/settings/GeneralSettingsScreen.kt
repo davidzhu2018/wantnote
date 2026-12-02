@@ -59,6 +59,9 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
                     scope.launch { settingsRepo.update { it.copy(uiStyle = style.name) } }
                 },
             )
+            if (settings.uiStyleOption == com.davidzhu.wantnote.data.UiStyle.CUSTOM) {
+                CustomUiStyleSection()
+            }
             Spacer(modifier = Modifier.height(20.dp))
             SectionTitle("主题")
             FlowRow(

@@ -12,6 +12,7 @@ import com.davidzhu.wantnote.ui.components.WantBackTopBar
 import com.davidzhu.wantnote.ui.components.WantScaffold
 import com.davidzhu.wantnote.ui.components.WantSectionTitle
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.outlined.ArrowDropDown
@@ -89,10 +90,11 @@ fun UiStyleDropdownRow(
                             style = androidx.compose.material3.MaterialTheme.typography.bodyLarge,
                         )
                         top.yukonga.miuix.kmp.basic.Text(
-                            text = if (selected == com.davidzhu.wantnote.data.UiStyle.COUI) {
-                                "COUI（ColorOS 17 凝光视效、连体圆角卡片、胶囊按钮）"
-                            } else {
-                                "MiuiX（HyperOS 立体液态玻璃风格，默认）"
+                            text = when (selected) {
+                                com.davidzhu.wantnote.data.UiStyle.COUI -> "COUI（ColorOS 17 凝光视效、连体圆角卡片、胶囊按钮）"
+                                com.davidzhu.wantnote.data.UiStyle.QMUI -> "QMUI（参考 Tencent/QMUI_Android：清爽浅灰底、QMUI 蓝、利落微圆角）"
+                                com.davidzhu.wantnote.data.UiStyle.CUSTOM -> "自定义风格（参考 awesome-github-android-ui，自由搭配各组件样式）"
+                                com.davidzhu.wantnote.data.UiStyle.MIUIX -> "MiuiX（HyperOS 立体液态玻璃风格，默认）"
                             },
                             style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
@@ -126,6 +128,101 @@ fun UiStyleDropdownRow(
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun CustomUiStyleSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val cfg by com.davidzhu.wantnote.data.CustomUiStyleStore.observe(context).collectAsStateWithLifecycle()
+
+    androidx.compose.foundation.layout.Column(
+        modifier = androidx.compose.ui.Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+    ) {
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "自定义组件样式（即时生效）",
+            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+        )
+
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "卡片样式",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ChipRow {
+            com.davidzhu.wantnote.data.CustomCardStyle.entries.forEach { opt ->
+                com.davidzhu.wantnote.ui.components.WantFilterChip(
+                    selected = cfg.cardStyle == opt,
+                    onClick = { com.davidzhu.wantnote.data.CustomUiStyleStore.update(context) { it.copy(cardStyle = opt) } },
+                    label = { top.yukonga.miuix.kmp.basic.Text(opt.label) },
+                )
+            }
+        }
+
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "按钮样式",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ChipRow {
+            com.davidzhu.wantnote.data.CustomButtonStyle.entries.forEach { opt ->
+                com.davidzhu.wantnote.ui.components.WantFilterChip(
+                    selected = cfg.buttonStyle == opt,
+                    onClick = { com.davidzhu.wantnote.data.CustomUiStyleStore.update(context) { it.copy(buttonStyle = opt) } },
+                    label = { top.yukonga.miuix.kmp.basic.Text(opt.label) },
+                )
+            }
+        }
+
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "顶栏 / 底部导航栏样式",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ChipRow {
+            com.davidzhu.wantnote.data.CustomBarStyle.entries.forEach { opt ->
+                com.davidzhu.wantnote.ui.components.WantFilterChip(
+                    selected = cfg.barStyle == opt,
+                    onClick = { com.davidzhu.wantnote.data.CustomUiStyleStore.update(context) { it.copy(barStyle = opt) } },
+                    label = { top.yukonga.miuix.kmp.basic.Text(opt.label) },
+                )
+            }
+        }
+
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "弹窗样式",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ChipRow {
+            com.davidzhu.wantnote.data.CustomDialogStyle.entries.forEach { opt ->
+                com.davidzhu.wantnote.ui.components.WantFilterChip(
+                    selected = cfg.dialogStyle == opt,
+                    onClick = { com.davidzhu.wantnote.data.CustomUiStyleStore.update(context) { it.copy(dialogStyle = opt) } },
+                    label = { top.yukonga.miuix.kmp.basic.Text(opt.label) },
+                )
+            }
+        }
+
+        top.yukonga.miuix.kmp.basic.Text(
+            text = "标签 / 筛选胶囊样式",
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ChipRow {
+            com.davidzhu.wantnote.data.CustomChipStyle.entries.forEach { opt ->
+                com.davidzhu.wantnote.ui.components.WantFilterChip(
+                    selected = cfg.chipStyle == opt,
+                    onClick = { com.davidzhu.wantnote.data.CustomUiStyleStore.update(context) { it.copy(chipStyle = opt) } },
+                    label = { top.yukonga.miuix.kmp.basic.Text(opt.label) },
+                )
             }
         }
     }
