@@ -179,6 +179,24 @@ fun EditorScreen(
     val repository = LocalNotes.current
     val settingsRepo = LocalSettings.current
     val media = LocalMedia.current
+    val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
+    suspend fun maybeUploadToImageHost(localRel: String): String {
+        val hostCfg = imageHost.currentConfig()
+        if (hostCfg.noteAttachmentTarget != com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST) {
+            return localRel
+        }
+        val file = media.safeFileFor(localRel) ?: return localRel
+        val res = imageHost.uploadFile(file)
+        return res.fold(
+            onSuccess = { url ->
+                runCatching { file.delete() }
+                url
+            },
+            onFailure = {
+                localRel
+            },
+        )
+    }
     val ai = LocalAi.current
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val allTags by repository.observeAllTags().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1090,7 +1108,7 @@ fun EditorScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { media.importImage(uri, settings.compressImages) }
+                withContext(Dispatchers.IO) { maybeUploadToImageHost(media.importImage(uri, settings.compressImages)) }
             }.onSuccess { path ->
                 if (modeState.value == EditorMode.SOURCE) {
                     insertTextAtCaret("![图片]($path)")
@@ -1142,7 +1160,7 @@ fun EditorScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { media.importVideo(uri, settings.compressVideos) }
+                withContext(Dispatchers.IO) { maybeUploadToImageHost(media.importVideo(uri, settings.compressVideos)) }
             }.onSuccess { path ->
                 if (modeState.value == EditorMode.SOURCE) {
                     insertTextAtCaret("[视频]($path)")
@@ -1164,7 +1182,7 @@ fun EditorScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { media.importFile(uri) }
+                withContext(Dispatchers.IO) { maybeUploadToImageHost(media.importFile(uri)) }
             }.onSuccess { path ->
                 if (modeState.value == EditorMode.SOURCE) {
                     insertTextAtCaret("[文件: ${path.substringAfterLast('/')}]($path)")

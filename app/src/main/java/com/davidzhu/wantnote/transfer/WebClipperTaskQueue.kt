@@ -207,9 +207,34 @@ object WebClipperTaskQueue {
                         stageLabel = "正在剪藏 $indexNow/$totalNow · 抓取正文与媒体…",
                     )
 
+                    val hostCfg = com.davidzhu.wantnote.imagehost.ImageHostConfigStore.load(appContext)
+                    val hostService = (appContext.applicationContext as? com.davidzhu.wantnote.WantNoteApplication)?.imageHost
+                    fun makeClipSaver(target: com.davidzhu.wantnote.imagehost.AttachmentStorageTarget): (java.io.InputStream, String, Long) -> String? =
+                        { input, ext, maxBytes ->
+                            val localRel = media.saveStream(input, ext, maxBytes)
+                            if (localRel != null && target == com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST && hostService != null) {
+                                val file = media.safeFileFor(localRel)
+                                val uploaded = if (file != null && file.exists()) {
+                                    kotlinx.coroutines.runBlocking { hostService.uploadFile(file) }.getOrNull()
+                                } else {
+                                    null
+                                }
+                                if (uploaded != null) {
+                                    runCatching { file?.delete() }
+                                    uploaded
+                                } else {
+                                    localRel
+                                }
+                            } else {
+                                localRel
+                            }
+                        }
                     val clipResult = WebClipperService.clipUrl(
                         rawUrl = job.url,
                         saveLocalStream = { input, ext, maxBytes -> media.saveStream(input, ext, maxBytes) },
+                        saveImageStream = makeClipSaver(hostCfg.clipperImageTarget),
+                        saveAudioStream = makeClipSaver(hostCfg.clipperAudioTarget),
+                        saveVideoStream = makeClipSaver(hostCfg.clipperVideoTarget),
                         clipImages = cfg.clipImages,
                         clipVideos = cfg.clipVideos,
                         clipAudios = cfg.clipAudios,

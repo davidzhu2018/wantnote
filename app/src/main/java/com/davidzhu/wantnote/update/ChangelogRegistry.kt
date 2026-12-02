@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.36.6",
+            date = "2026-12-02",
+            items = listOf(
+                "新增「设置 → 内容管理 → 图床设置」：支持 Dong img、GitHub、S3、码云(Gitee)、S.EE、阿里云 OSS、又拍云、七牛云、腾讯云 COS 及 WebDAV 共 10 种主流图床与测试上传",
+                "支持分别配置「笔记里的附件」以及「剪藏里的图片、音频、视频」默认存储到本地或自动上传到图床",
+                "主页长按笔记弹出菜单新增「附件来源」状态展示与切换器（本地 ↔ 图床），支持一键将单篇笔记的全部本地附件上传到图床并替换链接，或将图床附件下载到本地替换引用",
+                "云同步设置页的 S3 与 WebDAV 配置区新增「作为图床使用」开关及可选自定义公开域名，勾选后可直接复用云同步凭据作为图床（WebDAV 直链支持本机自动鉴权预览）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.6",
             date = "2026-12-02",
             items = listOf(

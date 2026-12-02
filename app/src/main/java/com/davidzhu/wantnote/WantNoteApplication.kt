@@ -8,6 +8,7 @@ import com.davidzhu.wantnote.data.MediaStorage
 import com.davidzhu.wantnote.data.NoteDatabase
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.SettingsRepository
+import com.davidzhu.wantnote.imagehost.ImageHostService
 import com.davidzhu.wantnote.sync.CloudSyncService
 import com.davidzhu.wantnote.sync.SyncCredentialVault
 import com.davidzhu.wantnote.sync.ExternalReadingAutoSyncWorker
@@ -29,7 +30,14 @@ class WantNoteApplication : Application() {
     val markdownStore by lazy { MarkdownStore(this) }
     val repository by lazy { NoteRepository(database, markdownStore, mediaStorage, settingsRepository) }
     val settingsRepository by lazy { SettingsRepository(database.settingsDao()) }
-    val mediaStorage by lazy { MediaStorage(this) }
+    val mediaStorage: MediaStorage by lazy {
+        MediaStorage(this).also { storage ->
+            storage.remoteAuthHeaderProvider = { url ->
+                kotlinx.coroutines.runBlocking { imageHost.authHeaderForRemoteUrl(url) }
+            }
+        }
+    }
+    val imageHost: ImageHostService by lazy { ImageHostService(this, cloudSync) }
     val dinoxTokenVault by lazy { DinoxTokenVault(this) }
     val syncCredentialVault by lazy { SyncCredentialVault(this) }
     val dinoxSync by lazy {

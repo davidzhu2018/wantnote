@@ -110,6 +110,7 @@ import com.davidzhu.wantnote.transfer.WebClipperTaskQueue
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.settings.BoxManagementScreen
 import com.davidzhu.wantnote.ui.settings.ClipperSettingsScreen
+import com.davidzhu.wantnote.ui.settings.ImageHostSettingsScreen
 import com.davidzhu.wantnote.ui.settings.EditorSettingsScreen
 import com.davidzhu.wantnote.ui.settings.GeneralSettingsScreen
 import com.davidzhu.wantnote.ui.settings.ImportExportScreen
@@ -421,6 +422,9 @@ fun WantNoteApp(
             }
             composable("settings/clipper") {
                 ClipperSettingsScreen(onBack = { nav.popBackStack() })
+            }
+            composable("settings/imagehost") {
+                ImageHostSettingsScreen(onBack = { nav.popBackStack() })
             }
             composable("settings/sync") {
                 BackupSyncScreen(onBack = { nav.popBackStack() })

@@ -221,6 +221,9 @@ object WebClipperService {
     suspend fun clipUrl(
         rawUrl: String,
         saveLocalStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = null,
+        saveImageStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = saveLocalStream,
+        saveAudioStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = saveLocalStream,
+        saveVideoStream: ((input: InputStream, ext: String, maxBytes: Long) -> String?)? = saveLocalStream,
         clipImages: Boolean = true,
         clipVideos: Boolean = true,
         clipAudios: Boolean = true,
@@ -249,7 +252,7 @@ object WebClipperService {
                     throw IllegalArgumentException(reason)
                 }
 
-                val imgResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
+                val imgResolver: ((String) -> String?)? = saveImageStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->
@@ -271,7 +274,7 @@ object WebClipperService {
                     }
                 }
 
-                val audioResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
+                val audioResolver: ((String) -> String?)? = saveAudioStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->
@@ -293,7 +296,7 @@ object WebClipperService {
                     }
                 }
 
-                val videoResolver: ((String) -> String?)? = saveLocalStream?.let { saver ->
+                val videoResolver: ((String) -> String?)? = saveVideoStream?.let { saver ->
                     val cache = mutableMapOf<String, String>()
                     var count = 0
                     { mediaUrl: String ->

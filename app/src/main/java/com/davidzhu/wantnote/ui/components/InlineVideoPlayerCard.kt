@@ -97,14 +97,15 @@ fun InlineVideoPlayerCard(
                 .background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
-            if (playingInline && file.exists()) {
+            val isRemoteUrl = media.isRemote(path)
+            if (playingInline && (isRemoteUrl || file.exists())) {
                 AndroidView(
                     factory = { ctx ->
                         VideoView(ctx).apply {
                             val controller = MediaController(ctx)
                             controller.setAnchorView(this)
                             setMediaController(controller)
-                            setVideoPath(file.absolutePath)
+                            if (isRemoteUrl) setVideoURI(android.net.Uri.parse(path.trim())) else setVideoPath(file.absolutePath)
                             setOnPreparedListener { mp ->
                                 mp.isLooping = false
                                 if (resumePositionMs > 0) {

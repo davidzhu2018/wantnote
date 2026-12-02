@@ -5,6 +5,7 @@ import com.davidzhu.wantnote.ai.AiService
 import com.davidzhu.wantnote.data.MediaStorage
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.SettingsRepository
+import com.davidzhu.wantnote.imagehost.ImageHostService
 import com.davidzhu.wantnote.sync.CloudSyncService
 import com.davidzhu.wantnote.transfer.BackupService
 import com.davidzhu.wantnote.transfer.ImportExportService
@@ -39,4 +40,8 @@ val LocalTransfer = staticCompositionLocalOf<ImportExportService> {
 
 val LocalDinox = staticCompositionLocalOf<com.davidzhu.wantnote.sync.dinox.DinoxSyncService> {
     error("DinoxSyncService not provided")
+}
+
+val LocalImageHost = staticCompositionLocalOf<ImageHostService> {
+    error("ImageHostService not provided")
 }

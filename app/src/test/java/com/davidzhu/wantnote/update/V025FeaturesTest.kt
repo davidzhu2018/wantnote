@@ -266,10 +266,10 @@ class V025FeaturesTest {
             listOf("账号与概览", "外观与编辑", "内容管理", "数据与智能", "其他"),
             groups.map { it.title },
         )
-        assertEquals(12, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
+        assertEquals(13, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
         assertEquals(listOf("账号管理", "数据统计"), groups[0].entries.map { it.title })
         assertEquals(listOf("通用设置", "编辑器设置"), groups[1].entries.map { it.title })
-        assertEquals(listOf("卡片盒管理", "标签管理", "附件管理", "剪藏管理"), groups[2].entries.map { it.title })
+        assertEquals(listOf("卡片盒管理", "标签管理", "附件管理", "剪藏管理", "图床设置"), groups[2].entries.map { it.title })
         assertEquals(listOf("备份与同步", "数据管理", "AI设置"), groups[3].entries.map { it.title })
         assertEquals(listOf("关于"), groups[4].entries.map { it.title })
     }
@@ -1253,5 +1253,64 @@ class V025FeaturesTest {
         assertEquals("tok123", page.nextContinuationToken)
         assertEquals(512L, page.fileSizes["keep.jpg"])
         assertEquals(2048L, page.fileSizes["orphan_89.png"])
+    }
+
+    @Test
+    fun v0366_imageHostConfig_s3Url_qiniuToken_andNoteAttachmentInspector() {
+        val cfg = com.davidzhu.wantnote.imagehost.ImageHostConfig(
+            hostType = com.davidzhu.wantnote.imagehost.ImageHostType.GITHUB,
+            noteAttachmentTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            clipperImageTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            clipperAudioTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL,
+            clipperVideoTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            useSyncS3AsImageHost = true,
+            syncS3PublicDomain = "https://cdn.example.com",
+        )
+        val restored = com.davidzhu.wantnote.imagehost.ImageHostConfig.fromJson(cfg.toJson())
+        assertEquals(com.davidzhu.wantnote.imagehost.ImageHostType.GITHUB, restored.hostType)
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST, restored.noteAttachmentTarget)
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST, restored.clipperVideoTarget)
+        assertEquals(true, restored.useSyncS3AsImageHost)
+        assertEquals("云同步 S3（复用）", restored.activeHostSummary())
+
+        val s3Url = com.davidzhu.wantnote.imagehost.ImageHostService.buildS3PublicUrl(
+            endpoint = "https://s3.us-east-1.amazonaws.com",
+            bucket = "my-bucket",
+            objectPath = "wantnote-media/2026/12/pic.png",
+            customDomain = "https://img.example.com",
+        )
+        assertEquals("https://img.example.com/wantnote-media/2026/12/pic.png", s3Url)
+
+        val qiniuToken = com.davidzhu.wantnote.imagehost.ImageHostService.buildQiniuUploadToken(
+            accessKey = "ak_test",
+            secretKey = "sk_test",
+            bucket = "bkt",
+            key = "a.png",
+            deadlineEpochSec = 1800000000L,
+        )
+        assertTrue(qiniuToken.startsWith("ak_test:"))
+        assertEquals(3, qiniuToken.split(":").size)
+
+        val extracted = com.davidzhu.wantnote.imagehost.ImageHostService.extractUrlFromJson(
+            """{"status":true,"data":{"links":{"url":"https://img.dongimg.com/i/test.png"}}}""",
+        )
+        assertEquals("https://img.dongimg.com/i/test.png", extracted)
+
+        val localNote = com.davidzhu.wantnote.data.Note(id = "n1", title = "本地图", body = "![图](media/a.jpg)", createdAt = 1L, updatedAt = 1L)
+        val localSummary = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(localNote, emptyList())
+        assertEquals(com.davidzhu.wantnote.imagehost.NoteAttachmentSourceState.LOCAL, localSummary.state)
+        assertEquals(listOf("media/a.jpg"), localSummary.localPaths)
+
+        val mixedNote = com.davidzhu.wantnote.data.Note(
+            id = "n2",
+            title = "混合",
+            body = "![本地](media/a.jpg)\n![图床](https://cdn.example.com/b.png)",
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val mixedSummary = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(mixedNote, emptyList())
+        assertEquals(com.davidzhu.wantnote.imagehost.NoteAttachmentSourceState.MIXED, mixedSummary.state)
+        assertEquals(1, mixedSummary.localPaths.size)
+        assertEquals(1, mixedSummary.remoteUrls.size)
     }
 }

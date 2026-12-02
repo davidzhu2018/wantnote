@@ -162,6 +162,9 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     var menuNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+    val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
+    val mediaStorage = com.davidzhu.wantnote.ui.LocalMedia.current
     var deleteTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var sendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -762,6 +765,117 @@ fun HomeScreen(
         )
     }
 
+    attachmentSourceNote?.let { target ->
+        val summary = remember(target) {
+            com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+        }
+        val activeHostLabel = remember { imageHost.currentConfig().activeHostSummary() }
+        WantAlertDialog(
+            onDismissRequest = { if (!busy) attachmentSourceNote = null },
+            title = { Text("笔记附件来源") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "当前状态：${summary.state.label}（本地 ${summary.localPaths.size} 个 · 图床 ${summary.remoteUrls.size} 个）",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "当前图床：$activeHostLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (summary.state == com.davidzhu.wantnote.imagehost.NoteAttachmentSourceState.NONE) {
+                        Text(
+                            text = "该笔记暂未包含图片、音频、视频等附件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        HomeMenuAction(
+                            label = if (summary.localPaths.isNotEmpty()) {
+                                "切换为图床（上传 ${summary.localPaths.size} 个本地附件）"
+                            } else {
+                                "已是图床来源"
+                            },
+                            enabled = !busy && summary.localPaths.isNotEmpty(),
+                        ) {
+                            val noteId = target.note.id
+                            attachmentSourceNote = null
+                            busy = true
+                            busyLabel = "正在上传附件到图床…"
+                            scope.launch {
+                                val res = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.migrate(
+                                    noteId = noteId,
+                                    target = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+                                    repository = repository,
+                                    media = mediaStorage,
+                                    imageHost = imageHost,
+                                    onProgress = { stage -> busyLabel = stage },
+                                )
+                                busy = false
+                                busyLabel = ""
+                                res.fold(
+                                    onSuccess = { r ->
+                                        val msg = if (r.failedCount == 0) {
+                                            "已将 ${r.convertedCount} 个附件上传到图床并替换引用"
+                                        } else {
+                                            "图床迁移完成：成功 ${r.convertedCount} 个，失败 ${r.failedCount} 个（请检查图床设置）"
+                                        }
+                                        snackbar.showSnackbar(msg)
+                                    },
+                                    onFailure = { err ->
+                                        snackbar.showSnackbar("迁移失败：${err.message ?: "请检查图床配置"}")
+                                    },
+                                )
+                            }
+                        }
+                        HomeMenuAction(
+                            label = if (summary.remoteUrls.isNotEmpty()) {
+                                "切换为本地（下载 ${summary.remoteUrls.size} 个图床附件）"
+                            } else {
+                                "已是本地来源"
+                            },
+                            enabled = !busy && summary.remoteUrls.isNotEmpty(),
+                        ) {
+                            val noteId = target.note.id
+                            attachmentSourceNote = null
+                            busy = true
+                            busyLabel = "正在下载图床附件到本地…"
+                            scope.launch {
+                                val res = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.migrate(
+                                    noteId = noteId,
+                                    target = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL,
+                                    repository = repository,
+                                    media = mediaStorage,
+                                    imageHost = imageHost,
+                                    onProgress = { stage -> busyLabel = stage },
+                                )
+                                busy = false
+                                busyLabel = ""
+                                res.fold(
+                                    onSuccess = { r ->
+                                        val msg = if (r.failedCount == 0) {
+                                            "已将 ${r.convertedCount} 个图床附件下载到本地并替换引用"
+                                        } else {
+                                            "下载到本地完成：成功 ${r.convertedCount} 个，失败 ${r.failedCount} 个"
+                                        }
+                                        snackbar.showSnackbar(msg)
+                                    },
+                                    onFailure = { err ->
+                                        snackbar.showSnackbar("下载失败：${err.message ?: "请检查网络"}")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                WantTextButton(onClick = { attachmentSourceNote = null }) { Text("关闭") }
+            },
+        )
+    }
+
     menuNote?.let { target ->
         WantAlertDialog(
             onDismissRequest = { if (!busy) menuNote = null },
@@ -818,6 +932,13 @@ fun HomeScreen(
                     HomeMenuAction("设置底纹样式", enabled = !busy) {
                         menuNote = null
                         patternTargetNote = target
+                    }
+                    val attInfo = remember(target) {
+                        com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+                    }
+                    HomeMenuAction("附件来源：${attInfo.state.label}", enabled = !busy) {
+                        menuNote = null
+                        attachmentSourceNote = target
                     }
                     HomeMenuAction("AI 总结", enabled = !busy) {
                         val id = target.note.id

@@ -106,13 +106,14 @@ fun AudioAttachmentCard(
             }
             return
         }
-        if (!file.exists()) {
+        val isRemoteAudio = media.isRemote(path)
+        if (!isRemoteAudio && !file.exists()) {
             playError = "音频文件不存在"
             return
         }
         runCatching {
             val mp = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
+                if (isRemoteAudio) setDataSource(path.trim()) else setDataSource(file.absolutePath)
                 prepare()
                 setOnCompletionListener {
                     isPlaying = false

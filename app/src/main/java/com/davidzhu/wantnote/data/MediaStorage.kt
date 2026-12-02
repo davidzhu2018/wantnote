@@ -217,6 +217,10 @@ class MediaStorage(private val context: Context) {
         .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
+    /** 0.36.6：可选的远端鉴权头提供器（用于 WebDAV 作为图床时的本机预览鉴权）。 */
+    @Volatile
+    var remoteAuthHeaderProvider: ((String) -> String?)? = null
+
     private val remoteFailures = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val remoteFailureBackoffMs = 60_000L
 
@@ -244,9 +248,9 @@ class MediaStorage(private val context: Context) {
                 remoteFailures.remove(url)
             }
             return try {
-                remoteHttp.newCall(
-                    okhttp3.Request.Builder().url(url).build(),
-                ).execute().use { response ->
+                val rb = okhttp3.Request.Builder().url(url)
+                remoteAuthHeaderProvider?.invoke(url)?.let { rb.header("Authorization", it) }
+                remoteHttp.newCall(rb.build()).execute().use { response ->
                     if (!response.isSuccessful) {
                         remoteFailures[url] = System.currentTimeMillis()
                         return null

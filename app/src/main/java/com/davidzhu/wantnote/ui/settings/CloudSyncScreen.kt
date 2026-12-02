@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.platform.LocalContext
+import com.davidzhu.wantnote.imagehost.ImageHostConfigStore
 import com.davidzhu.wantnote.sync.AutoCloudSyncConfig
 import com.davidzhu.wantnote.sync.AutoCloudSyncStore
 import com.davidzhu.wantnote.data.Dates
@@ -393,6 +394,8 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+        val syncCtx = LocalContext.current
+        val hostCfg by ImageHostConfigStore.observe(syncCtx).collectAsStateWithLifecycle()
         if (method == SyncMethod.WEBDAV) {
             SectionTitle("WebDAV")
             WantTextField(value = webdavUrl, onValueChange = { webdavUrl = it }, label = "服务器地址", modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true)
@@ -406,6 +409,42 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("将此 WebDAV 服务作为图床使用", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "开启后可直接复用上述 WebDAV 账号上传图床附件（支持填写公开反代域名，留空则使用 WebDAV 直链并在本机自动鉴权预览）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WantSwitch(
+                    checked = hostCfg.useSyncWebDavAsImageHost,
+                    onCheckedChange = { checked ->
+                        ImageHostConfigStore.update(syncCtx) {
+                            it.copy(
+                                useSyncWebDavAsImageHost = checked,
+                                useSyncS3AsImageHost = if (checked) false else it.useSyncS3AsImageHost,
+                            )
+                        }
+                    },
+                )
+            }
+            if (hostCfg.useSyncWebDavAsImageHost) {
+                WantTextField(
+                    value = hostCfg.syncWebDavPublicDomain,
+                    onValueChange = { dom ->
+                        ImageHostConfigStore.update(syncCtx) { it.copy(syncWebDavPublicDomain = dom) }
+                    },
+                    label = "WebDAV 图床公开访问域名（可选，如 https://img.example.com）",
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    singleLine = true,
+                )
+            }
         } else {
             SectionTitle("S3")
             WantTextField(value = s3Endpoint, onValueChange = { s3Endpoint = it }, label = "Endpoint", modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true)
@@ -422,6 +461,42 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
             WantTextField(value = s3Prefix, onValueChange = { s3Prefix = it }, label = "Prefix（可选）", modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("将此 S3 服务作为图床使用", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "开启后可直接复用上述 S3 存储桶作为图床，无需重复填写凭据",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WantSwitch(
+                    checked = hostCfg.useSyncS3AsImageHost,
+                    onCheckedChange = { checked ->
+                        ImageHostConfigStore.update(syncCtx) {
+                            it.copy(
+                                useSyncS3AsImageHost = checked,
+                                useSyncWebDavAsImageHost = if (checked) false else it.useSyncWebDavAsImageHost,
+                            )
+                        }
+                    },
+                )
+            }
+            if (hostCfg.useSyncS3AsImageHost) {
+                WantTextField(
+                    value = hostCfg.syncS3PublicDomain,
+                    onValueChange = { dom ->
+                        ImageHostConfigStore.update(syncCtx) { it.copy(syncS3PublicDomain = dom) }
+                    },
+                    label = "S3 图床自定义公开域名 / CDN（可选）",
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    singleLine = true,
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

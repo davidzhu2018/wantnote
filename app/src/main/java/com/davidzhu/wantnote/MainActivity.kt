@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                     LocalMedia provides app.mediaStorage,
                     LocalAi provides app.aiService,
                     LocalSync provides app.cloudSync,
+                    com.davidzhu.wantnote.ui.LocalImageHost provides app.imageHost,
                     LocalBackup provides app.backupService,
                     LocalTransfer provides app.importExportService,
                     com.davidzhu.wantnote.ui.LocalDinox provides app.dinoxSync,
