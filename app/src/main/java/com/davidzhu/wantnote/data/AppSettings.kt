@@ -37,6 +37,7 @@ enum class DayNightMode(val label: String) {
 }
 
 enum class FontScaleOption(val label: String, val scale: Float) {
+    XSMALL("超小", 0.72f),
     SMALL("小", 0.85f),
     STANDARD("标准", 1.0f),
     LARGE("大", 1.15f),

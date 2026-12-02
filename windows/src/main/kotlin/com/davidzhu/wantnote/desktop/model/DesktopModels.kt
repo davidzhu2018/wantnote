@@ -17,6 +17,10 @@ data class DesktopNote(
     val reviewed: Boolean = false,
     val backgroundPattern: String = "",
     val tags: List<String> = emptyList(),
+    val noteType: String = "笔记",
+    val sourceUrl: String = "",
+    val summary: String = "",
+    val customProperties: Map<String, String> = emptyMap(),
 )
 
 data class DesktopNoteBox(
@@ -24,6 +28,7 @@ data class DesktopNoteBox(
     val name: String,
     val backgroundPattern: String = "",
     val sortOrder: Int = 0,
+    val pinned: Boolean = false,
 )
 
 enum class DesktopSyncMethod {

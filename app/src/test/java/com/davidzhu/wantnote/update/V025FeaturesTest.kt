@@ -965,4 +965,17 @@ class V025FeaturesTest {
         assertTrue("邮票齿孔" in names)
         assertTrue(com.davidzhu.wantnote.ui.components.BoxPatternCatalog.findBuiltin("builtin:35") != null)
     }
+
+    @Test
+    fun v0294_fontScaleOption_includesExtraSmall() {
+        val entries = com.davidzhu.wantnote.data.FontScaleOption.entries
+        assertEquals(5, entries.size)
+        assertEquals(com.davidzhu.wantnote.data.FontScaleOption.XSMALL, entries.first())
+        assertEquals("超小", com.davidzhu.wantnote.data.FontScaleOption.XSMALL.label)
+        assertEquals(0.72f, com.davidzhu.wantnote.data.FontScaleOption.XSMALL.scale, 0.001f)
+        assertEquals(
+            com.davidzhu.wantnote.data.FontScaleOption.XSMALL,
+            com.davidzhu.wantnote.data.FontScaleOption.fromStorage("XSMALL"),
+        )
+    }
 }

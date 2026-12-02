@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.29.4",
+            date = "2026-12-01",
+            items = listOf(
+                "编辑器与阅读界面字号新增「超小」档位（0.72x 缩放），满足更紧凑高效的阅读与编辑排版需求",
+                "正式启动 Windows 桌面端四段式界面开发（windows/ 模块）：实现顶栏浏览器式多标签、可一键缩小的左侧导航边栏、纯白卡片列表区域、分段切换正文编辑与悬浮工具区、以及可关闭的右侧属性与摘要边栏",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.29.3",
             date = "2026-12-01",
             items = listOf(
