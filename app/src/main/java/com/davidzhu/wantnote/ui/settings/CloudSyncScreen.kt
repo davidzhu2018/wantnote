@@ -283,9 +283,12 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
     val sync = LocalSync.current
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var syncProgress by remember { mutableStateOf(0f) }
-    var syncStage by remember { mutableStateOf("") }
+    val isGlobalSyncing by CloudSyncCoordinator.isSyncing.collectAsStateWithLifecycle()
+    val globalProgress by CloudSyncCoordinator.syncProgress.collectAsStateWithLifecycle()
+    var localBusy by remember { mutableStateOf(false) }
+    val busy = localBusy || isGlobalSyncing
+    val syncProgress = globalProgress?.first ?: 0f
+    val syncStage = globalProgress?.second.orEmpty()
 
     var method by remember { mutableStateOf(settings.syncMethodOption) }
     var expanded by remember { mutableStateOf(false) }
@@ -328,21 +331,15 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
 
     fun runAction(initialStage: String, block: suspend ((Float, String) -> Unit) -> Result<String>) {
         if (busy) return
-        busy = true
-        syncProgress = 0.05f
-        syncStage = initialStage
+        localBusy = true
         scope.launch {
-            val result = runCatching {
-                block { frac, msg ->
-                    syncProgress = frac.coerceIn(0f, 1f)
-                    syncStage = msg
-                }
-            }.getOrElse { Result.failure(it) }
-            result.onSuccess { snackbar.showSnackbar(it) }
-                .onFailure { snackbar.showSnackbar(it.message ?: "操作失败") }
-            busy = false
-            syncProgress = 0f
-            syncStage = ""
+            try {
+                val result = CloudSyncCoordinator.runManualSync(initialStage, block)
+                result.onSuccess { snackbar.showSnackbar(it) }
+                    .onFailure { snackbar.showSnackbar(it.message ?: "操作失败") }
+            } finally {
+                localBusy = false
+            }
         }
     }
 

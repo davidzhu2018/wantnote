@@ -237,12 +237,35 @@ internal class WebDavClient(
     }
 
     fun getText(relative: String): String {
-        val response = execute(
+        val text = getTextOrNull(relative)
+        if (text == null) {
+            throw SyncException("下载失败（HTTP 404）：远端不存在 $relative")
+        }
+        return text
+    }
+
+    /**
+     * 0.30.3：读取远端文本文件；仅在 HTTP 404（文件确实不存在）时返回 null，
+     * 对 403/429/503 偶发限流做一次退避重试，其余异常直接抛出，避免被误判为「云端为空」。
+     */
+    fun getTextOrNull(relative: String): String? {
+        val targetUrl = join(relative)
+        var response = execute(
             method = "GET",
-            url = join(relative),
+            url = targetUrl,
             body = null,
             extraHeaders = emptyMap(),
         )
+        if (response.code in setOf(403, 429, 503)) {
+            runCatching { Thread.sleep(800L) }
+            response = execute(
+                method = "GET",
+                url = targetUrl,
+                body = null,
+                extraHeaders = emptyMap(),
+            )
+        }
+        if (response.code == 404) return null
         if (response.code !in 200..299) {
             throw SyncException("下载失败（HTTP ${response.code}）${suffix(response.body)}")
         }

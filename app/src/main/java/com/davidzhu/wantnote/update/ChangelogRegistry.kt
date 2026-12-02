@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.3",
+            date = "2026-12-02",
+            items = listOf(
+                "修复云同步「上传（增量）」在拉取远端 manifest.json 遇到限流或网络波动时被静默吞错误判为「云端为空」并触发全量上传的问题：仅 HTTP 404 才判定云端为空，403/429/503 自动退避重试，其余异常明确报错",
+                "修复点击主页云同步图标或手动上传下载后页面切换触发 rememberCoroutineScope left the composition 导致同步中断报错的问题：云同步任务统一托管至应用级协程作用域（SupervisorJob），页面切换不中断且进度跨页面同步",
+                "手动上传/下载成功后同步更新本地已知远端快照时间戳，避免刚手动上传完再点主页同步图标又重复全量下载",
+                "补齐云同步快照对笔记与卡片盒 backgroundPattern 字段的序列化与反序列化，避免增量比对误判变更",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.2",
             date = "2026-12-02",
             items = listOf(

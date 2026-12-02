@@ -100,6 +100,12 @@ internal class S3Client(
     }
 
     fun getText(relative: String): String {
+        return getTextOrNull(relative)
+            ?: throw SyncException("下载失败（HTTP 404）：远端不存在 $relative")
+    }
+
+    /** 0.30.3：仅在 HTTP 404 时返回 null，其余错误直接抛出。 */
+    fun getTextOrNull(relative: String): String? {
         val response = signedRequest(
             method = "GET",
             key = objectKey(relative),
@@ -107,6 +113,7 @@ internal class S3Client(
             body = null,
             contentType = null,
         )
+        if (response.code == 404) return null
         if (response.code !in 200..299) {
             throw SyncException("下载失败（HTTP ${response.code}）${suffix(response.body)}")
         }

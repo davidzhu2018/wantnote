@@ -9,7 +9,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.davidzhu.wantnote.WantNoteApplication
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +95,8 @@ class AutoCloudSyncStore(context: Context) {
  * - 支持「检测云端变更 → 自动下载」「检测本地变更 → 自动上传」双向增量协同。
  */
 object CloudSyncCoordinator {
+    /** 0.30.3：应用级同步协程作用域，避免页面切换导致 rememberCoroutineScope 被取消而中断同步。 */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -134,18 +139,51 @@ object CloudSyncCoordinator {
      *
      * 返回简短中文状态提示；若未配置云同步则返回 null（静默跳过）。
      */
+    /**
+     * 0.30.3：在应用级协程作用域中执行手动云同步动作，保证离开页面不会中断上传/下载，
+     * 同时把进度与运行态同步回主页云同步图标与「备份与同步」页面。
+     */
+    suspend fun runManualSync(
+        initialStage: String,
+        action: suspend ((Float, String) -> Unit) -> Result<String>,
+    ): Result<String> {
+        val job = appScope.async {
+            if (!syncMutex.tryLock()) {
+                return@async Result.failure<String>(SyncException("云同步正在进行中，请稍候…"))
+            }
+            _isSyncing.value = true
+            _syncProgress.value = 0.05f to initialStage
+            try {
+                val res = runCatching {
+                    action { frac, msg ->
+                        _syncProgress.value = frac.coerceIn(0f, 1f) to msg
+                    }
+                }.getOrElse { Result.failure(it) }
+                _lastStatus.value = res.getOrElse { it.message ?: "同步失败" }
+                res
+            } finally {
+                _syncProgress.value = null
+                _isSyncing.value = false
+                syncMutex.unlock()
+            }
+        }
+        return job.await()
+    }
+
     suspend fun syncIfRemoteOrLocalChanged(
         context: Context,
         sync: CloudSyncService,
         latestLocalUpdatedAt: Long,
         forceCheckRemote: Boolean = true,
-    ): String? = withContext(Dispatchers.IO) {
-        if (!isCloudConfigured(sync)) return@withContext null
-        val store = AutoCloudSyncStore(context)
-        if (!syncMutex.tryLock()) return@withContext "云同步正在进行中…"
-        _isSyncing.value = true
-        _syncProgress.value = 0.05f to "正在检测云端变更…"
-        try {
+    ): String? {
+        val appContext = context.applicationContext
+        val job = appScope.async {
+            if (!isCloudConfigured(sync)) return@async null
+            val store = AutoCloudSyncStore(appContext)
+            if (!syncMutex.tryLock()) return@async "云同步正在进行中…"
+            _isSyncing.value = true
+            _syncProgress.value = 0.05f to "正在检测云端变更…"
+            try {
             var downloaded = false
             var uploaded = false
             val msgs = mutableListOf<String>()
@@ -162,7 +200,7 @@ object CloudSyncCoordinator {
                     } else {
                         val err = dlRes.exceptionOrNull()?.message ?: "云端下载失败"
                         _lastStatus.value = err
-                        return@withContext err
+                        return@async err
                     }
                 }
             }
@@ -180,7 +218,7 @@ object CloudSyncCoordinator {
                 } else {
                     val err = upRes.exceptionOrNull()?.message ?: "云端上传失败"
                     _lastStatus.value = err
-                    return@withContext err
+                    return@async err
                 }
             }
 
@@ -196,6 +234,8 @@ object CloudSyncCoordinator {
             _isSyncing.value = false
             syncMutex.unlock()
         }
+        }
+        return job.await()
     }
 
     /** 仅本地检测到变更时自动上传（变更检测自动同步触发）。 */

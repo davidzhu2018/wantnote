@@ -9,6 +9,7 @@ import com.davidzhu.wantnote.transfer.WebClipperService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.launch
 import org.junit.Test
 
 class V025FeaturesTest {
@@ -1044,5 +1045,58 @@ class V025FeaturesTest {
         val merged = remoteUserSettings.applyOnto(localSettings)
         assertEquals("https://local.flomo.example/mcp", merged.flomoMcpUrl)
         assertEquals("local-secret", merged.flomoMcpToken)
+    }
+
+    @Test
+    fun v0303_cloudSyncScopeSurvivesCallerCancel_andBackgroundPatternRoundTrip() = kotlinx.coroutines.runBlocking {
+        // 1. 模拟主页/设置页离开组合（caller coroutine 被取消），CloudSyncCoordinator.runManualSync 仍应继续执行完毕
+        var completed = false
+        val callerJob = launch {
+            com.davidzhu.wantnote.sync.CloudSyncCoordinator.runManualSync("测试同步") { _ ->
+                kotlinx.coroutines.delay(150)
+                completed = true
+                Result.success("ok")
+            }
+        }
+        kotlinx.coroutines.delay(30)
+        callerJob.cancel()
+        callerJob.join()
+        kotlinx.coroutines.delay(250)
+        assertTrue(completed)
+
+        // 2. SyncSnapshot 序列化/反序列化应完整保留笔记与卡片盒 backgroundPattern，避免增量比对误报变更
+        val note = com.davidzhu.wantnote.data.Note(
+            id = "n_bg",
+            title = "底纹测试",
+            body = "hello",
+            createdAt = 100L,
+            updatedAt = 200L,
+            backgroundPattern = "media/note_bg.png",
+        )
+        val box = com.davidzhu.wantnote.data.NoteBox(
+            id = "b_bg",
+            name = "画册",
+            createdAt = 100L,
+            backgroundPattern = "media/box_bg.jpg",
+        )
+        val snap = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 300L,
+            notes = listOf(note),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            noteLinks = emptyList(),
+            attachments = emptyList(),
+            fonts = emptyList(),
+            boxes = listOf(box),
+        )
+        val sw = java.io.StringWriter()
+        snap.writeJsonTo(sw)
+        val restored = com.davidzhu.wantnote.sync.SyncSnapshot.fromJson(sw.toString())
+        assertEquals("media/note_bg.png", restored.notes.single().backgroundPattern)
+        assertEquals("media/box_bg.jpg", restored.boxes.single().backgroundPattern)
+        val diff = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(snap, restored)
+        assertEquals(false, diff.isFullUpload)
+        assertEquals(false, diff.hasChanges)
     }
 }

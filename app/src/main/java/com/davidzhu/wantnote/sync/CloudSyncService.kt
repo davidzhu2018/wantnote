@@ -20,6 +20,7 @@ import com.davidzhu.wantnote.data.SettingsRepository
 import com.davidzhu.wantnote.data.SyncMethod
 import com.davidzhu.wantnote.data.Tag
 import com.davidzhu.wantnote.sync.dinox.DinoxBoxSyncWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -166,9 +167,12 @@ class CloudSyncService(
                 )
             } else {
                 onProgress(0.18f, "正在拉取云端清单进行增量比对…")
-                val remoteSnapshot = runCatching {
-                    SyncSnapshot.fromJson(backend.getText("wantnote/manifest.json"))
-                }.getOrNull()
+                val remoteText = backend.getTextOrNull("wantnote/manifest.json")
+                val remoteSnapshot = if (remoteText.isNullOrBlank()) {
+                    null
+                } else {
+                    SyncSnapshot.fromJson(remoteText)
+                }
                 SyncIncrementalPlanner.planUpload(snapshot, remoteSnapshot)
             }
 
@@ -254,6 +258,12 @@ class CloudSyncService(
             } else {
                 "增量笔记 ${plan.changedNoteCount} 篇 · 上传文件 $uploadedFiles 个"
             }
+            context?.let { ctx ->
+                val autoStore = AutoCloudSyncStore(ctx)
+                autoStore.setLastKnownRemoteExportedAt(snapshot.exportedAt)
+                val maxLocal = snapshot.notes.maxOfOrNull { it.updatedAt } ?: 0L
+                if (maxLocal > 0L) autoStore.setLastSyncedLocalUpdatedAt(maxLocal)
+            }
             if (forceFull) {
                 "已强制全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体"
             } else if (plan.isFullUpload) {
@@ -262,6 +272,7 @@ class CloudSyncService(
                 "已增量上传：变更 ${plan.changedNoteCount} 条笔记、新增/更新 $uploadedFiles 个附件/字体"
             }
         }.recoverCatching { error ->
+            if (error is CancellationException) throw error
             throw SyncException(safe(error, settings))
         }
         context?.let { ctx ->
@@ -490,6 +501,12 @@ class CloudSyncService(
                     onProgress(0.8f + 0.18f * ((idx + 1).toFloat() / allRemoteFiles.size), "正在下载文件 (${idx + 1}/${allRemoteFiles.size})…")
                 }
             }
+            context?.let { ctx ->
+                val autoStore = AutoCloudSyncStore(ctx)
+                if (snapshot.exportedAt > 0L) autoStore.setLastKnownRemoteExportedAt(snapshot.exportedAt)
+                val maxLocal = runCatching { notes.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L }.getOrDefault(0L)
+                if (maxLocal > 0L) autoStore.setLastSyncedLocalUpdatedAt(maxLocal)
+            }
             onProgress(1f, "下载完成")
             when {
                 forceFull ->
@@ -502,6 +519,7 @@ class CloudSyncService(
                     "已增量下载合并：更新或新增 $applied 条笔记，写入 $downloaded 个文件并同步配置"
             }
         }.recoverCatching { error ->
+            if (error is CancellationException) throw error
             throw SyncException(safe(error, settings))
         }
         context?.let { ctx ->
@@ -662,6 +680,7 @@ private interface RemoteBackend {
     fun putText(relative: String, text: String)
     fun putJsonFile(relative: String, file: File) = putFile(relative, file)
     fun getText(relative: String): String
+    fun getTextOrNull(relative: String): String?
     fun getFile(relative: String, dest: File)
     fun listFileSizes(folderRelative: String): Map<String, Long> = emptyMap()
 }
@@ -677,6 +696,7 @@ private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
     override fun putText(relative: String, text: String) = client.putText(relative, text)
     override fun putJsonFile(relative: String, file: File) = client.putJsonFile(relative, file)
     override fun getText(relative: String): String = client.getText(relative)
+    override fun getTextOrNull(relative: String): String? = client.getTextOrNull(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
     override fun listFileSizes(folderRelative: String): Map<String, Long> = client.listFileSizes(folderRelative)
 }
@@ -689,6 +709,7 @@ private class S3Backend(private val client: S3Client) : RemoteBackend {
     override fun putFile(relative: String, file: File) = client.putFile(relative, file)
     override fun putText(relative: String, text: String) = client.putText(relative, text)
     override fun getText(relative: String): String = client.getText(relative)
+    override fun getTextOrNull(relative: String): String? = client.getTextOrNull(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
 }
 
@@ -1035,6 +1056,7 @@ internal data class SyncSnapshot(
             kv("boxId", note.boxId); kv("locationName", note.locationName); kv("locationAddress", note.locationAddress)
             kvNum("locationLat", note.locationLat); kvNum("locationLng", note.locationLng)
             kvBool("pinned", note.pinned); kvBool("starred", note.starred); kvBool("reviewed", note.reviewed)
+            kv("backgroundPattern", note.backgroundPattern)
             kv("boxName", boxName); kvNum("createdAt", note.createdAt); kvNum("updatedAt", note.updatedAt, comma = false)
             w.write("}")
         }
@@ -1082,7 +1104,7 @@ internal data class SyncSnapshot(
         boxes.forEachIndexed { i, box ->
             if (i > 0) w.write(",")
             w.write("{")
-            kv("id", box.id); kv("name", box.name); kvNum("createdAt", box.createdAt, comma = false)
+            kv("id", box.id); kv("name", box.name); kv("backgroundPattern", box.backgroundPattern); kvNum("createdAt", box.createdAt, comma = false)
             w.write("}")
         }
         w.write("],")
@@ -1179,7 +1201,8 @@ internal data class SyncSnapshot(
                     locationLng = obj.optDouble("locationLng", 0.0),
                     pinned = obj.optBoolean("pinned", false),
                     starred = obj.optBoolean("starred", false),
-                        reviewed = obj.optBoolean("reviewed", false),
+                    reviewed = obj.optBoolean("reviewed", false),
+                    backgroundPattern = obj.optString("backgroundPattern"),
                 )
             }
             val blocks = root.optJSONArray("blocks").orEmpty().mapObjects { obj ->
@@ -1219,6 +1242,7 @@ internal data class SyncSnapshot(
                     id = obj.getString("id"),
                     name = obj.optString("name"),
                     createdAt = obj.optLong("createdAt"),
+                    backgroundPattern = obj.optString("backgroundPattern"),
                 )
             }
             val aiProviders = root.optJSONArray("aiProviders").orEmpty().mapObjects { obj ->
