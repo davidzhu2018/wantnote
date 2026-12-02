@@ -1292,9 +1292,9 @@ class V025FeaturesTest {
         assertEquals(3, qiniuToken.split(":").size)
 
         val extracted = com.davidzhu.wantnote.imagehost.ImageHostService.extractUrlFromJson(
-            """{"status":true,"data":{"links":{"url":"https://img.dongimg.com/i/test.png"}}}""",
+            """{"status":true,"data":{"links":{"url":"https://s.ee/i/test.png"}}}""",
         )
-        assertEquals("https://img.dongimg.com/i/test.png", extracted)
+        assertEquals("https://s.ee/i/test.png", extracted)
 
         val localNote = com.davidzhu.wantnote.data.Note(id = "n1", title = "本地图", body = "![图](media/a.jpg)", createdAt = 1L, updatedAt = 1L)
         val localSummary = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(localNote, emptyList())
@@ -1312,5 +1312,26 @@ class V025FeaturesTest {
         assertEquals(com.davidzhu.wantnote.imagehost.NoteAttachmentSourceState.MIXED, mixedSummary.state)
         assertEquals(1, mixedSummary.localPaths.size)
         assertEquals(1, mixedSummary.remoteUrls.size)
+    }
+
+    @Test
+    fun v0367_removeDongImg_andUnconfiguredImageHostProtectsTargets() {
+        assertEquals(9, com.davidzhu.wantnote.imagehost.ImageHostType.entries.size)
+        assertTrue(com.davidzhu.wantnote.imagehost.ImageHostType.entries.none { it.name == "DONG_IMG" })
+        // 兼容旧存储值 DONG_IMG 安全回退到 S3
+        assertEquals(com.davidzhu.wantnote.imagehost.ImageHostType.S3, com.davidzhu.wantnote.imagehost.ImageHostType.fromStorage("DONG_IMG"))
+
+        val emptyCfg = com.davidzhu.wantnote.imagehost.ImageHostConfig(
+            noteAttachmentTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            clipperImageTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            clipperAudioTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+            clipperVideoTarget = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+        )
+        assertEquals(false, emptyCfg.hasStandaloneCredentials())
+        val safe = emptyCfg.resetTargetsToLocal()
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.noteAttachmentTarget)
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.clipperImageTarget)
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.clipperAudioTarget)
+        assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.clipperVideoTarget)
     }
 }

@@ -129,7 +129,6 @@ class ImageHostService(
                     ImageHostType.S_EE -> uploadViaSee(file, fileName, cfg)
                     ImageHostType.UPYUN -> uploadViaUpyun(file, objectPath, cfg)
                     ImageHostType.QINIU -> uploadViaQiniu(file, objectPath, cfg)
-                    ImageHostType.DONG_IMG -> uploadViaDongImg(file, fileName, cfg)
                     ImageHostType.WEBDAV -> uploadViaWebDav(
                         file = file,
                         objectPath = objectPath,
@@ -250,7 +249,6 @@ class ImageHostService(
                     cfg.qiniuAccessKey.isNotBlank() && cfg.qiniuSecretKey.isNotBlank() &&
                         cfg.qiniuBucket.isNotBlank() && cfg.customDomain.isNotBlank(),
                 ) { "请填写七牛云 AccessKey、SecretKey、存储空间与访问域名" }
-                ImageHostType.DONG_IMG -> require(cfg.dongImgEndpoint.isNotBlank()) { "请填写 Dong img 上传接口地址" }
                 ImageHostType.WEBDAV -> require(
                     cfg.webdavUrl.isNotBlank() && cfg.webdavUsername.isNotBlank() && cfg.webdavPassword.isNotBlank(),
                 ) { "请完整填写 WebDAV 服务器地址、用户名与密码" }
@@ -466,34 +464,6 @@ class ImageHostService(
             val keyFromResp = runCatching { JSONObject(respText).optString("key") }.getOrNull()
                 ?.takeIf { it.isNotBlank() } ?: cleanKey
             return joinDomainAndPath(cfg.customDomain, keyFromResp)
-        }
-    }
-
-    private fun uploadViaDongImg(file: File, fileName: String, cfg: ImageHostConfig): String {
-        val endpoint = cfg.dongImgEndpoint.trim()
-        val field = cfg.dongImgFieldName.trim().ifBlank { "file" }
-        val mime = guessMime(fileName)
-        val body = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart(field, fileName, file.asRequestBody(mime.toMediaType()))
-            .build()
-        val reqBuilder = Request.Builder()
-            .url(endpoint)
-            .post(body)
-            .header("Accept", "application/json")
-            .header("User-Agent", "WantNote")
-        val token = cfg.dongImgToken.trim()
-        if (token.isNotBlank()) {
-            val headerVal = if (token.startsWith("Bearer ", ignoreCase = true)) token else "Bearer $token"
-            reqBuilder.header("Authorization", headerVal)
-        }
-        http.newCall(reqBuilder.build()).execute().use { resp ->
-            val respText = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Dong img 上传失败（HTTP ${resp.code}）：${respText.take(160)}")
-            }
-            return extractUrlFromJson(respText)
-                ?: throw IllegalStateException("图床响应未解析到访问链接：${respText.take(160)}")
         }
     }
 

@@ -167,6 +167,7 @@ fun HomeScreen(
     val mediaStorage = com.davidzhu.wantnote.ui.LocalMedia.current
     var deleteTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var sendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var dinoxLocalWarningTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var freshUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     val effectiveUpdate = freshUpdate ?: availableUpdate
@@ -1008,7 +1009,12 @@ fun HomeScreen(
                     }
                     HomeMenuAction("发送到Dinox", enabled = !busy) {
                         menuNote = null
-                        sendTarget = target
+                        val attCheck = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+                        if (attCheck.localPaths.isNotEmpty()) {
+                            dinoxLocalWarningTarget = target
+                        } else {
+                            sendTarget = target
+                        }
                     }
                     HomeMenuAction("删除笔记", enabled = !busy) {
                         menuNote = null
@@ -1018,6 +1024,68 @@ fun HomeScreen(
             },
             confirmButton = {
                 WantTextButton(onClick = { menuNote = null }, enabled = !busy) { Text("取消") }
+            },
+        )
+    }
+
+    dinoxLocalWarningTarget?.let { target ->
+        val attSummary = remember(target) {
+            com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+        }
+        WantAlertDialog(
+            onDismissRequest = { if (!busy) dinoxLocalWarningTarget = null },
+            title = { Text("笔记包含本地附件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "当前笔记包含 ${attSummary.localPaths.size} 个本地附件，直接发送到 Dinox 后图片/附件将无法显示。建议先转换为在线图床链接再发送。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    HomeMenuAction("转换为在线图床后再发送", enabled = !busy) {
+                        val noteId = target.note.id
+                        dinoxLocalWarningTarget = null
+                        busy = true
+                        busyLabel = "正在检查图床并上传附件…"
+                        scope.launch {
+                            if (!imageHost.isReady()) {
+                                busy = false
+                                busyLabel = ""
+                                snackbar.showSnackbar("尚未配置图床，请先在「设置 → 内容管理 → 图床设置」配置图床")
+                                return@launch
+                            }
+                            val res = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.migrate(
+                                noteId = noteId,
+                                target = com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST,
+                                repository = repository,
+                                media = mediaStorage,
+                                imageHost = imageHost,
+                                onProgress = { stage -> busyLabel = stage },
+                            )
+                            busy = false
+                            busyLabel = ""
+                            res.fold(
+                                onSuccess = { r ->
+                                    if (r.failedCount == 0) {
+                                        snackbar.showSnackbar("已转换 ${r.convertedCount} 个附件为图床链接，请选择 Dinox 卡片盒发送")
+                                        sendTarget = target
+                                    } else {
+                                        snackbar.showSnackbar("部分附件上传失败（成功 ${r.convertedCount}，失败 ${r.failedCount}），请检查图床配置后重试")
+                                    }
+                                },
+                                onFailure = { err ->
+                                    snackbar.showSnackbar("转换图床失败：${err.message ?: "请检查图床配置"}")
+                                },
+                            )
+                        }
+                    }
+                    HomeMenuAction("仍然直接发送（图片将无法显示）", enabled = !busy) {
+                        dinoxLocalWarningTarget = null
+                        sendTarget = target
+                    }
+                }
+            },
+            confirmButton = {
+                WantTextButton(onClick = { dinoxLocalWarningTarget = null }) { Text("取消") }
             },
         )
     }

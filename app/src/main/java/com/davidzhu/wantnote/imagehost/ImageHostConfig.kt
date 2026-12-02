@@ -13,7 +13,6 @@ enum class ImageHostType(
     val label: String,
     val subtitle: String,
 ) {
-    DONG_IMG("Dong img", "咕咚图床 / 兼容自定义 HTTP 接口"),
     GITHUB("GitHub", "GitHub 仓库 Contents API + CDN"),
     S3("S3", "AWS S3 / R2 / MinIO 等兼容对象存储"),
     GITEE("码云", "Gitee 仓库 Contents API"),
@@ -63,10 +62,6 @@ data class ImageHostConfig(
     // 通用字段
     val customDomain: String = "",
     val pathPrefix: String = "wantnote-media",
-    // Dong img / 自定义图床
-    val dongImgEndpoint: String = "https://img.dongimg.com/api/v1/upload",
-    val dongImgToken: String = "",
-    val dongImgFieldName: String = "file",
     // GitHub
     val githubRepo: String = "",
     val githubBranch: String = "main",
@@ -114,6 +109,27 @@ data class ImageHostConfig(
         else -> hostType.label
     }
 
+    /** 0.36.7：判断独立图床配置是否已填写完整必填项（不含云同步复用校验）。 */
+    fun hasStandaloneCredentials(): Boolean = when (hostType) {
+        ImageHostType.S3 -> s3Endpoint.isNotBlank() && s3Bucket.isNotBlank() && s3AccessKey.isNotBlank() && s3SecretKey.isNotBlank()
+        ImageHostType.ALIYUN_OSS -> aliyunBucket.isNotBlank() && aliyunAccessKey.isNotBlank() && aliyunSecretKey.isNotBlank()
+        ImageHostType.TENCENT_COS -> tencentBucket.isNotBlank() && tencentSecretId.isNotBlank() && tencentSecretKey.isNotBlank()
+        ImageHostType.GITHUB -> githubRepo.contains('/') && githubToken.isNotBlank()
+        ImageHostType.GITEE -> giteeRepo.contains('/') && giteeToken.isNotBlank()
+        ImageHostType.S_EE -> seeToken.isNotBlank()
+        ImageHostType.UPYUN -> upyunBucket.isNotBlank() && upyunOperator.isNotBlank() && upyunPassword.isNotBlank() && customDomain.isNotBlank()
+        ImageHostType.QINIU -> qiniuAccessKey.isNotBlank() && qiniuSecretKey.isNotBlank() && qiniuBucket.isNotBlank() && customDomain.isNotBlank()
+        ImageHostType.WEBDAV -> webdavUrl.isNotBlank() && webdavUsername.isNotBlank() && webdavPassword.isNotBlank()
+    }
+
+    /** 0.36.7：当图床未配置时，将笔记与剪藏的所有附件存储策略安全回退为「本地」。 */
+    fun resetTargetsToLocal(): ImageHostConfig = copy(
+        noteAttachmentTarget = AttachmentStorageTarget.LOCAL,
+        clipperImageTarget = AttachmentStorageTarget.LOCAL,
+        clipperAudioTarget = AttachmentStorageTarget.LOCAL,
+        clipperVideoTarget = AttachmentStorageTarget.LOCAL,
+    )
+
     fun toJson(): String = JSONObject().apply {
         put("hostType", hostType.name)
         put("noteAttachmentTarget", noteAttachmentTarget.name)
@@ -126,9 +142,6 @@ data class ImageHostConfig(
         put("syncWebDavPublicDomain", syncWebDavPublicDomain)
         put("customDomain", customDomain)
         put("pathPrefix", pathPrefix)
-        put("dongImgEndpoint", dongImgEndpoint)
-        put("dongImgToken", dongImgToken)
-        put("dongImgFieldName", dongImgFieldName)
         put("githubRepo", githubRepo)
         put("githubBranch", githubBranch)
         put("githubToken", githubToken)
@@ -179,9 +192,6 @@ data class ImageHostConfig(
                     syncWebDavPublicDomain = o.optString("syncWebDavPublicDomain", d.syncWebDavPublicDomain),
                     customDomain = o.optString("customDomain", d.customDomain),
                     pathPrefix = o.optString("pathPrefix", d.pathPrefix),
-                    dongImgEndpoint = o.optString("dongImgEndpoint", d.dongImgEndpoint),
-                    dongImgToken = o.optString("dongImgToken", d.dongImgToken),
-                    dongImgFieldName = o.optString("dongImgFieldName", d.dongImgFieldName),
                     githubRepo = o.optString("githubRepo", d.githubRepo),
                     githubBranch = o.optString("githubBranch", d.githubBranch),
                     githubToken = o.optString("githubToken", d.githubToken),

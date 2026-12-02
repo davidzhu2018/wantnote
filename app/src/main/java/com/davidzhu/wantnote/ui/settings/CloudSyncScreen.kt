@@ -426,10 +426,11 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                     checked = hostCfg.useSyncWebDavAsImageHost,
                     onCheckedChange = { checked ->
                         ImageHostConfigStore.update(syncCtx) {
-                            it.copy(
+                            val next = it.copy(
                                 useSyncWebDavAsImageHost = checked,
                                 useSyncS3AsImageHost = if (checked) false else it.useSyncS3AsImageHost,
                             )
+                            if (!checked && !next.useSyncS3AsImageHost && !next.hasStandaloneCredentials()) next.resetTargetsToLocal() else next
                         }
                     },
                 )
@@ -478,10 +479,11 @@ private fun CloudSyncTab(snackbar: SnackbarHostState) {
                     checked = hostCfg.useSyncS3AsImageHost,
                     onCheckedChange = { checked ->
                         ImageHostConfigStore.update(syncCtx) {
-                            it.copy(
+                            val next = it.copy(
                                 useSyncS3AsImageHost = checked,
                                 useSyncWebDavAsImageHost = if (checked) false else it.useSyncWebDavAsImageHost,
                             )
+                            if (!checked && !next.useSyncWebDavAsImageHost && !next.hasStandaloneCredentials()) next.resetTargetsToLocal() else next
                         }
                     },
                 )

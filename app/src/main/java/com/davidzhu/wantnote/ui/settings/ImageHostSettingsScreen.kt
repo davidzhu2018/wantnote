@@ -69,9 +69,25 @@ fun ImageHostSettingsScreen(onBack: () -> Unit) {
     var draft by remember { mutableStateOf(saved) }
     var showTypePicker by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
+    var imageHostConfigured by remember { mutableStateOf(saved.hasStandaloneCredentials() || saved.useSyncS3AsImageHost || saved.useSyncWebDavAsImageHost) }
 
     LaunchedEffect(saved) {
         draft = saved
+    }
+    LaunchedEffect(draft) {
+        val ready = imageHost.isReady(draft)
+        imageHostConfigured = ready
+        if (!ready && (
+                draft.noteAttachmentTarget == AttachmentStorageTarget.IMAGE_HOST ||
+                    draft.clipperImageTarget == AttachmentStorageTarget.IMAGE_HOST ||
+                    draft.clipperAudioTarget == AttachmentStorageTarget.IMAGE_HOST ||
+                    draft.clipperVideoTarget == AttachmentStorageTarget.IMAGE_HOST
+            )
+        ) {
+            val sanitized = draft.resetTargetsToLocal()
+            draft = sanitized
+            ImageHostConfigStore.save(context, sanitized)
+        }
     }
 
     fun persist(next: ImageHostConfig, toast: String? = null) {
@@ -140,29 +156,47 @@ fun ImageHostSettingsScreen(onBack: () -> Unit) {
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!imageHostConfigured) {
+                    Text(
+                        text = "未配置可用图床时，笔记与剪藏附件仅可选择「本地」存储；完成下方图床配置或复用云同步 S3/WebDAV 后即可开启「图床」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                fun guardSelect(target: AttachmentStorageTarget, apply: (AttachmentStorageTarget) -> ImageHostConfig) {
+                    if (target == AttachmentStorageTarget.IMAGE_HOST && !imageHostConfigured) {
+                        scope.launch { snackbar.showSnackbar("请先完成图床配置（或在云同步页勾选 S3 / WebDAV 作为图床）") }
+                        return
+                    }
+                    persist(apply(target))
+                }
                 TargetRow(
                     title = "笔记里的附件",
                     subtitle = "编辑器插入图片、音频、视频、文件时的默认位置",
-                    target = draft.noteAttachmentTarget,
-                    onSelect = { persist(draft.copy(noteAttachmentTarget = it)) },
+                    target = if (imageHostConfigured) draft.noteAttachmentTarget else AttachmentStorageTarget.LOCAL,
+                    allowImageHost = imageHostConfigured,
+                    onSelect = { t -> guardSelect(t) { draft.copy(noteAttachmentTarget = it) } },
                 )
                 TargetRow(
                     title = "剪藏里的图片",
                     subtitle = "网页剪藏抓取到的图片保存位置",
-                    target = draft.clipperImageTarget,
-                    onSelect = { persist(draft.copy(clipperImageTarget = it)) },
+                    target = if (imageHostConfigured) draft.clipperImageTarget else AttachmentStorageTarget.LOCAL,
+                    allowImageHost = imageHostConfigured,
+                    onSelect = { t -> guardSelect(t) { draft.copy(clipperImageTarget = it) } },
                 )
                 TargetRow(
                     title = "剪藏里的音频",
                     subtitle = "网页剪藏抓取到的音频保存位置",
-                    target = draft.clipperAudioTarget,
-                    onSelect = { persist(draft.copy(clipperAudioTarget = it)) },
+                    target = if (imageHostConfigured) draft.clipperAudioTarget else AttachmentStorageTarget.LOCAL,
+                    allowImageHost = imageHostConfigured,
+                    onSelect = { t -> guardSelect(t) { draft.copy(clipperAudioTarget = it) } },
                 )
                 TargetRow(
                     title = "剪藏里的视频",
                     subtitle = "网页剪藏抓取到的视频保存位置",
-                    target = draft.clipperVideoTarget,
-                    onSelect = { persist(draft.copy(clipperVideoTarget = it)) },
+                    target = if (imageHostConfigured) draft.clipperVideoTarget else AttachmentStorageTarget.LOCAL,
+                    allowImageHost = imageHostConfigured,
+                    onSelect = { t -> guardSelect(t) { draft.copy(clipperVideoTarget = it) } },
                 )
             }
 
@@ -198,31 +232,6 @@ fun ImageHostSettingsScreen(onBack: () -> Unit) {
             // 各图床专属配置表单
             SectionTitle("${draft.hostType.label} 参数配置")
             when (draft.hostType) {
-                ImageHostType.DONG_IMG -> {
-                    WantTextField(
-                        value = draft.dongImgEndpoint,
-                        onValueChange = { draft = draft.copy(dongImgEndpoint = it) },
-                        label = "上传接口地址（Endpoint）",
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    WantTextField(
-                        value = draft.dongImgToken,
-                        onValueChange = { draft = draft.copy(dongImgToken = it) },
-                        label = "API Token（可选）",
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    )
-                    WantTextField(
-                        value = draft.dongImgFieldName,
-                        onValueChange = { draft = draft.copy(dongImgFieldName = it) },
-                        label = "表单文件字段名（默认 file）",
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                }
                 ImageHostType.GITHUB -> {
                     WantTextField(
                         value = draft.githubRepo,
@@ -471,7 +480,7 @@ fun ImageHostSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (draft.hostType != ImageHostType.S_EE && draft.hostType != ImageHostType.DONG_IMG) {
+            if (draft.hostType != ImageHostType.S_EE) {
                 WantTextField(
                     value = draft.pathPrefix,
                     onValueChange = { draft = draft.copy(pathPrefix = it) },
@@ -530,9 +539,7 @@ fun ImageHostSettingsScreen(onBack: () -> Unit) {
             title = { Text("选择图床类型") },
             text = {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ImageHostType.entries.forEach { type ->
@@ -591,6 +598,7 @@ private fun TargetRow(
     title: String,
     subtitle: String,
     target: AttachmentStorageTarget,
+    allowImageHost: Boolean,
     onSelect: (AttachmentStorageTarget) -> Unit,
 ) {
     Row(
@@ -608,9 +616,11 @@ private fun TargetRow(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AttachmentStorageTarget.entries.forEach { opt ->
+                val enabled = opt == AttachmentStorageTarget.LOCAL || allowImageHost
                 WantFilterChip(
                     selected = target == opt,
                     onClick = { onSelect(opt) },
+                    enabled = enabled,
                     label = { Text(opt.label) },
                 )
             }
@@ -621,7 +631,6 @@ private fun TargetRow(
 @Composable
 private fun HostTypeBadge(type: ImageHostType) {
     val (short, bg) = when (type) {
-        ImageHostType.DONG_IMG -> "咚" to Color(0xFF4E5969)
         ImageHostType.GITHUB -> "GH" to Color(0xFF24292F)
         ImageHostType.S3 -> "S3" to Color(0xFFFF9900)
         ImageHostType.GITEE -> "G" to Color(0xFFC71D23)

@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.36.7",
+            date = "2026-12-02",
+            items = listOf(
+                "紧急修复「图床设置」点击切换独立图床类型时因弹窗内嵌套 verticalScroll 导致的闪退问题，并移除 Dong img 图床类型",
+                "新增图床保护性约束：未配置可用图床（且未复用云同步 S3/WebDAV）时，笔记附件与剪藏图片/音频/视频仅允许选择「本地」存储并自动回退",
+                "长按笔记卡片菜单「发送到 Dinox」新增本地附件检测：若当前笔记包含本地附件，弹出提示告知直接发送将导致图片无法显示，支持一键「转换为在线图床后再发送」或确认后直接发送",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.36.6",
             date = "2026-12-02",
             items = listOf(
