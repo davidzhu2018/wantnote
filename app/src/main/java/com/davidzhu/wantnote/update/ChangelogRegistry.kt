@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.2",
+            date = "2026-12-02",
+            items = listOf(
+                "P0 安全加固：默认全局禁止明文 HTTP（仅保留本机回环例外），公网 WebDAV 强制校验 HTTPS；新增 MediaStorage 规范化路径穿越校验防止远端清单越界读写",
+                "P1 云同步一致性修复：附件上传与下载真正按 SHA-256 比对（修复同尺寸修改漏传）；新增统一媒体引用扫描器完整同步图集、自定义底纹、头像与实况伴生视频；补齐 NoteDao.updateColumns 遗漏的 reviewed 字段；设置写入加锁串行化并保护本地已配置 MCP 端点不被远端无条件覆盖；手动与自动云同步统一受互斥锁保护",
+                "性能与体验优化：真正接通 SQLite FTS4 全文检索并自动维护/回填索引；NoteRepository 文件读写下沉至 IO 线程并按 noteId 加锁串行保存；修复增量同步比对 O(n×m) 热点",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.1",
             date = "2026-12-01",
             items = listOf(

@@ -23,7 +23,18 @@ class MediaStorage(private val context: Context) {
     private val previewCache = LruCache<String, Bitmap>(32)
 
     fun fileFor(relativePath: String): File {
-        return File(root, relativePath)
+        return safeFileFor(relativePath) ?: File(root, relativePath.trimStart('/', '\\'))
+    }
+
+    /**
+     * 0.30.2（P0 路径穿越防护）：校验相对路径与规范化路径均严格落在 root 目录内，越界返回 null。
+     */
+    fun safeFileFor(relativePath: String): File? {
+        val clean = MediaReferenceScanner.sanitizeRelativePath(relativePath) ?: return null
+        val baseCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return null
+        val targetCanonical = runCatching { File(baseCanonical, clean).canonicalFile }.getOrNull() ?: return null
+        val basePrefix = baseCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
+        return if (targetCanonical.path.startsWith(basePrefix)) targetCanonical else null
     }
 
     fun importImage(uri: Uri, compress: Boolean): String {

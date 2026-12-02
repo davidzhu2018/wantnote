@@ -356,10 +356,22 @@ internal class WebDavClient(
             return result
         }
 
+        internal fun isLocalOrPrivateHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h == "localhost" || h == "127.0.0.1" || h == "10.0.2.2" ||
+                h.startsWith("192.168.") || h.startsWith("10.")
+        }
+
         fun normalizeBase(raw: String): String {
             var value = raw.trim()
             if (value.isEmpty()) throw SyncException("请填写 WebDAV 服务器地址")
             if (!value.contains("://")) value = "https://$value"
+            if (value.startsWith("http://", ignoreCase = true)) {
+                val host = runCatching { java.net.URI(value).host.orEmpty() }.getOrDefault("")
+                if (!isLocalOrPrivateHost(host)) {
+                    throw SyncException("为保护账号密码安全，公网 WebDAV 必须使用 https:// 地址")
+                }
+            }
             val schemeEnd = value.indexOf("://") + 3
             val head = value.substring(0, schemeEnd)
             var tail = value.substring(schemeEnd).replace(Regex("/{2,}"), "/")

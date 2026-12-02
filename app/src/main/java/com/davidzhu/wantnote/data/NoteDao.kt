@@ -222,7 +222,7 @@ interface NoteDao {
             createdAt = :createdAt, updatedAt = :updatedAt, boxId = :boxId,
             locationName = :locationName, locationAddress = :locationAddress,
             locationLat = :locationLat, locationLng = :locationLng,
-            pinned = :pinned, starred = :starred, backgroundPattern = :backgroundPattern
+            pinned = :pinned, starred = :starred, reviewed = :reviewed, backgroundPattern = :backgroundPattern
         WHERE id = :id
         """,
     )
@@ -240,6 +240,7 @@ interface NoteDao {
         locationLng: Double,
         pinned: Boolean,
         starred: Boolean,
+        reviewed: Boolean,
         backgroundPattern: String,
     )
 
@@ -249,7 +250,7 @@ interface NoteDao {
             updateColumns(
                 note.id, note.title, note.body, note.mdPath, note.createdAt, note.updatedAt, note.boxId,
                 note.locationName, note.locationAddress, note.locationLat, note.locationLng, note.pinned, note.starred,
-                note.backgroundPattern,
+                note.reviewed, note.backgroundPattern,
             )
         }
     }
@@ -261,7 +262,7 @@ interface NoteDao {
                 updateColumns(
                     note.id, note.title, note.body, note.mdPath, note.createdAt, note.updatedAt, note.boxId,
                     note.locationName, note.locationAddress, note.locationLat, note.locationLng, note.pinned, note.starred,
-                    note.backgroundPattern,
+                    note.reviewed, note.backgroundPattern,
                 )
             }
         }

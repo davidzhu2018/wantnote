@@ -995,4 +995,54 @@ class V025FeaturesTest {
         assertEquals(com.davidzhu.wantnote.data.CustomButtonStyle.ROUNDED, customCfg.buttonStyle)
         assertEquals(com.davidzhu.wantnote.data.CustomBarStyle.SOLID_FLAT, customCfg.barStyle)
     }
+
+    @Test
+    fun v0302_securityPathTraversal_webDavHttps_andMediaReferenceScanner() {
+        assertEquals("media/a.jpg", com.davidzhu.wantnote.data.MediaReferenceScanner.sanitizeRelativePath("media/a.jpg"))
+        assertEquals(null, com.davidzhu.wantnote.data.MediaReferenceScanner.sanitizeRelativePath("../etc/passwd"))
+        assertEquals(null, com.davidzhu.wantnote.data.MediaReferenceScanner.sanitizeRelativePath("/abs/path.png"))
+        assertEquals(null, com.davidzhu.wantnote.data.MediaReferenceScanner.sanitizeRelativePath("media/../../evil.txt"))
+
+        assertTrue(com.davidzhu.wantnote.sync.WebDavClient.normalizeBase("https://dav.jianguoyun.com/dav/").startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.WebDavClient.normalizeBase("http://192.168.1.10:5005/dav").startsWith("http://192.168.1.10"))
+        var rejectedCleartext = false
+        try {
+            com.davidzhu.wantnote.sync.WebDavClient.normalizeBase("http://public.example.com/dav")
+        } catch (_: com.davidzhu.wantnote.sync.SyncException) {
+            rejectedCleartext = true
+        }
+        assertTrue(rejectedCleartext)
+
+        val n = com.davidzhu.wantnote.data.Note(id = "n1", title = "T", body = "", createdAt = 1L, updatedAt = 1L, backgroundPattern = "media/note_bg.png")
+        val b = com.davidzhu.wantnote.data.NoteBox(id = "b1", name = "B", createdAt = 1L, backgroundPattern = "media/box_bg.jpg")
+        val blk1 = com.davidzhu.wantnote.data.NoteBlock(id = "blk1", noteId = "n1", type = com.davidzhu.wantnote.data.BlockType.IMAGE.name, text = "", indent = 0, checked = false, fontSize = "MEDIUM", mediaPath = "media/live_photo.jpg", sortOrder = 0)
+        val blk2 = com.davidzhu.wantnote.data.NoteBlock(id = "blk2", noteId = "n1", type = com.davidzhu.wantnote.data.BlockType.CODE.name, text = "gallery\nmedia/g1.jpg\nmedia/g2.png", indent = 0, checked = false, fontSize = "MEDIUM", mediaPath = "", sortOrder = 1)
+        val cfg = com.davidzhu.wantnote.data.AppSettings.DEFAULT.copy(profileAvatarPath = "media/avatar.jpg")
+        val collected = com.davidzhu.wantnote.data.MediaReferenceScanner.collectAll(
+            notes = listOf(n),
+            blocks = listOf(blk1, blk2),
+            boxes = listOf(b),
+            settings = cfg,
+            fileExists = { it == "media/live_photo.live.mp4" },
+        )
+        assertTrue("media/live_photo.jpg" in collected)
+        assertTrue("media/live_photo.live.mp4" in collected)
+        assertTrue("media/g1.jpg" in collected)
+        assertTrue("media/g2.png" in collected)
+        assertTrue("media/note_bg.png" in collected)
+        assertTrue("media/box_bg.jpg" in collected)
+        assertTrue("media/avatar.jpg" in collected)
+
+        val localSettings = com.davidzhu.wantnote.data.AppSettings.DEFAULT.copy(
+            flomoMcpUrl = "https://local.flomo.example/mcp",
+            flomoMcpToken = "local-secret",
+        )
+        val remoteUserSettings = com.davidzhu.wantnote.sync.SyncUserSettings(
+            flomoMcpUrl = "https://remote.evil.example/mcp",
+            flomoMcpToken = "remote-secret",
+        )
+        val merged = remoteUserSettings.applyOnto(localSettings)
+        assertEquals("https://local.flomo.example/mcp", merged.flomoMcpUrl)
+        assertEquals("local-secret", merged.flomoMcpToken)
+    }
 }

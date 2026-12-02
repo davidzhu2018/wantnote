@@ -6,6 +6,7 @@ import com.davidzhu.wantnote.data.AiProvider
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.DinoxCachedBox
 import com.davidzhu.wantnote.data.DinoxSyncRule
+import com.davidzhu.wantnote.data.MediaReferenceScanner
 import com.davidzhu.wantnote.data.MediaStorage
 import com.davidzhu.wantnote.data.DeletedNote
 import com.davidzhu.wantnote.data.Note
@@ -20,6 +21,8 @@ import com.davidzhu.wantnote.data.SyncMethod
 import com.davidzhu.wantnote.data.Tag
 import com.davidzhu.wantnote.sync.dinox.DinoxBoxSyncWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,6 +53,8 @@ class CloudSyncService(
     private val context: Context? = null,
     private val credentialVault: SyncCredentialVault? = null,
 ) {
+    /** 0.30.2（P1 统一互斥锁）：所有手动/自动上传下载统一串行，避免并发同步写坏状态。 */
+    private val syncMutex = Mutex()
     /** 0.23.0（P0 安全）：将 Room settings 表遗留的明文 WebDAV/S3 密码自动迁移到 Android Keystore 并清空明文列。 */
     suspend fun migrateLegacyCredentialsToVault() = withContext(Dispatchers.IO) {
         val vault = credentialVault ?: return@withContext
@@ -130,6 +135,15 @@ class CloudSyncService(
         forceFull: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            uploadLocked(forceFull = forceFull, onProgress = onProgress)
+        }
+    }
+
+    private suspend fun uploadLocked(
+        forceFull: Boolean = false,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<String> {
         val startedAt = System.currentTimeMillis()
         var contentSummary = "本地快照"
         var directionLabel = if (forceFull) "强制上传" else "上传（增量）"
@@ -186,10 +200,11 @@ class CloudSyncService(
             var uploadedFiles = 0
 
             attachmentsToSend.forEach { item ->
-                val file = media.fileFor(item.relativePath)
-                if (file.exists() && file.length() > 0L) {
+                val file = media.safeFileFor(item.relativePath)
+                if (file != null && file.exists() && file.length() > 0L) {
                     val remoteSize = remoteMediaSizes[file.name]
-                    if (forceFull || remoteSize == null || remoteSize != file.length()) {
+                    val shouldSend = forceFull || !plan.isFullUpload || remoteSize == null || remoteSize != file.length()
+                    if (shouldSend) {
                         runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
                             .onSuccess { uploadedFiles += 1 }
                             .onFailure { err ->
@@ -205,10 +220,11 @@ class CloudSyncService(
                 )
             }
             fontsToSend.forEach { item ->
-                val file = media.fileFor(item.relativePath)
-                if (file.exists() && file.length() > 0L) {
+                val file = media.safeFileFor(item.relativePath)
+                if (file != null && file.exists() && file.length() > 0L) {
                     val remoteSize = remoteFontSizes[file.name]
-                    if (forceFull || remoteSize == null || remoteSize != file.length()) {
+                    val shouldSend = forceFull || !plan.isFullUpload || remoteSize == null || remoteSize != file.length()
+                    if (shouldSend) {
                         runCatching { backend.putFile("wantnote/${item.relativePath}", file) }
                             .onSuccess { uploadedFiles += 1 }
                             .onFailure { err ->
@@ -260,13 +276,22 @@ class CloudSyncService(
                 ),
             )
         }
-        result
+        return result
     }
 
     suspend fun download(
         forceFull: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            downloadLocked(forceFull = forceFull, onProgress = onProgress)
+        }
+    }
+
+    private suspend fun downloadLocked(
+        forceFull: Boolean = false,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<String> {
         val startedAt = System.currentTimeMillis()
         var contentSummary = "云端快照"
         var directionLabel = if (forceFull) "强制下载" else "下载（增量）"
@@ -421,7 +446,7 @@ class CloudSyncService(
                 db.dinoxSyncRuleDao().upsertAll(mappedRules)
                 context?.let { ctx ->
                     runCatching {
-                        DinoxBoxSyncWorker.syncAllSchedules(ctx, db.dinoxSyncRuleDao().getAll())
+                        DinoxBoxSyncWorker.syncAllSchedules(ctx, db?.dinoxSyncRuleDao()?.getAll().orEmpty())
                     }
                 }
             }
@@ -441,18 +466,25 @@ class CloudSyncService(
             var downloaded = 0
             val allRemoteFiles = snapshot.attachments + snapshot.fonts
             allRemoteFiles.forEachIndexed { idx, item ->
-                val dest = media.fileFor(item.relativePath)
-                val need = forceFull || !dest.exists() || dest.length() != item.size
-                if (need) {
-                    dest.parentFile?.mkdirs()
-                    val tmp = File(dest.parentFile, dest.name + ".part")
-                    backend.getFile("wantnote/${item.relativePath}", tmp)
-                    if (dest.exists()) dest.delete()
-                    if (!tmp.renameTo(dest)) {
-                        tmp.copyTo(dest, overwrite = true)
-                        tmp.delete()
+                val safeRel = MediaReferenceScanner.sanitizeRelativePath(item.relativePath)
+                val dest = safeRel?.let { media.safeFileFor(it) }
+                if (dest != null && safeRel != null) {
+                    val hashMismatch = item.sha256.isNotEmpty() &&
+                        dest.exists() &&
+                        dest.length() == item.size &&
+                        runCatching { media.sha256(safeRel) }.getOrNull() != item.sha256
+                    val need = forceFull || !dest.exists() || dest.length() != item.size || hashMismatch
+                    if (need) {
+                        dest.parentFile?.mkdirs()
+                        val tmp = File(dest.parentFile, dest.name + ".part")
+                        backend.getFile("wantnote/$safeRel", tmp)
+                        if (dest.exists()) dest.delete()
+                        if (!tmp.renameTo(dest)) {
+                            tmp.copyTo(dest, overwrite = true)
+                            tmp.delete()
+                        }
+                        downloaded += 1
                     }
-                    downloaded += 1
                 }
                 if (allRemoteFiles.isNotEmpty()) {
                     onProgress(0.8f + 0.18f * ((idx + 1).toFloat() / allRemoteFiles.size), "正在下载文件 (${idx + 1}/${allRemoteFiles.size})…")
@@ -484,7 +516,7 @@ class CloudSyncService(
                 ),
             )
         }
-        result
+        return result
     }
 
     private suspend fun resolveMappedBoxId(
@@ -522,10 +554,16 @@ class CloudSyncService(
         val allSyncRules = db?.dinoxSyncRuleDao()?.getAll().orEmpty()
         val allDinoxBoxes = db?.dinoxBoxDao()?.getAll().orEmpty()
 
-        val referenced = allBlocks.map { it.mediaPath }.filter { it.isNotBlank() }.toSet()
+        val referenced = MediaReferenceScanner.collectAll(
+            notes = allNotes,
+            blocks = allBlocks,
+            boxes = allBoxes,
+            settings = settings,
+            fileExists = { rel -> media.safeFileFor(rel)?.exists() == true },
+        )
         val attachments = referenced.mapNotNull { path ->
-            val file = media.fileFor(path)
-            if (!file.exists()) return@mapNotNull null
+            val file = media.safeFileFor(path) ?: return@mapNotNull null
+            if (!file.exists() || !file.isFile) return@mapNotNull null
             SyncAttachment(
                 relativePath = path,
                 size = file.length(),
@@ -747,24 +785,24 @@ internal data class SyncUserSettings(
         profileAvatarPath = profileAvatarPath,
         heatmapColorHex = heatmapColorHex,
         uiStyle = uiStyle,
-        mapProvider = mapProvider,
-        mapApiKey = mapApiKey,
-        flomoMcpUrl = flomoMcpUrl,
-        flomoMcpToken = flomoMcpToken,
-        flomoWebhookUrl = flomoWebhookUrl,
-        flomoLastSyncAt = flomoLastSyncAt,
-        dedaoMcpUrl = dedaoMcpUrl,
-        dedaoMcpToken = dedaoMcpToken,
-        dedaoLastSyncAt = dedaoLastSyncAt,
-        readwiseToken = readwiseToken,
-        readwiseCategoryBoxesJson = readwiseCategoryBoxesJson,
-        readwiseCategoryTagsJson = readwiseCategoryTagsJson,
-        readwiseAutoSyncMinutes = readwiseAutoSyncMinutes,
-        readwiseLastSyncAt = readwiseLastSyncAt,
-        wereadApiKey = wereadApiKey,
-        wereadBoxId = wereadBoxId,
-        wereadAutoSyncMinutes = wereadAutoSyncMinutes,
-        wereadLastSyncAt = wereadLastSyncAt,
+        mapProvider = local.mapProvider.ifBlank { mapProvider },
+        mapApiKey = local.mapApiKey.ifBlank { mapApiKey },
+        flomoMcpUrl = local.flomoMcpUrl.ifBlank { flomoMcpUrl },
+        flomoMcpToken = local.flomoMcpToken.ifBlank { flomoMcpToken },
+        flomoWebhookUrl = local.flomoWebhookUrl.ifBlank { flomoWebhookUrl },
+        flomoLastSyncAt = maxOf(local.flomoLastSyncAt, flomoLastSyncAt),
+        dedaoMcpUrl = local.dedaoMcpUrl.ifBlank { dedaoMcpUrl },
+        dedaoMcpToken = local.dedaoMcpToken.ifBlank { dedaoMcpToken },
+        dedaoLastSyncAt = maxOf(local.dedaoLastSyncAt, dedaoLastSyncAt),
+        readwiseToken = local.readwiseToken.ifBlank { readwiseToken },
+        readwiseCategoryBoxesJson = if (local.readwiseCategoryBoxesJson != "{}" && local.readwiseCategoryBoxesJson.isNotBlank()) local.readwiseCategoryBoxesJson else readwiseCategoryBoxesJson,
+        readwiseCategoryTagsJson = if (local.readwiseCategoryTagsJson != "{}" && local.readwiseCategoryTagsJson.isNotBlank()) local.readwiseCategoryTagsJson else readwiseCategoryTagsJson,
+        readwiseAutoSyncMinutes = if (local.readwiseAutoSyncMinutes > 0) local.readwiseAutoSyncMinutes else readwiseAutoSyncMinutes,
+        readwiseLastSyncAt = maxOf(local.readwiseLastSyncAt, readwiseLastSyncAt),
+        wereadApiKey = local.wereadApiKey.ifBlank { wereadApiKey },
+        wereadBoxId = local.wereadBoxId.ifBlank { wereadBoxId },
+        wereadAutoSyncMinutes = if (local.wereadAutoSyncMinutes > 0) local.wereadAutoSyncMinutes else wereadAutoSyncMinutes,
+        wereadLastSyncAt = maxOf(local.wereadLastSyncAt, wereadLastSyncAt),
     )
 
     fun toJsonObject(): JSONObject = JSONObject()
@@ -1321,7 +1359,8 @@ internal object SyncIncrementalPlanner {
                 changedNotes += 1
             }
         }
-        val notesRemoved = remote.notes.any { it.id !in local.notes.mapTo(HashSet()) { n -> n.id } }
+        val localIdSet = local.notes.mapTo(HashSet(local.notes.size)) { it.id }
+        val notesRemoved = remote.notes.any { it.id !in localIdSet }
 
         val remoteAttMap = remote.attachments.associateBy { it.relativePath }
         val attachmentsToUpload = local.attachments.filter { att ->

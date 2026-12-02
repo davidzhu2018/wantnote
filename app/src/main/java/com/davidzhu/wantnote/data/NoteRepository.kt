@@ -4,7 +4,12 @@ import androidx.room.withTransaction
 import com.davidzhu.wantnote.transfer.MarkdownBlock
 import com.davidzhu.wantnote.transfer.MarkdownCodec
 import com.davidzhu.wantnote.transfer.MarkdownMigrator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 
 data class DayTask(
@@ -33,6 +38,24 @@ class NoteRepository(
     private val boxes = db.noteBoxDao()
     private val deletedNotes = db.deletedNoteDao()
     private val noteFts = db.noteFtsDao()
+    private val noteSaveLocks = ConcurrentHashMap<String, Mutex>()
+    @Volatile
+    private var ftsInitialized = false
+
+    private fun lockForNote(noteId: String): Mutex =
+        noteSaveLocks.computeIfAbsent(noteId) { Mutex() }
+
+    private suspend fun indexNoteFtsLocked(noteId: String, title: String, content: String) {
+        runCatching {
+            noteFts.upsert(
+                NoteFts(
+                    noteId = noteId,
+                    titleTokens = CjkTokenizer.tokenizeForIndex(title),
+                    bodyTokens = CjkTokenizer.tokenizeForIndex(content),
+                ),
+            )
+        }
+    }
 
     fun observeAll(): Flow<List<Note>> = notes.observeAll()
 
@@ -119,17 +142,16 @@ class NoteRepository(
      * 当前内容源：优先读 .md 文件（唯一可信来源）；文件缺失时用 body
      * 镜像补写文件（旧备份恢复 / 文件被清理后的自愈）。
      */
-    suspend fun loadContent(note: Note): String {
+    suspend fun loadContent(note: Note): String = withContext(Dispatchers.IO) {
         val document = markdownStore.readDocument(note.mdPath)
         if (document != null) {
-            return contentFromDocument(note, document)
+            return@withContext contentFromDocument(note, document)
         }
         if (note.mdPath.isBlank()) {
-            // 尚未迁移的旧数据：直接用 body（迁移流程会补文件）。
-            return note.body
+            return@withContext note.body
         }
         markdownStore.writeDocument(note.mdPath, documentOf(note, note.body))
-        return note.body
+        note.body
     }
 
     /**
@@ -137,30 +159,33 @@ class NoteRepository(
      * 派生块、链接）。若内容以 H1 开头，首个 H1 作为标题（与导入一致），
      * 避免下次保存时标题行重复。
      */
-    suspend fun saveMarkdown(noteId: String, title: String, contentMarkdown: String): Note? {
-        val existing = notes.getById(noteId) ?: return null
-        val content = contentMarkdown.replace("\r\n", "\n").trimEnd('\n')
-        val parsed = parseMarkdownBlocks(content)
-        // 正文与标题分开存：不要把正文里的第一个标题偷成笔记标题。
-        val effectiveTitle = title
-        val mdPath = existing.mdPath.ifBlank { markdownStore.relativePathFor(noteId) }
-        markdownStore.writeDocument(mdPath, MarkdownMigrator.documentOf(effectiveTitle, content))
-        val previous = blocks.getByNoteId(noteId)
-        val nextBlocks = withStableIds(noteId, parsed, previous)
-        val updated = existing.copy(
-            title = effectiveTitle,
-            body = content,
-            mdPath = mdPath,
-            updatedAt = System.currentTimeMillis(),
-        )
-        db.withTransaction {
-            notes.upsert(updated)
-            blocks.deleteByNoteId(noteId)
-            if (nextBlocks.isNotEmpty()) blocks.upsertAll(nextBlocks)
-            syncOutgoingLinksLocked(noteId, content)
+    suspend fun saveMarkdown(noteId: String, title: String, contentMarkdown: String): Note? =
+        withContext(Dispatchers.IO) {
+            lockForNote(noteId).withLock {
+                val existing = notes.getById(noteId) ?: return@withLock null
+                val content = contentMarkdown.replace("\r\n", "\n").trimEnd('\n')
+                val parsed = parseMarkdownBlocks(content)
+                val effectiveTitle = title
+                val mdPath = existing.mdPath.ifBlank { markdownStore.relativePathFor(noteId) }
+                markdownStore.writeDocument(mdPath, MarkdownMigrator.documentOf(effectiveTitle, content))
+                val previous = blocks.getByNoteId(noteId)
+                val nextBlocks = withStableIds(noteId, parsed, previous)
+                val updated = existing.copy(
+                    title = effectiveTitle,
+                    body = content,
+                    mdPath = mdPath,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                db.withTransaction {
+                    notes.upsert(updated)
+                    blocks.deleteByNoteId(noteId)
+                    if (nextBlocks.isNotEmpty()) blocks.upsertAll(nextBlocks)
+                    syncOutgoingLinksLocked(noteId, content)
+                    indexNoteFtsLocked(noteId, effectiveTitle, content)
+                }
+                updated
+            }
         }
-        return updated
-    }
 
     /**
      * 导入/恢复时写入一篇新笔记：写 .md 文件、body 镜像、派生块与链接
@@ -660,11 +685,24 @@ class NoteRepository(
         if (entries.isNotEmpty()) deletedNotes.upsertAll(entries)
     }
 
-    /** 0.23.0（P1 FTS4 全文检索）：通过中文分词 FTS4 虚表快速检索命中的笔记 ID。 */
-    suspend fun searchFtsNoteIds(query: String): Set<String> {
+    /** 0.30.2：确保 FTS4 索引在首次搜索前已完成存量回填（在 IO 线程执行）。 */
+    suspend fun ensureFtsIndexed() = withContext(Dispatchers.IO) {
+        if (ftsInitialized) return@withContext
+        runCatching {
+            val all = notes.getAll()
+            all.forEach { n ->
+                indexNoteFtsLocked(n.id, n.title, n.body)
+            }
+            ftsInitialized = true
+        }
+    }
+
+    /** 0.30.2（P1 FTS4 全文检索）：通过中文分词 FTS4 虚表快速检索命中的笔记 ID。 */
+    suspend fun searchFtsNoteIds(query: String): Set<String> = withContext(Dispatchers.IO) {
+        ensureFtsIndexed()
         val match = CjkTokenizer.buildMatchQuery(query)
-        if (match.isBlank()) return emptySet()
-        return runCatching { noteFts.searchNoteIds(match).toSet() }.getOrDefault(emptySet())
+        if (match.isBlank()) return@withContext emptySet()
+        runCatching { noteFts.searchNoteIds(match).toSet() }.getOrDefault(emptySet())
     }
 
     suspend fun upsertNoteDirect(note: Note) {

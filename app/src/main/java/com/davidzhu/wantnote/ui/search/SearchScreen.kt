@@ -35,6 +35,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import com.davidzhu.wantnote.ui.components.WantTextField
 import com.davidzhu.wantnote.ui.components.WantTopBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,10 +95,26 @@ fun SearchScreen(
         dateRange(preset, customStart, customEnd, now)
     }
 
-    val filtered = remember(items, query, selectedTagIds, startMs, endMs, starredOnly, hasImageOnly, hasAudioOnly, hasVideoOnly) {
+    var ftsMatchedIds by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(query, items.size) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            ftsMatchedIds = null
+        } else {
+            ftsMatchedIds = repository.searchFtsNoteIds(trimmed)
+        }
+    }
+
+    val filtered = remember(items, query, ftsMatchedIds, selectedTagIds, startMs, endMs, starredOnly, hasImageOnly, hasAudioOnly, hasVideoOnly) {
+        val ftsIds = ftsMatchedIds
+        val candidateItems = if (ftsIds != null && ftsIds.isNotEmpty()) {
+            items.filter { it.note.id in ftsIds }
+        } else {
+            items
+        }
         NoteRepository.filterNotes(
-            items = items,
-            keyword = query,
+            items = candidateItems,
+            keyword = if (ftsIds != null && ftsIds.isNotEmpty()) "" else query,
             tagIds = selectedTagIds,
             startMs = startMs,
             endMs = endMs,
