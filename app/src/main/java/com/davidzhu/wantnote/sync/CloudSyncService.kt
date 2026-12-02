@@ -111,8 +111,8 @@ class CloudSyncService(
         val settings = resolvedSettings()
         if (!isConfigured(settings)) return@withContext 0L
         val backend = clientFor(settings)
-        val text = runCatching { backend.getText("wantnote/manifest.json") }.getOrNull() ?: return@withContext 0L
-        CloudSyncCoordinator.parseManifestExportedAt(text)
+        val head = runCatching { backend.readHeadText("wantnote/manifest.json", 4096) }.getOrNull() ?: return@withContext 0L
+        CloudSyncCoordinator.parseManifestExportedAt(head)
     }
 
     suspend fun testAndSave(
@@ -166,12 +166,17 @@ class CloudSyncService(
                     fontsToUpload = snapshot.fonts,
                 )
             } else {
-                onProgress(0.18f, "正在拉取云端清单进行增量比对…")
-                val remoteText = backend.getTextOrNull("wantnote/manifest.json")
-                val remoteSnapshot = if (remoteText.isNullOrBlank()) {
-                    null
-                } else {
-                    SyncSnapshot.fromJson(remoteText)
+                onProgress(0.18f, "正在流式拉取云端清单进行增量比对…")
+                val tempRemote = File.createTempFile("wantnote-remote-manifest-", ".json", context?.cacheDir)
+                val remoteSnapshot = try {
+                    val found = backend.getFileOrNull("wantnote/manifest.json", tempRemote)
+                    if (!found || tempRemote.length() == 0L) {
+                        null
+                    } else {
+                        SyncSnapshot.fromJsonFile(tempRemote, skipBlocks = true)
+                    }
+                } finally {
+                    runCatching { tempRemote.delete() }
                 }
                 SyncIncrementalPlanner.planUpload(snapshot, remoteSnapshot)
             }
@@ -311,9 +316,17 @@ class CloudSyncService(
             onProgress(0.08f, "正在连接云端读取清单…")
             validate(settings)
             val backend = clientFor(settings)
-            val text = backend.getText("wantnote/manifest.json")
-            onProgress(0.2f, "正在解析云端快照…")
-            val snapshot = SyncSnapshot.fromJson(text)
+            val tempRemote = File.createTempFile("wantnote-remote-manifest-", ".json", context?.cacheDir)
+            val snapshot = try {
+                val found = backend.getFileOrNull("wantnote/manifest.json", tempRemote)
+                if (!found || tempRemote.length() == 0L) {
+                    throw SyncException("下载失败（HTTP 404）：云端尚未上传过清单 manifest.json")
+                }
+                onProgress(0.2f, "正在流式解析云端快照…")
+                SyncSnapshot.fromJsonFile(tempRemote, skipBlocks = false)
+            } finally {
+                runCatching { tempRemote.delete() }
+            }
             val localNotesNow = notes.getAllNotes()
             val localWasEmpty = localNotesNow.isEmpty()
             if (!forceFull && localWasEmpty) {
@@ -682,6 +695,8 @@ private interface RemoteBackend {
     fun getText(relative: String): String
     fun getTextOrNull(relative: String): String?
     fun getFile(relative: String, dest: File)
+    fun getFileOrNull(relative: String, dest: File): Boolean
+    fun readHeadText(relative: String, maxBytes: Int = 4096): String?
     fun listFileSizes(folderRelative: String): Map<String, Long> = emptyMap()
 }
 
@@ -698,6 +713,8 @@ private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
     override fun getText(relative: String): String = client.getText(relative)
     override fun getTextOrNull(relative: String): String? = client.getTextOrNull(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
+    override fun getFileOrNull(relative: String, dest: File): Boolean = client.getToFileOrNull(relative, dest)
+    override fun readHeadText(relative: String, maxBytes: Int): String? = client.readHeadText(relative, maxBytes)
     override fun listFileSizes(folderRelative: String): Map<String, Long> = client.listFileSizes(folderRelative)
 }
 
@@ -711,6 +728,8 @@ private class S3Backend(private val client: S3Client) : RemoteBackend {
     override fun getText(relative: String): String = client.getText(relative)
     override fun getTextOrNull(relative: String): String? = client.getTextOrNull(relative)
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
+    override fun getFileOrNull(relative: String, dest: File): Boolean = client.getToFileOrNull(relative, dest)
+    override fun readHeadText(relative: String, maxBytes: Int): String? = client.readHeadText(relative, maxBytes)
 }
 
 internal data class SyncAttachment(
@@ -1179,6 +1198,374 @@ internal data class SyncSnapshot(
 
     companion object {
         const val FORMAT = "wantnote-sync-v1"
+
+        /**
+         * 0.30.4：从磁盘文件流式解析 SyncSnapshot，不将大 manifest.json 整包读入 String 或 JSONObject DOM，
+         * 彻底消除大库（数千篇笔记）在 S3/WebDAV 同步时的 150MB+ OOM。
+         * 当 [skipBlocks] 为 true 时（如增量上传比对），直接跳过 blocks 数组以再省一半内存。
+         */
+        fun fromJsonFile(file: File, skipBlocks: Boolean = false): SyncSnapshot {
+            return file.bufferedReader(Charsets.UTF_8).use { reader ->
+                fromJsonReader(reader, skipBlocks = skipBlocks)
+            }
+        }
+
+        fun fromJsonReader(reader: java.io.Reader, skipBlocks: Boolean = false): SyncSnapshot {
+            var exportedAt = 0L
+            var dinoxTokenSealed = ""
+            var dinoxSealMethod = ""
+            var userSettings: SyncUserSettings? = null
+            val notes = ArrayList<Note>()
+            val noteBoxNames = LinkedHashMap<String, String>()
+            val blocks = ArrayList<NoteBlock>()
+            val tags = ArrayList<Tag>()
+            val refs = ArrayList<NoteTagCrossRef>()
+            val noteLinks = ArrayList<NoteLink>()
+            val boxes = ArrayList<NoteBox>()
+            val aiProviders = ArrayList<AiProvider>()
+            val dinoxSyncRules = ArrayList<DinoxSyncRule>()
+            val ruleTargetBoxNames = LinkedHashMap<String, String>()
+            val dinoxCachedBoxes = ArrayList<DinoxCachedBox>()
+            val attachments = ArrayList<SyncAttachment>()
+            val fonts = ArrayList<SyncAttachment>()
+            val deletedNotes = ArrayList<DeletedNote>()
+
+            fun readAttachmentList(r: StreamingJsonReader, out: MutableList<SyncAttachment>) {
+                r.readArrayOrNull {
+                    var rel = ""
+                    var size = 0L
+                    var sha = ""
+                    r.readObject { k ->
+                        when (k) {
+                            "relativePath" -> rel = r.nextString()
+                            "size" -> size = r.nextLong()
+                            "sha256" -> sha = r.nextString()
+                            else -> r.skipValue()
+                        }
+                    }
+                    if (rel.isNotEmpty()) out += SyncAttachment(relativePath = rel, size = size, sha256 = sha)
+                }
+            }
+
+            StreamingJsonReader(reader).use { r ->
+                r.readObject { field ->
+                    when (field) {
+                        "exportedAt" -> exportedAt = r.nextLong()
+                        "dinoxTokenSealed" -> dinoxTokenSealed = r.nextString()
+                        "dinoxSealMethod" -> dinoxSealMethod = r.nextString()
+                        "userSettings" -> {
+                            userSettings = r.readJsonObjectOrNull()?.let { SyncUserSettings.fromJsonObject(it) }
+                        }
+                        "notes" -> r.readArrayOrNull {
+                            var id = ""
+                            var title = ""
+                            var body = ""
+                            var createdAt = 0L
+                            var updatedAt = 0L
+                            var mdPath = ""
+                            var boxId = ""
+                            var boxName = ""
+                            var locationName = ""
+                            var locationAddress = ""
+                            var locationLat = 0.0
+                            var locationLng = 0.0
+                            var pinned = false
+                            var starred = false
+                            var reviewed = false
+                            var backgroundPattern = ""
+                            r.readObject { k ->
+                                when (k) {
+                                    "id" -> id = r.nextString()
+                                    "title" -> title = r.nextString()
+                                    "body" -> body = r.nextString()
+                                    "createdAt" -> createdAt = r.nextLong()
+                                    "updatedAt" -> updatedAt = r.nextLong()
+                                    "mdPath" -> mdPath = r.nextString()
+                                    "boxId" -> boxId = r.nextString()
+                                    "boxName" -> boxName = r.nextString()
+                                    "locationName" -> locationName = r.nextString()
+                                    "locationAddress" -> locationAddress = r.nextString()
+                                    "locationLat" -> locationLat = r.nextDouble()
+                                    "locationLng" -> locationLng = r.nextDouble()
+                                    "pinned" -> pinned = r.nextBoolean()
+                                    "starred" -> starred = r.nextBoolean()
+                                    "reviewed" -> reviewed = r.nextBoolean()
+                                    "backgroundPattern" -> backgroundPattern = r.nextString()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (id.isNotEmpty()) {
+                                if (boxName.isNotBlank()) noteBoxNames[id] = boxName
+                                notes += Note(
+                                    id = id,
+                                    title = title,
+                                    body = body,
+                                    createdAt = createdAt,
+                                    updatedAt = updatedAt,
+                                    mdPath = mdPath,
+                                    boxId = boxId,
+                                    locationName = locationName,
+                                    locationAddress = locationAddress,
+                                    locationLat = locationLat,
+                                    locationLng = locationLng,
+                                    pinned = pinned,
+                                    starred = starred,
+                                    reviewed = reviewed,
+                                    backgroundPattern = backgroundPattern,
+                                )
+                            }
+                        }
+                        "blocks" -> {
+                            if (skipBlocks) {
+                                r.skipValue()
+                            } else {
+                                r.readArrayOrNull {
+                                    var id = ""
+                                    var noteId = ""
+                                    var type = ""
+                                    var text = ""
+                                    var indent = 0
+                                    var checked = false
+                                    var fontSize = "NORMAL"
+                                    var mediaPath = ""
+                                    var sortOrder = 0
+                                    var headingLevel = 0
+                                    r.readObject { k ->
+                                        when (k) {
+                                            "id" -> id = r.nextString()
+                                            "noteId" -> noteId = r.nextString()
+                                            "type" -> type = r.nextString()
+                                            "text" -> text = r.nextString()
+                                            "indent" -> indent = r.nextInt()
+                                            "checked" -> checked = r.nextBoolean()
+                                            "fontSize" -> fontSize = r.nextString()
+                                            "mediaPath" -> mediaPath = r.nextString()
+                                            "sortOrder" -> sortOrder = r.nextInt()
+                                            "headingLevel" -> headingLevel = r.nextInt()
+                                            else -> r.skipValue()
+                                        }
+                                    }
+                                    if (id.isNotEmpty()) {
+                                        blocks += NoteBlock(
+                                            id = id,
+                                            noteId = noteId,
+                                            type = type,
+                                            text = text,
+                                            indent = indent,
+                                            checked = checked,
+                                            fontSize = fontSize,
+                                            mediaPath = mediaPath,
+                                            sortOrder = sortOrder,
+                                            headingLevel = headingLevel,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        "tags" -> r.readArrayOrNull {
+                            var id = ""
+                            var path = ""
+                            var color = Tag.defaultColor()
+                            var createdAt = 0L
+                            r.readObject { k ->
+                                when (k) {
+                                    "id" -> id = r.nextString()
+                                    "path" -> path = r.nextString()
+                                    "color" -> color = r.nextLong(Tag.defaultColor())
+                                    "createdAt" -> createdAt = r.nextLong()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (id.isNotEmpty()) tags += Tag(id = id, path = path, color = color, createdAt = createdAt)
+                        }
+                        "noteTags" -> r.readArrayOrNull {
+                            var noteId = ""
+                            var tagId = ""
+                            r.readObject { k ->
+                                when (k) {
+                                    "noteId" -> noteId = r.nextString()
+                                    "tagId" -> tagId = r.nextString()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (noteId.isNotEmpty() && tagId.isNotEmpty()) refs += NoteTagCrossRef(noteId = noteId, tagId = tagId)
+                        }
+                        "noteLinks" -> r.readArrayOrNull {
+                            var sourceNoteId = ""
+                            var targetNoteId = ""
+                            var createdAt = 0L
+                            r.readObject { k ->
+                                when (k) {
+                                    "sourceNoteId" -> sourceNoteId = r.nextString()
+                                    "targetNoteId" -> targetNoteId = r.nextString()
+                                    "createdAt" -> createdAt = r.nextLong()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (sourceNoteId.isNotEmpty() && targetNoteId.isNotEmpty()) {
+                                noteLinks += NoteLink(sourceNoteId = sourceNoteId, targetNoteId = targetNoteId, createdAt = createdAt)
+                            }
+                        }
+                        "boxes" -> r.readArrayOrNull {
+                            var id = ""
+                            var name = ""
+                            var createdAt = 0L
+                            var backgroundPattern = ""
+                            r.readObject { k ->
+                                when (k) {
+                                    "id" -> id = r.nextString()
+                                    "name" -> name = r.nextString()
+                                    "createdAt" -> createdAt = r.nextLong()
+                                    "backgroundPattern" -> backgroundPattern = r.nextString()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (id.isNotEmpty()) {
+                                boxes += NoteBox(id = id, name = name, createdAt = createdAt, backgroundPattern = backgroundPattern)
+                            }
+                        }
+                        "aiProviders" -> r.readArrayOrNull {
+                            var id = ""
+                            var presetId = ""
+                            var name = ""
+                            var baseUrl = ""
+                            var apiKey = ""
+                            var availableModelsJson = "[]"
+                            var enabledModelsJson = "[]"
+                            var updatedAt = 0L
+                            r.readObject { k ->
+                                when (k) {
+                                    "id" -> id = r.nextString()
+                                    "presetId" -> presetId = r.nextString()
+                                    "name" -> name = r.nextString()
+                                    "baseUrl" -> baseUrl = r.nextString()
+                                    "apiKey" -> apiKey = r.nextString()
+                                    "availableModelsJson" -> availableModelsJson = r.nextString()
+                                    "enabledModelsJson" -> enabledModelsJson = r.nextString()
+                                    "updatedAt" -> updatedAt = r.nextLong()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (id.isNotEmpty()) {
+                                aiProviders += AiProvider(
+                                    id = id,
+                                    presetId = presetId,
+                                    name = name,
+                                    baseUrl = baseUrl,
+                                    apiKey = apiKey,
+                                    availableModelsJson = availableModelsJson,
+                                    enabledModelsJson = enabledModelsJson,
+                                    updatedAt = updatedAt,
+                                )
+                            }
+                        }
+                        "dinoxSyncRules" -> r.readArrayOrNull {
+                            var id = ""
+                            var ruleType = ""
+                            var sourceBoxesJson = "[]"
+                            var targetBoxId = ""
+                            var targetBoxName = ""
+                            var followDinoxName = false
+                            var syncMode = ""
+                            var autoIntervalMinutes = 0
+                            var lastSyncAt = 0L
+                            var lastRunAt = 0L
+                            var lastStatus = ""
+                            var createdAt = 0L
+                            var updatedAt = 0L
+                            r.readObject { k ->
+                                when (k) {
+                                    "id" -> id = r.nextString()
+                                    "ruleType" -> ruleType = r.nextString()
+                                    "sourceBoxesJson" -> sourceBoxesJson = r.nextString()
+                                    "targetBoxId" -> targetBoxId = r.nextString()
+                                    "targetBoxName" -> targetBoxName = r.nextString()
+                                    "followDinoxName" -> followDinoxName = r.nextBoolean()
+                                    "syncMode" -> syncMode = r.nextString()
+                                    "autoIntervalMinutes" -> autoIntervalMinutes = r.nextInt()
+                                    "lastSyncAt" -> lastSyncAt = r.nextLong()
+                                    "lastRunAt" -> lastRunAt = r.nextLong()
+                                    "lastStatus" -> lastStatus = r.nextString()
+                                    "createdAt" -> createdAt = r.nextLong()
+                                    "updatedAt" -> updatedAt = r.nextLong()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (id.isNotEmpty()) {
+                                if (targetBoxName.isNotBlank()) ruleTargetBoxNames[id] = targetBoxName
+                                dinoxSyncRules += DinoxSyncRule(
+                                    id = id,
+                                    ruleType = ruleType,
+                                    sourceBoxesJson = sourceBoxesJson,
+                                    targetBoxId = targetBoxId,
+                                    followDinoxName = followDinoxName,
+                                    syncMode = syncMode,
+                                    autoIntervalMinutes = autoIntervalMinutes,
+                                    lastSyncAt = lastSyncAt,
+                                    lastRunAt = lastRunAt,
+                                    lastStatus = lastStatus,
+                                    createdAt = createdAt,
+                                    updatedAt = updatedAt,
+                                )
+                            }
+                        }
+                        "dinoxCachedBoxes" -> r.readArrayOrNull {
+                            var name = ""
+                            var fetchedAt = 0L
+                            var remoteId = ""
+                            r.readObject { k ->
+                                when (k) {
+                                    "name" -> name = r.nextString()
+                                    "fetchedAt" -> fetchedAt = r.nextLong()
+                                    "remoteId" -> remoteId = r.nextString()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (name.isNotEmpty()) {
+                                dinoxCachedBoxes += DinoxCachedBox(name = name, fetchedAt = fetchedAt, remoteId = remoteId)
+                            }
+                        }
+                        "attachments" -> readAttachmentList(r, attachments)
+                        "fonts" -> readAttachmentList(r, fonts)
+                        "deletedNotes" -> r.readArrayOrNull {
+                            var noteId = ""
+                            var deletedAt = 0L
+                            r.readObject { k ->
+                                when (k) {
+                                    "noteId" -> noteId = r.nextString()
+                                    "deletedAt" -> deletedAt = r.nextLong()
+                                    else -> r.skipValue()
+                                }
+                            }
+                            if (noteId.isNotBlank() && deletedAt > 0L) {
+                                deletedNotes += DeletedNote(noteId = noteId, deletedAt = deletedAt)
+                            }
+                        }
+                        else -> r.skipValue()
+                    }
+                }
+            }
+            return SyncSnapshot(
+                exportedAt = exportedAt,
+                notes = notes,
+                blocks = blocks,
+                tags = tags,
+                noteTags = refs,
+                noteLinks = noteLinks,
+                attachments = attachments,
+                fonts = fonts,
+                boxes = boxes,
+                noteBoxNames = noteBoxNames,
+                aiProviders = aiProviders,
+                dinoxSyncRules = dinoxSyncRules,
+                ruleTargetBoxNames = ruleTargetBoxNames,
+                dinoxCachedBoxes = dinoxCachedBoxes,
+                userSettings = userSettings,
+                dinoxTokenSealed = dinoxTokenSealed,
+                dinoxSealMethod = dinoxSealMethod,
+                deletedNotes = deletedNotes,
+            )
+        }
 
         fun fromJson(text: String): SyncSnapshot {
             val root = JSONObject(text)

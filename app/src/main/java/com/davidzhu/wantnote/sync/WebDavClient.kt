@@ -215,19 +215,68 @@ internal class WebDavClient(
     }
 
     fun getToFile(relative: String, dest: File) {
+        if (!getToFileOrNull(relative, dest)) {
+            throw SyncException("下载失败（HTTP 404）：远端不存在 $relative")
+        }
+    }
+
+    /**
+     * 0.30.4：流式下载远端文件到本地磁盘（避免大 manifest.json 整包读入 String 触发 OOM）。
+     * 仅 HTTP 404 返回 false；403/429/503 自动退避重试一次。
+     */
+    fun getToFileOrNull(relative: String, dest: File): Boolean {
         dest.parentFile?.mkdirs()
+        val request = requestBuilder("GET", join(relative), body = null).build()
+        var attempt = 0
+        while (true) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404) return false
+                    if (response.code in setOf(403, 429, 503) && attempt == 0) {
+                        attempt += 1
+                        runCatching { Thread.sleep(800L) }
+                        return@use
+                    }
+                    if (response.code !in 200..299) {
+                        val err = response.body?.string().orEmpty()
+                        throw SyncException("下载失败（HTTP ${response.code}）${suffix(err)}")
+                    }
+                    val stream = response.body?.byteStream()
+                        ?: throw SyncException("下载失败：服务器没有返回内容")
+                    stream.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output, bufferSize = 16 * 1024) }
+                    }
+                    return true
+                }
+            } catch (error: SyncException) {
+                throw error
+            } catch (error: Exception) {
+                throw SyncException(Redacting.message(error, secrets))
+            }
+        }
+    }
+
+    /** 0.30.4：仅读取远端文件前 maxBytes 字节并立即关闭流，用于轻量探测 exportedAt。 */
+    fun readHeadText(relative: String, maxBytes: Int = 4096): String? {
         val request = requestBuilder("GET", join(relative), body = null).build()
         try {
             client.newCall(request).execute().use { response ->
+                if (response.code == 404) return null
                 if (response.code !in 200..299) {
                     val err = response.body?.string().orEmpty()
                     throw SyncException("下载失败（HTTP ${response.code}）${suffix(err)}")
                 }
-                val stream = response.body?.byteStream()
-                    ?: throw SyncException("下载失败：服务器没有返回内容")
+                val stream = response.body?.byteStream() ?: return null
+                val buf = ByteArray(maxBytes)
+                var total = 0
                 stream.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
+                    while (total < maxBytes) {
+                        val n = input.read(buf, total, maxBytes - total)
+                        if (n <= 0) break
+                        total += n
+                    }
                 }
+                return String(buf, 0, total, StandardCharsets.UTF_8)
             }
         } catch (error: SyncException) {
             throw error

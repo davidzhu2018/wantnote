@@ -75,7 +75,57 @@ internal class S3Client(
     }
 
     fun getToFile(relative: String, dest: File) {
+        if (!getToFileOrNull(relative, dest)) {
+            throw SyncException("下载失败（HTTP 404）：远端不存在 $relative")
+        }
+    }
+
+    /**
+     * 0.30.4：流式下载远端文件到本地磁盘（零内存膨胀，避免大 manifest.json 触发 OOM）。
+     * 仅在 HTTP 404 时返回 false；对 403/429/503 偶发限流自动退避重试一次，其余错误直接抛出。
+     */
+    fun getToFileOrNull(relative: String, dest: File): Boolean {
         dest.parentFile?.mkdirs()
+        var attempt = 0
+        while (true) {
+            val built = buildConnection(
+                method = "GET",
+                key = objectKey(relative),
+                query = emptyList(),
+                contentType = null,
+                contentLength = null,
+                payloadHash = emptySha256(),
+            )
+            try {
+                val code = built.responseCode
+                if (code == 404) return false
+                if (code in setOf(403, 429, 503) && attempt == 0) {
+                    attempt += 1
+                    runCatching { built.errorStream?.close() }
+                    built.disconnect()
+                    runCatching { Thread.sleep(800L) }
+                    continue
+                }
+                if (code !in 200..299) {
+                    val err = readStream(built.errorStream)
+                    throw SyncException("下载失败（HTTP $code）${suffix(err)}")
+                }
+                built.inputStream.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output, bufferSize = 16 * 1024) }
+                }
+                return true
+            } catch (error: SyncException) {
+                throw error
+            } catch (error: Exception) {
+                throw SyncException(Redacting.message(error, secrets))
+            } finally {
+                built.disconnect()
+            }
+        }
+    }
+
+    /** 0.30.4：仅读取远端文件前 maxBytes 字节并立即断开，用于轻量探测 manifest.json 的 exportedAt。 */
+    fun readHeadText(relative: String, maxBytes: Int = 4096): String? {
         val built = buildConnection(
             method = "GET",
             key = objectKey(relative),
@@ -86,14 +136,25 @@ internal class S3Client(
         )
         try {
             val code = built.responseCode
+            if (code == 404) return null
             if (code !in 200..299) {
                 val err = readStream(built.errorStream)
-                built.disconnect()
                 throw SyncException("下载失败（HTTP $code）${suffix(err)}")
             }
+            val buf = ByteArray(maxBytes)
+            var total = 0
             built.inputStream.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                while (total < maxBytes) {
+                    val n = input.read(buf, total, maxBytes - total)
+                    if (n <= 0) break
+                    total += n
+                }
             }
+            return String(buf, 0, total, StandardCharsets.UTF_8)
+        } catch (error: SyncException) {
+            throw error
+        } catch (error: Exception) {
+            throw SyncException(Redacting.message(error, secrets))
         } finally {
             built.disconnect()
         }

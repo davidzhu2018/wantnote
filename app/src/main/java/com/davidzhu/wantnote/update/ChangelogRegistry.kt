@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.4",
+            date = "2026-12-02",
+            items = listOf(
+                "紧急修复 S3/WebDAV 大库（数千篇笔记）增量上传与下载时整包读取 manifest.json 触发 150MB+ OOM 内存溢出的问题：改用流式落盘 + 零依赖 StreamingJsonReader 逐条流式解析，增量上传比对时跳过 blocks 数组再省一半内存",
+                "优化云端变更时间戳探测（fetchRemoteManifestTimestamp）：仅读取 manifest.json 前 4KB 头部字节即解析 exportedAt 并立即断开连接，避免每次点击主页云同步图标都整包下载数十 MB 清单",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.3",
             date = "2026-12-02",
             items = listOf(

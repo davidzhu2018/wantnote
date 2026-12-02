@@ -259,6 +259,8 @@ object CloudSyncCoordinator {
     /** 纯函数解析 manifest.json 中的 exportedAt 时间戳（便于 JVM 单测）。 */
     internal fun parseManifestExportedAt(manifestJson: String): Long {
         if (manifestJson.isBlank()) return 0L
+        val m = Regex(""""exportedAt"\s*:\s*(\d+)""").find(manifestJson)
+        m?.groupValues?.get(1)?.toLongOrNull()?.let { return it }
         return runCatching { JSONObject(manifestJson).optLong("exportedAt", 0L) }.getOrDefault(0L)
     }
 }

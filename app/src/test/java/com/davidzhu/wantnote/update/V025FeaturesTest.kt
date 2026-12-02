@@ -1099,4 +1099,75 @@ class V025FeaturesTest {
         assertEquals(false, diff.isFullUpload)
         assertEquals(false, diff.hasChanges)
     }
+
+    @Test
+    fun v0304_streamingManifestParser_roundTrip_skipBlocks_andHeadTimestamp() {
+        val note = com.davidzhu.wantnote.data.Note(
+            id = "n_stream",
+            title = "流式解析 \"引号\" & \\反斜杠\n换行",
+            body = "正文包含中文、emoji 🚀 与转义字符\t制表符",
+            createdAt = 1000L,
+            updatedAt = 2000L,
+            boxId = "b_1",
+            pinned = true,
+            starred = false,
+            reviewed = true,
+            backgroundPattern = "media/bg.png",
+        )
+        val block = com.davidzhu.wantnote.data.NoteBlock(
+            id = "blk_1",
+            noteId = "n_stream",
+            type = com.davidzhu.wantnote.data.BlockType.PARAGRAPH.name,
+            text = "块内容",
+            indent = 1,
+            checked = false,
+            fontSize = "SMALL",
+            mediaPath = "",
+            sortOrder = 0,
+        )
+        val box = com.davidzhu.wantnote.data.NoteBox(id = "b_1", name = "收件箱", createdAt = 900L, backgroundPattern = "media/box.png")
+        val att = com.davidzhu.wantnote.sync.SyncAttachment(relativePath = "media/a.jpg", size = 1234L, sha256 = "deadbeef")
+        val snap = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 1764666666000L,
+            notes = listOf(note),
+            blocks = listOf(block),
+            tags = listOf(com.davidzhu.wantnote.data.Tag(id = "t1", path = "技术/同步", color = 0xFF123456L, createdAt = 800L)),
+            noteTags = listOf(com.davidzhu.wantnote.data.NoteTagCrossRef(noteId = "n_stream", tagId = "t1")),
+            noteLinks = emptyList(),
+            attachments = listOf(att),
+            fonts = emptyList(),
+            boxes = listOf(box),
+            userSettings = com.davidzhu.wantnote.sync.SyncUserSettings(themeName = "AZURE", fontScale = "SMALL"),
+        )
+        val tmp = java.io.File.createTempFile("wantnote-stream-test-", ".json")
+        try {
+            snap.writeJsonToFile(tmp)
+
+            // 1. 完整流式解析
+            val full = com.davidzhu.wantnote.sync.SyncSnapshot.fromJsonFile(tmp, skipBlocks = false)
+            assertEquals(1764666666000L, full.exportedAt)
+            assertEquals(1, full.notes.size)
+            assertEquals(note.title, full.notes.single().title)
+            assertEquals(note.body, full.notes.single().body)
+            assertEquals("media/bg.png", full.notes.single().backgroundPattern)
+            assertEquals(1, full.blocks.size)
+            assertEquals("块内容", full.blocks.single().text)
+            assertEquals("AZURE", full.userSettings?.themeName)
+            assertEquals("deadbeef", full.attachments.single().sha256)
+
+            // 2. 增量上传模式 skipBlocks = true（跳过 blocks 省一半内存，增量比对结果依然准确）
+            val lite = com.davidzhu.wantnote.sync.SyncSnapshot.fromJsonFile(tmp, skipBlocks = true)
+            assertEquals(0, lite.blocks.size)
+            assertEquals(1, lite.notes.size)
+            val plan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(snap, lite)
+            assertEquals(false, plan.isFullUpload)
+            assertEquals(false, plan.hasChanges)
+
+            // 3. 仅读取前 128 字节截断头部即可准确解析 exportedAt
+            val headPrefix = tmp.readText(Charsets.UTF_8).take(128)
+            assertEquals(1764666666000L, com.davidzhu.wantnote.sync.CloudSyncCoordinator.parseManifestExportedAt(headPrefix))
+        } finally {
+            tmp.delete()
+        }
+    }
 }

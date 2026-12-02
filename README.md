@@ -2,6 +2,10 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.30.4
+- 紧急修复 S3/WebDAV 大库（数千篇笔记）增量上传与下载时整包读取 manifest.json 触发 150MB+ OOM 内存溢出的问题：改用流式落盘 + 零依赖 StreamingJsonReader 逐条流式解析，增量上传比对时跳过 blocks 数组再省一半内存
+- 优化云端变更时间戳探测（fetchRemoteManifestTimestamp）：仅读取 manifest.json 前 4KB 头部字节即解析 exportedAt 并立即断开连接，避免每次点击主页云同步图标都整包下载数十 MB 清单
+
 ## 0.30.3
 - 修复云同步「上传（增量）」在拉取远端 manifest.json 遇到限流或网络波动时被静默吞错误判为「云端为空」并触发全量上传的问题：仅 HTTP 404 才判定云端为空，403/429/503 自动退避重试，其余异常明确报错
 - 修复点击主页云同步图标或手动上传下载后页面切换触发 rememberCoroutineScope left the composition 导致同步中断报错的问题：云同步任务统一托管至应用级协程作用域（SupervisorJob），页面切换不中断且进度跨页面同步
