@@ -321,6 +321,19 @@ internal class WebDavClient(
         return response.body
     }
 
+    /** 0.30.6：删除远端 WebDAV 文件（404 视为已删除成功，幂等）。 */
+    fun deleteFile(relative: String) {
+        val response = execute(
+            method = "DELETE",
+            url = join(relative),
+            body = null,
+            extraHeaders = emptyMap(),
+        )
+        if (response.code !in 200..299 && response.code != 404) {
+            throw SyncException("删除远端文件失败（HTTP ${response.code}）：$relative${suffix(response.body)}")
+        }
+    }
+
     fun exists(relative: String): Boolean {
         return propfindCode(relative, depth = 0) in 200..299
     }

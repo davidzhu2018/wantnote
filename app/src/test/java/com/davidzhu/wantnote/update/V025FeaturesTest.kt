@@ -1204,4 +1204,54 @@ class V025FeaturesTest {
         assertEquals(false, plan.isFullUpload)
         assertTrue(plan.hasChanges)
     }
+
+    @Test
+    fun v0306_deleteNoteCounts_andS3ListObjectsV2Parser() {
+        val n1 = com.davidzhu.wantnote.data.Note(id = "n1", title = "保留", body = "a", createdAt = 100L, updatedAt = 200L)
+        val n2 = com.davidzhu.wantnote.data.Note(id = "n2", title = "待删", body = "b", createdAt = 100L, updatedAt = 150L)
+        val attKeep = com.davidzhu.wantnote.sync.SyncAttachment(relativePath = "media/keep.jpg", size = 512L, sha256 = "k")
+        val attDel = com.davidzhu.wantnote.sync.SyncAttachment(relativePath = "media/del.jpg", size = 1024L, sha256 = "d")
+        val remote = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 300L,
+            notes = listOf(n1, n2),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            noteLinks = emptyList(),
+            attachments = listOf(attKeep, attDel),
+            fonts = emptyList(),
+            boxes = emptyList(),
+        )
+        val local = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 400L,
+            notes = listOf(n1),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            noteLinks = emptyList(),
+            attachments = listOf(attKeep),
+            fonts = emptyList(),
+            boxes = emptyList(),
+            deletedNotes = listOf(com.davidzhu.wantnote.data.DeletedNote(noteId = "n2", deletedAt = 350L)),
+        )
+        val plan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(local, remote)
+        assertEquals(0, plan.changedNoteCount)
+        assertEquals(1, plan.deletedNoteCount)
+        assertEquals(listOf("media/del.jpg"), plan.attachmentsToDelete)
+        assertTrue(plan.hasChanges)
+
+        val xml = """
+            <ListBucketResult>
+              <IsTruncated>true</IsTruncated>
+              <NextContinuationToken>tok123</NextContinuationToken>
+              <Contents><Key>wantnote/media/keep.jpg</Key><Size>512</Size></Contents>
+              <Contents><Key>wantnote/media/orphan_89.png</Key><Size>2048</Size></Contents>
+            </ListBucketResult>
+        """.trimIndent()
+        val page = com.davidzhu.wantnote.sync.S3Client.parseListObjectsV2(xml, "wantnote/media/")
+        assertEquals(true, page.isTruncated)
+        assertEquals("tok123", page.nextContinuationToken)
+        assertEquals(512L, page.fileSizes["keep.jpg"])
+        assertEquals(2048L, page.fileSizes["orphan_89.png"])
+    }
 }

@@ -62,6 +62,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.MediaStorage
+import com.davidzhu.wantnote.sync.AutoCloudSyncStore
 import com.davidzhu.wantnote.ui.LocalMedia
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.LocalSettings
@@ -649,9 +650,14 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
                                     deleted += 1
                                 }
                             }
+                            if (deleted > 0) {
+                                AutoCloudSyncStore(context).setPendingRemoteOrphanCleanup(true)
+                            }
                             confirmClear = false
                             tick += 1
-                            snackbar.showSnackbar("已清理 $deleted 个未引用附件")
+                            snackbar.showSnackbar(
+                                if (deleted > 0) "已清理 $deleted 个本地未引用附件，下次云同步将同步清理云端" else "没有可清理的未引用附件",
+                            )
                         }
                     },
                 ) { Text("删除") }

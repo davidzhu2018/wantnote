@@ -76,6 +76,13 @@ class AutoCloudSyncStore(context: Context) {
         prefs.edit().putLong(KEY_LAST_LOCAL_UPDATED_AT, ts).apply()
     }
 
+    /** 0.30.6：标记本机刚执行过「清理未引用附件」，下次云同步时同步清理云端未引用附件。 */
+    fun isPendingRemoteOrphanCleanup(): Boolean = prefs.getBoolean(KEY_PENDING_ORPHAN_CLEANUP, false)
+
+    fun setPendingRemoteOrphanCleanup(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_PENDING_ORPHAN_CLEANUP, pending).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "wantnote_auto_cloud_sync"
         private const val KEY_INTERVAL_ENABLED = "interval_enabled"
@@ -83,6 +90,7 @@ class AutoCloudSyncStore(context: Context) {
         private const val KEY_CHANGE_ENABLED = "change_enabled"
         private const val KEY_LAST_REMOTE_EXPORTED_AT = "last_remote_exported_at"
         private const val KEY_LAST_LOCAL_UPDATED_AT = "last_local_updated_at"
+        private const val KEY_PENDING_ORPHAN_CLEANUP = "pending_remote_orphan_cleanup"
     }
 }
 
@@ -206,15 +214,16 @@ object CloudSyncCoordinator {
             }
 
             val lastSyncedLocal = store.lastSyncedLocalUpdatedAt()
-            if (latestLocalUpdatedAt > 0L && latestLocalUpdatedAt > lastSyncedLocal) {
+            val needsOrphanCleanup = store.isPendingRemoteOrphanCleanup()
+            if ((latestLocalUpdatedAt > 0L && latestLocalUpdatedAt > lastSyncedLocal) || needsOrphanCleanup) {
                 val upRes = sync.upload(forceFull = false) { p, stage -> _syncProgress.value = p to stage }
                 if (upRes.isSuccess) {
                     uploaded = true
-                    store.setLastSyncedLocalUpdatedAt(latestLocalUpdatedAt)
+                    if (latestLocalUpdatedAt > 0L) store.setLastSyncedLocalUpdatedAt(latestLocalUpdatedAt)
                     runCatching { sync.fetchRemoteManifestTimestamp() }.getOrNull()?.let { newRemoteTs ->
                         if (newRemoteTs > 0L) store.setLastKnownRemoteExportedAt(newRemoteTs)
                     }
-                    msgs += "已自动上传本地更新"
+                    msgs += upRes.getOrNull()?.takeIf { it.isNotBlank() } ?: "已自动上传本地更新"
                 } else {
                     val err = upRes.exceptionOrNull()?.message ?: "云端上传失败"
                     _lastStatus.value = err

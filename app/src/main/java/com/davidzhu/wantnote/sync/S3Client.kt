@@ -160,6 +160,52 @@ internal class S3Client(
         }
     }
 
+    /** 0.30.6：删除远端 S3 对象（404 视为已删除成功，幂等）。 */
+    fun deleteFile(relative: String) {
+        val response = signedRequest(
+            method = "DELETE",
+            key = objectKey(relative),
+            query = emptyList(),
+            body = null,
+            contentType = null,
+        )
+        if (response.code !in 200..299 && response.code != 404) {
+            throw SyncException("删除远端文件失败（HTTP ${response.code}）：$relative${suffix(response.body)}")
+        }
+    }
+
+    /** 0.30.6：通过 S3 ListObjectsV2 分页列出指定目录下的文件名与大小映射，用于增量跳过与清理远端未引用附件。 */
+    fun listFileSizes(folderRelative: String): Map<String, Long> {
+        val dirKey = objectKey(folderRelative).trimEnd('/') + "/"
+        val result = HashMap<String, Long>()
+        var token: String? = null
+        var pages = 0
+        while (pages < 50) {
+            pages += 1
+            val query = ArrayList<Pair<String, String>>(4)
+            query += "list-type" to "2"
+            query += "prefix" to dirKey
+            if (!token.isNullOrBlank()) {
+                query += "continuation-token" to token
+            }
+            val resp = runCatching {
+                signedRequest(
+                    method = "GET",
+                    key = "",
+                    query = query,
+                    body = null,
+                    contentType = null,
+                )
+            }.getOrNull() ?: break
+            if (resp.code !in 200..299) break
+            val parsed = parseListObjectsV2(resp.body, dirKey)
+            result.putAll(parsed.fileSizes)
+            if (!parsed.isTruncated || parsed.nextContinuationToken.isNullOrBlank()) break
+            token = parsed.nextContinuationToken
+        }
+        return result
+    }
+
     fun getText(relative: String): String {
         return getTextOrNull(relative)
             ?: throw SyncException("下载失败（HTTP 404）：远端不存在 $relative")
@@ -355,6 +401,45 @@ internal class S3Client(
             val kRegion = hmacSha256(kDate, region)
             val kService = hmacSha256(kRegion, service)
             return hmacSha256(kService, "aws4_request")
+        }
+
+        internal data class ListObjectsV2Page(
+            val fileSizes: Map<String, Long>,
+            val isTruncated: Boolean,
+            val nextContinuationToken: String?,
+        )
+
+        /** 0.30.6：解析 S3 ListObjectsV2 XML 响应（纯函数，便于 JVM 单测）。 */
+        internal fun parseListObjectsV2(xml: String, dirPrefix: String): ListObjectsV2Page {
+            val out = HashMap<String, Long>()
+            val contentsRegex = Regex("""(?is)<Contents>(.*?)</Contents>""")
+            val keyRegex = Regex("""(?is)<Key>(.*?)</Key>""")
+            val sizeRegex = Regex("""(?is)<Size>(\d+)</Size>""")
+            val truncatedRegex = Regex("""(?is)<IsTruncated>(true|false)</IsTruncated>""")
+            val tokenRegex = Regex("""(?is)<NextContinuationToken>(.*?)</NextContinuationToken>""")
+            val normPrefix = dirPrefix.trimStart('/')
+            contentsRegex.findAll(xml).forEach { m ->
+                val block = m.groupValues[1]
+                val rawKey = keyRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                if (rawKey.isEmpty() || rawKey.endsWith("/")) return@forEach
+                val unescapedKey = rawKey
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                val relName = if (unescapedKey.startsWith(normPrefix)) {
+                    unescapedKey.removePrefix(normPrefix)
+                } else {
+                    unescapedKey.substringAfterLast('/')
+                }
+                if (relName.isBlank() || '/' in relName) return@forEach
+                val size = sizeRegex.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+                out[relName] = size
+            }
+            val truncated = truncatedRegex.find(xml)?.groupValues?.get(1)?.equals("true", ignoreCase = true) == true
+            val nextTok = tokenRegex.find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+            return ListObjectsV2Page(out, truncated, nextTok)
         }
 
         fun uriEncode(value: String, encodeSlash: Boolean): String {

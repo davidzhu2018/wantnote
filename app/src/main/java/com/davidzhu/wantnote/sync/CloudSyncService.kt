@@ -185,21 +185,39 @@ class CloudSyncService(
                 directionLabel = "上传（全量）"
             }
 
-            if (!forceFull && !plan.hasChanges) {
+            val pendingOrphanCleanup = context?.let { AutoCloudSyncStore(it).isPendingRemoteOrphanCleanup() } == true
+            val remoteMediaSizes = runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
+            val remoteFontSizes = runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
+
+            // 0.30.6：收集需要从云端清理的失效/未引用附件（含删笔记移除的附件 + 云端目录中残留的孤儿文件）。
+            val remoteFilesToDelete = LinkedHashSet<String>()
+            plan.attachmentsToDelete.forEach { rel ->
+                MediaReferenceScanner.sanitizeRelativePath(rel)?.let { remoteFilesToDelete += it }
+            }
+            plan.fontsToDelete.forEach { rel ->
+                MediaReferenceScanner.sanitizeRelativePath(rel)?.let { remoteFilesToDelete += it }
+            }
+            val allowOrphanScan = snapshot.notes.isNotEmpty() || plan.deletedNoteCount > 0 || pendingOrphanCleanup || forceFull
+            if (allowOrphanScan) {
+                val localMediaNames = snapshot.attachments.mapTo(HashSet()) { it.relativePath.substringAfterLast('/') }
+                remoteMediaSizes.keys.forEach { remoteName ->
+                    if (remoteName.isNotBlank() && remoteName !in localMediaNames) {
+                        MediaReferenceScanner.sanitizeRelativePath("media/$remoteName")?.let { remoteFilesToDelete += it }
+                    }
+                }
+                val localFontNames = snapshot.fonts.mapTo(HashSet()) { it.relativePath.substringAfterLast('/') }
+                remoteFontSizes.keys.forEach { remoteName ->
+                    if (remoteName.isNotBlank() && remoteName !in localFontNames) {
+                        MediaReferenceScanner.sanitizeRelativePath("fonts/$remoteName")?.let { remoteFilesToDelete += it }
+                    }
+                }
+            }
+
+            if (!forceFull && !plan.hasChanges && remoteFilesToDelete.isEmpty()) {
+                context?.let { AutoCloudSyncStore(it).setPendingRemoteOrphanCleanup(false) }
                 contentSummary = "增量比对无变更（共 ${snapshot.notes.size} 篇笔记）"
                 onProgress(1f, "云端已是最新")
                 return@runCatching "云端已是最新（增量比对无变更，跳过上传）"
-            }
-
-            val remoteMediaSizes = if (forceFull) {
-                emptyMap()
-            } else {
-                runCatching { backend.listFileSizes("wantnote/media") }.getOrDefault(emptyMap())
-            }
-            val remoteFontSizes = if (forceFull) {
-                emptyMap()
-            } else {
-                runCatching { backend.listFileSizes("wantnote/fonts") }.getOrDefault(emptyMap())
             }
 
             val attachmentsToSend = plan.attachmentsToUpload
@@ -224,7 +242,7 @@ class CloudSyncService(
                 }
                 doneFiles += 1
                 onProgress(
-                    0.22f + 0.65f * (doneFiles.toFloat() / totalFiles),
+                    0.22f + 0.55f * (doneFiles.toFloat() / totalFiles),
                     if (forceFull) "正在强制上传附件 ($doneFiles/$totalFiles)…" else "正在增量上传附件 ($doneFiles/$totalFiles)…",
                 )
             }
@@ -244,37 +262,73 @@ class CloudSyncService(
                 }
                 doneFiles += 1
                 onProgress(
-                    0.22f + 0.65f * (doneFiles.toFloat() / totalFiles),
+                    0.22f + 0.55f * (doneFiles.toFloat() / totalFiles),
                     if (forceFull) "正在强制上传字体 ($doneFiles/$totalFiles)…" else "正在增量上传字体 ($doneFiles/$totalFiles)…",
                 )
             }
 
-            onProgress(0.92f, "正在流式写入并上传清单 manifest.json…")
-            val tempManifest = File.createTempFile("wantnote-manifest-", ".json", context?.cacheDir)
-            try {
-                snapshot.writeJsonToFile(tempManifest)
-                backend.putJsonFile("wantnote/manifest.json", tempManifest)
-            } finally {
-                runCatching { tempManifest.delete() }
+            var deletedRemoteFiles = 0
+            if (remoteFilesToDelete.isNotEmpty()) {
+                val totalDel = remoteFilesToDelete.size
+                remoteFilesToDelete.forEachIndexed { idx, rel ->
+                    runCatching { backend.deleteFile("wantnote/$rel") }
+                        .onSuccess { deletedRemoteFiles += 1 }
+                    onProgress(
+                        0.78f + 0.12f * ((idx + 1).toFloat() / totalDel),
+                        "正在清理云端未引用附件 (${idx + 1}/$totalDel)…",
+                    )
+                }
+            }
+
+            if (forceFull || plan.isFullUpload || plan.hasChanges) {
+                onProgress(0.92f, "正在流式写入并上传清单 manifest.json…")
+                val tempManifest = File.createTempFile("wantnote-manifest-", ".json", context?.cacheDir)
+                try {
+                    snapshot.writeJsonToFile(tempManifest)
+                    backend.putJsonFile("wantnote/manifest.json", tempManifest)
+                } finally {
+                    runCatching { tempManifest.delete() }
+                }
             }
             onProgress(1f, "上传完成")
             contentSummary = if (forceFull || plan.isFullUpload) {
-                "笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 上传文件 $uploadedFiles 个"
+                buildString {
+                    append("笔记 ${snapshot.notes.size} 篇 · 卡片盒 ${snapshot.boxes.size} 个 · 上传文件 $uploadedFiles 个")
+                    if (deletedRemoteFiles > 0) append(" · 清理云端文件 $deletedRemoteFiles 个")
+                }
             } else {
-                "增量笔记 ${plan.changedNoteCount} 篇 · 上传文件 $uploadedFiles 个"
+                val parts = mutableListOf<String>()
+                if (plan.changedNoteCount > 0) parts += "变更笔记 ${plan.changedNoteCount} 篇"
+                if (plan.deletedNoteCount > 0) parts += "删除笔记 ${plan.deletedNoteCount} 篇"
+                if (uploadedFiles > 0) parts += "上传文件 $uploadedFiles 个"
+                if (deletedRemoteFiles > 0) parts += "清理云端文件 $deletedRemoteFiles 个"
+                if (parts.isEmpty()) "同步配置与元数据" else parts.joinToString(" · ")
             }
             context?.let { ctx ->
                 val autoStore = AutoCloudSyncStore(ctx)
-                autoStore.setLastKnownRemoteExportedAt(snapshot.exportedAt)
-                val maxLocal = snapshot.notes.maxOfOrNull { it.updatedAt } ?: 0L
+                if (forceFull || plan.isFullUpload || plan.hasChanges) {
+                    autoStore.setLastKnownRemoteExportedAt(snapshot.exportedAt)
+                }
+                val maxLocal = runCatching { notes.latestLocalChangeAt() }.getOrDefault(
+                    snapshot.notes.maxOfOrNull { it.updatedAt } ?: 0L,
+                )
                 if (maxLocal > 0L) autoStore.setLastSyncedLocalUpdatedAt(maxLocal)
+                autoStore.setPendingRemoteOrphanCleanup(false)
             }
             if (forceFull) {
-                "已强制全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体"
+                val delSuffix = if (deletedRemoteFiles > 0) "，清理云端 $deletedRemoteFiles 个未引用文件" else ""
+                "已强制全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体$delSuffix"
             } else if (plan.isFullUpload) {
                 "云端为空，已全量上传 ${snapshot.notes.size} 条笔记、${snapshot.boxes.size} 个卡片盒与 $uploadedFiles 个附件/字体"
+            } else if (!plan.hasChanges && deletedRemoteFiles > 0) {
+                "已同步清理云端 $deletedRemoteFiles 个未引用附件/字体"
             } else {
-                "已增量上传：变更 ${plan.changedNoteCount} 条笔记、新增/更新 $uploadedFiles 个附件/字体"
+                val parts = mutableListOf<String>()
+                if (plan.changedNoteCount > 0) parts += "变更 ${plan.changedNoteCount} 条笔记"
+                if (plan.deletedNoteCount > 0) parts += "删除 ${plan.deletedNoteCount} 条笔记"
+                if (uploadedFiles > 0) parts += "新增/更新 $uploadedFiles 个附件/字体"
+                if (deletedRemoteFiles > 0) parts += "清理云端 $deletedRemoteFiles 个附件/字体"
+                if (parts.isEmpty()) "已增量上传：同步配置与元数据变更" else "已增量上传：${parts.joinToString("、")}"
             }
         }.recoverCatching { error ->
             if (error is CancellationException) throw error
@@ -697,6 +751,7 @@ private interface RemoteBackend {
     fun getFile(relative: String, dest: File)
     fun getFileOrNull(relative: String, dest: File): Boolean
     fun readHeadText(relative: String, maxBytes: Int = 4096): String?
+    fun deleteFile(relative: String)
     fun listFileSizes(folderRelative: String): Map<String, Long> = emptyMap()
 }
 
@@ -715,6 +770,7 @@ private class WebDavBackend(private val client: WebDavClient) : RemoteBackend {
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
     override fun getFileOrNull(relative: String, dest: File): Boolean = client.getToFileOrNull(relative, dest)
     override fun readHeadText(relative: String, maxBytes: Int): String? = client.readHeadText(relative, maxBytes)
+    override fun deleteFile(relative: String) = client.deleteFile(relative)
     override fun listFileSizes(folderRelative: String): Map<String, Long> = client.listFileSizes(folderRelative)
 }
 
@@ -730,6 +786,8 @@ private class S3Backend(private val client: S3Client) : RemoteBackend {
     override fun getFile(relative: String, dest: File) = client.getToFile(relative, dest)
     override fun getFileOrNull(relative: String, dest: File): Boolean = client.getToFileOrNull(relative, dest)
     override fun readHeadText(relative: String, maxBytes: Int): String? = client.readHeadText(relative, maxBytes)
+    override fun deleteFile(relative: String) = client.deleteFile(relative)
+    override fun listFileSizes(folderRelative: String): Map<String, Long> = client.listFileSizes(folderRelative)
 }
 
 internal data class SyncAttachment(
@@ -1738,8 +1796,11 @@ internal object SyncIncrementalPlanner {
         val isFullUpload: Boolean,
         val hasChanges: Boolean,
         val changedNoteCount: Int,
+        val deletedNoteCount: Int = 0,
         val attachmentsToUpload: List<SyncAttachment>,
         val fontsToUpload: List<SyncAttachment>,
+        val attachmentsToDelete: List<String> = emptyList(),
+        val fontsToDelete: List<String> = emptyList(),
     )
 
     fun planUpload(local: SyncSnapshot, remote: SyncSnapshot?): UploadDiffPlan {
@@ -1748,6 +1809,7 @@ internal object SyncIncrementalPlanner {
                 isFullUpload = true,
                 hasChanges = true,
                 changedNoteCount = local.notes.size,
+                deletedNoteCount = 0,
                 attachmentsToUpload = local.attachments,
                 fontsToUpload = local.fonts,
             )
@@ -1771,19 +1833,27 @@ internal object SyncIncrementalPlanner {
             }
         }
         val localIdSet = local.notes.mapTo(HashSet(local.notes.size)) { it.id }
-        val notesRemoved = remote.notes.any { it.id !in localIdSet }
+        val deletedNoteCount = remote.notes.count { it.id !in localIdSet }
 
         val remoteAttMap = remote.attachments.associateBy { it.relativePath }
         val attachmentsToUpload = local.attachments.filter { att ->
             val r = remoteAttMap[att.relativePath]
             r == null || r.size != att.size || (att.sha256.isNotEmpty() && r.sha256 != att.sha256)
         }
+        val localAttPaths = local.attachments.mapTo(HashSet(local.attachments.size)) { it.relativePath }
+        val attachmentsToDelete = remote.attachments
+            .map { it.relativePath }
+            .filter { it !in localAttPaths }
 
         val remoteFontMap = remote.fonts.associateBy { it.relativePath }
         val fontsToUpload = local.fonts.filter { f ->
             val r = remoteFontMap[f.relativePath]
             r == null || r.size != f.size || (f.sha256.isNotEmpty() && r.sha256 != f.sha256)
         }
+        val localFontPaths = local.fonts.mapTo(HashSet(local.fonts.size)) { it.relativePath }
+        val fontsToDelete = remote.fonts
+            .map { it.relativePath }
+            .filter { it !in localFontPaths }
 
         val metaChanged = local.boxes != remote.boxes ||
             local.tags != remote.tags ||
@@ -1795,17 +1865,22 @@ internal object SyncIncrementalPlanner {
             local.dinoxSyncRules != remote.dinoxSyncRules
 
         val hasChanges = changedNotes > 0 ||
-            notesRemoved ||
+            deletedNoteCount > 0 ||
             metaChanged ||
             attachmentsToUpload.isNotEmpty() ||
-            fontsToUpload.isNotEmpty()
+            fontsToUpload.isNotEmpty() ||
+            attachmentsToDelete.isNotEmpty() ||
+            fontsToDelete.isNotEmpty()
 
         return UploadDiffPlan(
             isFullUpload = false,
             hasChanges = hasChanges,
             changedNoteCount = changedNotes,
+            deletedNoteCount = deletedNoteCount,
             attachmentsToUpload = attachmentsToUpload,
             fontsToUpload = fontsToUpload,
+            attachmentsToDelete = attachmentsToDelete,
+            fontsToDelete = fontsToDelete,
         )
     }
 }

@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.6",
+            date = "2026-12-02",
+            items = listOf(
+                "修复删除笔记后云同步历史仅显示「变更 0 条笔记、0 个附件」且未删除云端对应附件的问题：SyncIncrementalPlanner 新增 deletedNoteCount 与 attachmentsToDelete/fontsToDelete 精确统计，S3 与 WebDAV 均接入远端文件删除，历史记录与提示如实展示删除笔记数与清理云端附件数",
+                "修复在「附件管理」清理未引用附件后点主页云同步图标提示「云端已是最新」未同步清理云端孤儿附件的问题：清理未引用附件后自动标记待清理云端，S3 新增 ListObjectsV2 目录列举并与 WebDAV 统一在同步时比对并清理云端未引用附件",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.5",
             date = "2026-12-02",
             items = listOf(
