@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.30.5",
+            date = "2026-12-02",
+            items = listOf(
+                "修复本机删除笔记后点击主页云同步图标提示「云端与本地已是最新」未上传的问题：deleteNote 删除笔记时同步写入 deleted_notes 删除墓碑，并将删除时间戳纳入本地变更检测（latestLocalChangeAt），删除后点主页同步可立即增量上传并同步到其他设备",
+                "修复删除笔记后媒体附件遗留本地的问题：删除笔记时自动扫描该笔记及块内引用的图片、视频、音频、图库、自定义底纹及实况照片伴生文件，若不再被其他笔记/卡片盒/头像引用则安全清理本地孤儿附件",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.30.4",
             date = "2026-12-02",
             items = listOf(

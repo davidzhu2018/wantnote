@@ -2,6 +2,10 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.30.5
+- 修复本机删除笔记后点击主页云同步图标提示「云端与本地已是最新」未上传的问题：deleteNote 删除笔记时同步写入 deleted_notes 删除墓碑，并将删除时间戳纳入本地变更检测（latestLocalChangeAt），删除后点主页同步可立即增量上传并同步到其他设备
+- 修复删除笔记后媒体附件遗留本地的问题：删除笔记时自动扫描该笔记及块内引用的图片、视频、音频、图库、自定义底纹及实况照片伴生文件，若不再被其他笔记/卡片盒/头像引用则安全清理本地孤儿附件
+
 ## 0.30.4
 - 紧急修复 S3/WebDAV 大库（数千篇笔记）增量上传与下载时整包读取 manifest.json 触发 150MB+ OOM 内存溢出的问题：改用流式落盘 + 零依赖 StreamingJsonReader 逐条流式解析，增量上传比对时跳过 blocks 数组再省一半内存
 - 优化云端变更时间戳探测（fetchRemoteManifestTimestamp）：仅读取 manifest.json 前 4KB 头部字节即解析 exportedAt 并立即断开连接，避免每次点击主页云同步图标都整包下载数十 MB 清单

@@ -1170,4 +1170,38 @@ class V025FeaturesTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun v0305_deleteNotePlanUpload_detectsTombstoneDeletion() {
+        val n1 = com.davidzhu.wantnote.data.Note(id = "n1", title = "保留", body = "a", createdAt = 100L, updatedAt = 200L)
+        val n2 = com.davidzhu.wantnote.data.Note(id = "n2", title = "待删", body = "b", createdAt = 100L, updatedAt = 150L)
+        val att2 = com.davidzhu.wantnote.sync.SyncAttachment(relativePath = "media/n2_only.jpg", size = 1024L, sha256 = "abc")
+        val remote = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 300L,
+            notes = listOf(n1, n2),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            noteLinks = emptyList(),
+            attachments = listOf(att2),
+            fonts = emptyList(),
+            boxes = emptyList(),
+        )
+        // 本地删除 n2，写入墓碑记录且清理了独占附件
+        val localAfterDelete = com.davidzhu.wantnote.sync.SyncSnapshot(
+            exportedAt = 400L,
+            notes = listOf(n1),
+            blocks = emptyList(),
+            tags = emptyList(),
+            noteTags = emptyList(),
+            noteLinks = emptyList(),
+            attachments = emptyList(),
+            fonts = emptyList(),
+            boxes = emptyList(),
+            deletedNotes = listOf(com.davidzhu.wantnote.data.DeletedNote(noteId = "n2", deletedAt = 350L)),
+        )
+        val plan = com.davidzhu.wantnote.sync.SyncIncrementalPlanner.planUpload(localAfterDelete, remote)
+        assertEquals(false, plan.isFullUpload)
+        assertTrue(plan.hasChanges)
+    }
 }

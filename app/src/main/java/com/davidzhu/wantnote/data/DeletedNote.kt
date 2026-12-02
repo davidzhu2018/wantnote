@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 /**
  * 0.23.0（P1 同步删除语义）：软删除墓碑（Tombstone）记录表。
@@ -22,6 +23,9 @@ data class DeletedNote(
 interface DeletedNoteDao {
     @Query("SELECT * FROM deleted_notes ORDER BY deletedAt DESC")
     suspend fun getAll(): List<DeletedNote>
+
+    @Query("SELECT MAX(deletedAt) FROM deleted_notes")
+    fun observeLatestDeletedAt(): Flow<Long?>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: DeletedNote)

@@ -275,7 +275,7 @@ class CloudAutoSyncWorker(
         val store = AutoCloudSyncStore(applicationContext)
         if (!store.load().intervalSyncEnabled) return Result.success()
         val latestLocal = runCatching {
-            app.repository.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L
+            app.repository.latestLocalChangeAt()
         }.getOrDefault(0L)
         CloudSyncCoordinator.syncIfRemoteOrLocalChanged(
             context = applicationContext,

@@ -280,7 +280,7 @@ fun HomeScreen(
             try {
                 val syncJob = async {
                     val latestLocal = runCatching {
-                        repository.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L
+                        repository.latestLocalChangeAt()
                     }.getOrDefault(0L)
                     CloudSyncCoordinator.syncIfRemoteOrLocalChanged(
                         context = context,

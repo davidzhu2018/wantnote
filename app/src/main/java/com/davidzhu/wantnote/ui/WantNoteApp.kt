@@ -176,8 +176,12 @@ fun WantNoteApp(
     val context = LocalContext.current
     val sync = LocalSync.current
     val allNotesForAutoSync by notes.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
-    val latestLocalUpdatedAt = remember(allNotesForAutoSync) {
-        allNotesForAutoSync.maxOfOrNull { it.updatedAt } ?: 0L
+    val latestDeletedAtForAutoSync by notes.observeLatestDeletedAt().collectAsStateWithLifecycle(initialValue = 0L)
+    val latestLocalUpdatedAt = remember(allNotesForAutoSync, latestDeletedAtForAutoSync) {
+        maxOf(
+            allNotesForAutoSync.maxOfOrNull { it.updatedAt } ?: 0L,
+            latestDeletedAtForAutoSync ?: 0L,
+        )
     }
     var baselineLocalUpdatedAt by remember { mutableStateOf<Long?>(null) }
 
@@ -187,7 +191,7 @@ fun WantNoteApp(
         val cfg = autoStore.load()
         CloudSyncCoordinator.applySchedule(context, cfg)
         if (cfg.changeSyncEnabled) {
-            val localLatest = runCatching { notes.getAllNotes().maxOfOrNull { it.updatedAt } ?: 0L }.getOrDefault(0L)
+            val localLatest = runCatching { notes.latestLocalChangeAt() }.getOrDefault(0L)
             CloudSyncCoordinator.syncIfRemoteOrLocalChanged(
                 context = context,
                 sync = sync,

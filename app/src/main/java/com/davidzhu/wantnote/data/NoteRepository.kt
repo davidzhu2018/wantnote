@@ -30,6 +30,8 @@ data class DayTask(
 class NoteRepository(
     private val db: NoteDatabase,
     private val markdownStore: MarkdownStore,
+    private val mediaStorage: MediaStorage? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) {
     private val notes = db.noteDao()
     private val blocks = db.blockDao()
@@ -317,16 +319,67 @@ class NoteRepository(
      * foreign keys also cascade, so no dangling relation can survive.
      * The .md document is deleted with it.
      */
-    suspend fun deleteNote(id: String): Boolean {
+    suspend fun deleteNote(id: String, recordTombstone: Boolean = true): Boolean {
         val existing = notes.getById(id) ?: return false
+        val existingBlocks = blocks.getByNoteId(id)
+        val candidateMedia = if (mediaStorage != null) {
+            MediaReferenceScanner.collectAll(
+                notes = listOf(existing),
+                blocks = existingBlocks,
+                boxes = emptyList(),
+                settings = AppSettings.DEFAULT,
+                fileExists = { rel -> mediaStorage.safeFileFor(rel)?.exists() == true },
+            )
+        } else {
+            emptySet()
+        }
+        val deletedAt = System.currentTimeMillis()
         db.withTransaction {
             links.deleteOutgoing(id)
             db.tagDao().clearNoteTags(id)
             blocks.deleteByNoteId(id)
             notes.delete(id)
+            runCatching { noteFts.deleteByNoteId(id) }
+            if (recordTombstone) {
+                deletedNotes.upsert(DeletedNote(noteId = id, deletedAt = deletedAt))
+            }
         }
         markdownStore.deleteDocument(existing.mdPath)
+        if (mediaStorage != null && candidateMedia.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                cleanupUnreferencedMedia(candidateMedia)
+            }
+        }
         return true
+    }
+
+    private suspend fun cleanupUnreferencedMedia(candidates: Set<String>) {
+        val storage = mediaStorage ?: return
+        val activeSettings = runCatching { settingsRepository?.get() }.getOrNull() ?: AppSettings.DEFAULT
+        val stillReferenced = MediaReferenceScanner.collectAll(
+            notes = notes.getAll(),
+            blocks = blocks.getAll(),
+            boxes = boxes.getAll(),
+            settings = activeSettings,
+            fileExists = { rel -> storage.safeFileFor(rel)?.exists() == true },
+        )
+        candidates.forEach { rel ->
+            if (rel !in stillReferenced) {
+                runCatching { storage.safeFileFor(rel)?.takeIf { it.isFile }?.delete() }
+            }
+        }
+    }
+
+    fun observeLatestDeletedAt(): Flow<Long?> = deletedNotes.observeLatestDeletedAt()
+
+    /**
+     * 0.30.5：返回本机最新变更时间戳（取现存笔记最大 updatedAt 与删除墓碑最大 deletedAt 的较大值），
+     * 确保删除笔记后点击主页云同步或触发自动同步时能感知到本地删除变更并上传。
+     */
+    suspend fun latestLocalChangeAt(): Long {
+        val maxNote = notes.getAll().maxOfOrNull { it.updatedAt } ?: 0L
+        val maxDel = runCatching { deletedNotes.getAll().maxOfOrNull { it.deletedAt } ?: 0L }.getOrDefault(0L)
+        return maxOf(maxNote, maxDel)
     }
 
     suspend fun getOutgoingLinks(noteId: String): List<NoteLink> = links.getOutgoing(noteId)

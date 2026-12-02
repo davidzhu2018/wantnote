@@ -27,7 +27,7 @@ class WantNoteApplication : Application() {
 
     val database by lazy { NoteDatabase.create(this) }
     val markdownStore by lazy { MarkdownStore(this) }
-    val repository by lazy { NoteRepository(database, markdownStore) }
+    val repository by lazy { NoteRepository(database, markdownStore, mediaStorage, settingsRepository) }
     val settingsRepository by lazy { SettingsRepository(database.settingsDao()) }
     val mediaStorage by lazy { MediaStorage(this) }
     val dinoxTokenVault by lazy { DinoxTokenVault(this) }
