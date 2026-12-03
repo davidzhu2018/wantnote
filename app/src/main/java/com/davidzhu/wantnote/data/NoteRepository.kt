@@ -306,6 +306,7 @@ class NoteRepository(
             db.withTransaction {
                 blocks.deleteByNoteId(id)
                 notes.delete(id)
+                runCatching { noteFts.deleteByNoteId(id) }
             }
             markdownStore.deleteDocument(existing.mdPath)
             return true
@@ -377,8 +378,8 @@ class NoteRepository(
      * 确保删除笔记后点击主页云同步或触发自动同步时能感知到本地删除变更并上传。
      */
     suspend fun latestLocalChangeAt(): Long {
-        val maxNote = notes.getAll().maxOfOrNull { it.updatedAt } ?: 0L
-        val maxDel = runCatching { deletedNotes.getAll().maxOfOrNull { it.deletedAt } ?: 0L }.getOrDefault(0L)
+        val maxNote = runCatching { notes.getLatestUpdatedAt() }.getOrNull() ?: 0L
+        val maxDel = runCatching { deletedNotes.getLatestDeletedAt() }.getOrNull() ?: 0L
         return maxOf(maxNote, maxDel)
     }
 

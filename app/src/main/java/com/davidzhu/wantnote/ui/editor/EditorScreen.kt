@@ -1510,7 +1510,7 @@ fun EditorScreen(
                         if (!multiSelectMode) selectedBlockIds = emptySet()
                     },
                     gamePadOpen = gamePadOpen,
-                    onToggleGamePad = { gamePadOpen = !gamePadOpen },
+                    onToggleGamePad = { val next = !gamePadOpen; gamePadOpen = next; if (next) keyboardController?.hide() else keyboardController?.show() },
                 )
                 if (gamePadOpen) {
                     val curFocusedIdx = focusedIndex()
@@ -1659,7 +1659,7 @@ fun EditorScreen(
                                 }
                             }
                         },
-                        onClose = { gamePadOpen = false },
+                        onClose = { gamePadOpen = false; keyboardController?.show() },
                     )
                 }
             }

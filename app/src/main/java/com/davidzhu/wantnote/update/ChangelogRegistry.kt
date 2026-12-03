@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.1",
+            date = "2026-12-03",
+            items = listOf(
+                "修复编辑器打开 Markdown GamePad 时与输入法键盘同时弹出重叠的问题：打开 GamePad 时自动隐藏输入法，收起 GamePad 时自动唤回输入法",
+                "修复「设置 → 编辑器设置 → 工具栏排序」拖拽只能移动一次的问题：改用 SnapshotStateList + 稳定 key + 连续位移循环，支持单次长拖跨多行连续调整顺序",
+                "修复架构评审 P0 安全风险：关闭 AndroidManifest allowBackup、图床凭据接入 Keystore AES-256-GCM 加密存储、WebDAV 图床 Basic Auth 改为严格 URI 同源与路径边界校验（阻断相似域名与 @ 欺骗）、未加密本地备份 ZIP 与云同步 manifest 不再导出明文密钥/密码、补齐自定义字体与导出附件路径穿越防护",
+                "修复架构评审 P1 同步与跨端护栏：新增空本地防误删云端增量上传保护、远端 AI Provider 合并保留本机已有 Key 与 BaseUrl、Windows 端上传保留 Android 清单字段并强制公网 HTTPS、latestLocalChangeAt 改为 SQL MAX() 查询且 deleteIfBlank 同步清理 FTS",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.0",
             date = "2026-12-03",
             items = listOf(

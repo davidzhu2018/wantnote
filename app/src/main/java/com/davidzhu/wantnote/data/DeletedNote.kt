@@ -27,6 +27,9 @@ interface DeletedNoteDao {
     @Query("SELECT MAX(deletedAt) FROM deleted_notes")
     fun observeLatestDeletedAt(): Flow<Long?>
 
+    @Query("SELECT MAX(deletedAt) FROM deleted_notes")
+    suspend fun getLatestDeletedAt(): Long?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: DeletedNote)
 

@@ -183,8 +183,7 @@ class ImageHostService(
             return null
         }
         if (davUrl.isBlank() || user.isBlank()) return null
-        val normalizedBase = davUrl.trimEnd('/')
-        if (url.startsWith(normalizedBase, ignoreCase = true)) {
+        if (isSameOriginWithBasePath(url, davUrl)) {
             return Credentials.basic(user, pass, StandardCharsets.UTF_8)
         }
         return null
@@ -480,6 +479,30 @@ class ImageHostService(
             0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(),
             0x42, 0x60, 0x82.toByte(),
         )
+
+        /**
+         * 0.37.1（P0-B）：严格校验目标 URL 与 WebDAV 根地址同源（scheme/host/effectivePort 完全一致、
+         * 拒绝 userInfo `@` 欺骗、且 path 位于 basePath 边界内），防止 Basic Auth 凭据泄露至第三方域名。
+         */
+        internal fun isSameOriginWithBasePath(targetUrl: String, baseUrl: String): Boolean {
+            return runCatching {
+                val target = java.net.URI(targetUrl.trim())
+                val base = java.net.URI(baseUrl.trim())
+                if (!target.rawUserInfo.isNullOrEmpty() || !base.rawUserInfo.isNullOrEmpty()) return false
+                val tScheme = target.scheme?.lowercase(Locale.US) ?: return false
+                val bScheme = base.scheme?.lowercase(Locale.US) ?: return false
+                if (tScheme != bScheme) return false
+                val tHost = target.host?.lowercase(Locale.US) ?: return false
+                val bHost = base.host?.lowercase(Locale.US) ?: return false
+                if (tHost != bHost) return false
+                fun effectivePort(u: java.net.URI, sch: String): Int =
+                    if (u.port > 0) u.port else if (sch == "https") 443 else 80
+                if (effectivePort(target, tScheme) != effectivePort(base, bScheme)) return false
+                val bPath = (base.path ?: "/").trimEnd('/')
+                val tPath = target.path ?: "/"
+                bPath.isEmpty() || tPath == bPath || tPath.startsWith("$bPath/")
+            }.getOrDefault(false)
+        }
 
         internal fun buildObjectPath(prefix: String, fileName: String): String {
             val ym = SimpleDateFormat("yyyy/MM", Locale.US).format(Date())

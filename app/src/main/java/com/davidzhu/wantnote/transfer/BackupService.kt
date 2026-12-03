@@ -196,27 +196,29 @@ class BackupService(
                 putBytes("data/note_boxes.json", boxesToJson(allBoxes))
                 putBytes("data/dinox_sync_rules.json", syncRulesToJson(allSyncRules, allBoxes))
                 putBytes("data/dinox_cached_boxes.json", dinoxBoxesToJson(allDinoxBoxes))
-                val vault = runCatching { SyncCredentialVault(context) }.getOrNull()
-                val effectiveWebDavPwd = runCatching { vault?.loadWebDavPassword() }.getOrNull()
-                    .orEmpty().ifBlank { settings.webdavPassword }
-                val effectiveS3Secret = runCatching { vault?.loadS3SecretKey() }.getOrNull()
-                    .orEmpty().ifBlank { settings.s3SecretKey }
-                val settingsWithCloudSecrets = settings.copy(
-                    webdavPassword = effectiveWebDavPwd,
-                    s3SecretKey = effectiveS3Secret,
+                // 0.37.1（P0-C）：未加密本地备份 ZIP 禁止导出明文密钥/密码，仅保留非敏感配置结构
+                val redactedSettings = settings.copy(
+                    webdavPassword = "",
+                    s3SecretKey = "",
+                    mapApiKey = "",
+                    flomoMcpToken = "",
+                    dedaoMcpToken = "",
+                    readwiseToken = "",
+                    wereadApiKey = "",
                 )
+                val redactedProviders = providers.map { it.copy(apiKey = "") }
                 val autoSyncCfg = runCatching { AutoCloudSyncStore(context).load() }
                     .getOrDefault(AutoCloudSyncConfig())
                 val clipperCfg = runCatching { ClipperSettingsStore.load(context) }
                     .getOrDefault(ClipperSettings())
 
-                putBytes("data/settings.json", settingsToJson(settingsWithCloudSecrets))
+                putBytes("data/settings.json", settingsToJson(redactedSettings))
                 putBytes(
                     "data/cloud_sync_settings.json",
-                    cloudSyncSettingsToJson(settingsWithCloudSecrets, autoSyncCfg),
+                    cloudSyncSettingsToJson(redactedSettings, autoSyncCfg),
                 )
                 putBytes("data/clipper_settings.json", clipperSettingsToJson(clipperCfg))
-                putBytes("data/ai_providers.json", providersToJson(providers))
+                putBytes("data/ai_providers.json", providersToJson(redactedProviders))
 
                 var done = 0
                 files.forEach { (entryName, file) ->

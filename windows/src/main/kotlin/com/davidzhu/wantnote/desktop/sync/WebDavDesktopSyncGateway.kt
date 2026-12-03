@@ -130,7 +130,17 @@ class WebDavDesktopSyncGateway(
                 }
                 val allNotes = store.listNotes()
                 val allBoxes = store.listBoxes()
-                val manifest = JSONObject()
+                val manifest = runCatching {
+                    val getReq = Request.Builder()
+                        .url("${base}wantnote/manifest.json")
+                        .get()
+                        .header("Authorization", auth)
+                        .build()
+                    http.newCall(getReq).execute().use { r ->
+                        if (r.code in 200..299) JSONObject(r.body?.string().orEmpty()) else JSONObject()
+                    }
+                }.getOrDefault(JSONObject())
+                manifest
                     .put("version", 1)
                     .put("exportedAt", System.currentTimeMillis())
                     .put(
@@ -193,6 +203,12 @@ class WebDavDesktopSyncGateway(
         var v = raw.trim()
         require(v.isNotEmpty()) { "请先填写 WebDAV 服务器地址" }
         if (!v.contains("://")) v = "https://$v"
+        val lower = v.lowercase()
+        if (lower.startsWith("http://")) {
+            val host = runCatching { java.net.URI(v).host.orEmpty().lowercase() }.getOrDefault("")
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host.startsWith("192.168.") || host.startsWith("10.")
+            require(isLocal) { "安全限制：公网 WebDAV 地址必须使用 https:// 加密连接" }
+        }
         if (!v.endsWith("/")) v += "/"
         return v
     }

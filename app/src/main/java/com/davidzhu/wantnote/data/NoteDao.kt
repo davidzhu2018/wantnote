@@ -100,6 +100,9 @@ data class NoteWithDetails(
 
 @Dao
 interface NoteDao {
+    @Query("SELECT MAX(updatedAt) FROM notes")
+    suspend fun getLatestUpdatedAt(): Long?
+
     @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC")
     fun observeAll(): Flow<List<Note>>
 

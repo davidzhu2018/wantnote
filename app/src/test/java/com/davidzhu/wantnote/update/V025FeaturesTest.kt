@@ -1431,4 +1431,42 @@ class V025FeaturesTest {
         assertEquals(com.davidzhu.wantnote.ui.editor.EditorToolId.GAMEPAD, restored[1])
         assertEquals(com.davidzhu.wantnote.ui.editor.EditorToolId.entries.size, restored.size)
     }
+
+    @Test
+    fun v0371_webDavSameOriginAuthGuard_blocksPrefixSpoofingAndUserInfo() {
+        assertTrue(
+            com.davidzhu.wantnote.imagehost.ImageHostService.isSameOriginWithBasePath(
+                "https://dav.example.com/dav/wantnote/a.jpg",
+                "https://dav.example.com/dav/",
+            ),
+        )
+        assertEquals(
+            false,
+            com.davidzhu.wantnote.imagehost.ImageHostService.isSameOriginWithBasePath(
+                "https://dav.example.com.evil.net/dav/a.jpg",
+                "https://dav.example.com/dav/",
+            ),
+        )
+        assertEquals(
+            false,
+            com.davidzhu.wantnote.imagehost.ImageHostService.isSameOriginWithBasePath(
+                "https://dav.example.com@evil.net/dav/a.jpg",
+                "https://dav.example.com/dav/",
+            ),
+        )
+        assertEquals(
+            false,
+            com.davidzhu.wantnote.imagehost.ImageHostService.isSameOriginWithBasePath(
+                "http://dav.example.com/dav/a.jpg",
+                "https://dav.example.com/dav/",
+            ),
+        )
+        assertEquals(
+            false,
+            com.davidzhu.wantnote.imagehost.ImageHostService.isSameOriginWithBasePath(
+                "https://dav.example.com:8443/dav/a.jpg",
+                "https://dav.example.com/dav/",
+            ),
+        )
+    }
 }

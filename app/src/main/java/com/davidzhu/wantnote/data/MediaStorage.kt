@@ -379,12 +379,12 @@ class MediaStorage(private val context: Context) {
     }
 
     fun deleteRelative(relativePath: String): Boolean {
-        val file = fileFor(relativePath)
+        val file = safeFileFor(relativePath) ?: return false
         return file.exists() && file.delete()
     }
 
     fun sha256(relativePath: String): String {
-        val file = fileFor(relativePath)
+        val file = safeFileFor(relativePath) ?: return ""
         if (!file.exists()) return ""
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -399,7 +399,7 @@ class MediaStorage(private val context: Context) {
     }
 
     fun writeIncoming(relativePath: String, input: java.io.InputStream) {
-        val dest = fileFor(relativePath)
+        val dest = safeFileFor(relativePath) ?: throw IllegalArgumentException("非法媒体路径")
         dest.parentFile?.mkdirs()
         dest.outputStream().use { output -> input.copyTo(output) }
     }

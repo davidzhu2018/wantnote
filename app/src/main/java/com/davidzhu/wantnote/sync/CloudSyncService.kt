@@ -178,6 +178,12 @@ class CloudSyncService(
                 } finally {
                     runCatching { tempRemote.delete() }
                 }
+                // 0.37.1（P1-A）：空本地防误删云端护栏
+                if (snapshot.notes.isEmpty() && remoteSnapshot != null && remoteSnapshot.notes.isNotEmpty()) {
+                    throw SyncException(
+                        "安全保护：本机当前无任何笔记，但云端已有 ${remoteSnapshot.notes.size} 篇笔记，已阻止增量上传以防误删云端数据。请先执行「下载（增量）」，如确认要清空云端请使用「强制上传」。",
+                    )
+                }
                 SyncIncrementalPlanner.planUpload(snapshot, remoteSnapshot)
             }
 
@@ -500,7 +506,19 @@ class CloudSyncService(
             // 5. 恢复 AI 提供商配置（设置 → AI设置）。
             if (snapshot.aiProviders.isNotEmpty() && db != null) {
                 val dao = db.aiProviderDao()
-                snapshot.aiProviders.forEach { provider -> dao.upsert(provider) }
+                val localById = dao.getAll().associateBy { it.id }
+                snapshot.aiProviders.forEach { provider ->
+                    val existing = localById[provider.id]
+                    val merged = if (existing != null) {
+                        provider.copy(
+                            apiKey = existing.apiKey.ifBlank { provider.apiKey },
+                            baseUrl = existing.baseUrl.ifBlank { provider.baseUrl },
+                        )
+                    } else {
+                        provider
+                    }
+                    dao.upsert(merged)
+                }
             }
 
             // 6. 恢复生态互联卡片盒同步规则与 Dinox 卡片盒缓存，并重建自动同步调度。
@@ -660,10 +678,10 @@ class CloudSyncService(
             fontPaths += "fonts/${file.name}"
         }
         if (settings.customFontPath.isNotBlank()) {
-            fontPaths += settings.customFontPath
+            MediaReferenceScanner.sanitizeRelativePath(settings.customFontPath)?.let { fontPaths += it }
         }
         val fonts = fontPaths.mapNotNull { path ->
-            val file = media.fileFor(path)
+            val file = media.safeFileFor(path) ?: return@mapNotNull null
             if (!file.exists() || !file.isFile) return@mapNotNull null
             SyncAttachment(
                 relativePath = path,
@@ -683,11 +701,19 @@ class CloudSyncService(
             fonts = fonts,
             boxes = allBoxes,
             noteBoxNames = allNotes.associate { it.id to boxNameById[it.boxId].orEmpty() },
-            aiProviders = allAiProviders,
+            aiProviders = allAiProviders.map { it.copy(apiKey = "") },
             dinoxSyncRules = allSyncRules,
             ruleTargetBoxNames = allSyncRules.associate { it.id to boxNameById[it.targetBoxId].orEmpty() },
             dinoxCachedBoxes = allDinoxBoxes,
-            userSettings = SyncUserSettings.from(settings),
+            userSettings = SyncUserSettings.from(
+                settings.copy(
+                    mapApiKey = "",
+                    flomoMcpToken = "",
+                    dedaoMcpToken = "",
+                    readwiseToken = "",
+                    wereadApiKey = "",
+                ),
+            ),
             dinoxTokenSealed = settings.dinoxTokenSealed,
             dinoxSealMethod = settings.dinoxSealMethod,
         )

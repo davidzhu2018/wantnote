@@ -232,6 +232,8 @@ data class ImageHostConfig(
 object ImageHostConfigStore {
     private const val PREFS_NAME = "wantnote_image_host"
     private const val KEY_CONFIG_JSON = "config_json"
+    private const val KEY_CONFIG_ENC = "config_json_enc"
+    private const val KEY_ALIAS = "wantnote_image_host_aes_v1"
 
     @Volatile
     private var loaded = false
@@ -248,16 +250,26 @@ object ImageHostConfigStore {
     }
 
     fun save(context: Context, config: ImageHostConfig) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_CONFIG_JSON, config.toJson()).apply()
-        loaded = true
-        _config.value = config
+        synchronized(this) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val json = config.toJson()
+            val encrypted = runCatching { encryptWithKeystore(json) }.getOrNull()
+            if (encrypted != null) {
+                prefs.edit().putString(KEY_CONFIG_ENC, encrypted).remove(KEY_CONFIG_JSON).apply()
+            } else {
+                prefs.edit().putString(KEY_CONFIG_JSON, json).apply()
+            }
+            loaded = true
+            _config.value = config
+        }
     }
 
     fun update(context: Context, transform: (ImageHostConfig) -> ImageHostConfig): ImageHostConfig {
-        val next = transform(load(context))
-        save(context, next)
-        return next
+        synchronized(this) {
+            val next = transform(load(context))
+            save(context, next)
+            return next
+        }
     }
 
     private fun ensureLoaded(context: Context) {
@@ -265,8 +277,54 @@ object ImageHostConfigStore {
         synchronized(this) {
             if (loaded) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _config.value = ImageHostConfig.fromJson(prefs.getString(KEY_CONFIG_JSON, null))
+            val enc = prefs.getString(KEY_CONFIG_ENC, null)
+            val rawJson = if (!enc.isNullOrBlank()) {
+                runCatching { decryptWithKeystore(enc) }.getOrNull()
+            } else {
+                prefs.getString(KEY_CONFIG_JSON, null)?.also { legacyPlain ->
+                    // 自动迁移旧明文配置到 Keystore 密文
+                    runCatching { encryptWithKeystore(legacyPlain) }.getOrNull()?.let { migrated ->
+                        prefs.edit().putString(KEY_CONFIG_ENC, migrated).remove(KEY_CONFIG_JSON).apply()
+                    }
+                }
+            }
+            _config.value = ImageHostConfig.fromJson(rawJson)
             loaded = true
         }
+    }
+
+    private fun getOrCreateKey(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptWithKeystore(plain: String): String {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP) + ":" +
+            android.util.Base64.encodeToString(ct, android.util.Base64.NO_WRAP)
+    }
+
+    private fun decryptWithKeystore(encoded: String): String {
+        val parts = encoded.split(':')
+        require(parts.size == 2)
+        val iv = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
+        val ct = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, getOrCreateKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 }

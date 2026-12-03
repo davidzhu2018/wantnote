@@ -203,7 +203,7 @@ class ImportExportService(
             blocksByNote[note.id].orEmpty().sortedBy { it.sortOrder }.forEach { block ->
                 val path = block.mediaPath
                 if (path.isBlank() || references.containsKey(path)) return@forEach
-                val file = media.fileFor(path)
+                val file = media.safeFileFor(path) ?: return@forEach
                 if (!file.exists() || !file.isFile) return@forEach
                 val name = uniqueName(file.name, usedNames)
                 val zipPath = "media/$name"
