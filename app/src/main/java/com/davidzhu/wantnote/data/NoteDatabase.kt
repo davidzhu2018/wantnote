@@ -88,7 +88,7 @@ abstract class NoteDatabase : RoomDatabase() {
                         webdavUrl, webdavUsername, webdavPassword,
                         s3Endpoint, s3Bucket, s3Region, s3AccessKey, s3SecretKey, s3Prefix
                     ) VALUES (
-                        1, 'PAPER', 'STANDARD', 'LIGHT', 1, 'CARD',
+                        1, 'PAPER', 'SMALL', 'LIGHT', 1, 'CARD',
                         '', '', '',
                         '', '', '', '', '', ''
                     )

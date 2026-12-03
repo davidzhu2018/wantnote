@@ -222,9 +222,7 @@ internal fun SyncRuleEditorDialog(
         title = { Text(if (initial == null) "新建同步规则" else "编辑同步规则") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("规则类型", style = MaterialTheme.typography.labelLarge)

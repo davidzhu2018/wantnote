@@ -57,6 +57,8 @@ internal object WebClipperPlatformParsers {
             "bdstatic.com" in host || "baidu.com" in host || "baidu.com" in pageHost ->
                 "https://baijiahao.baidu.com/"
             "sohu.com" in host || "itc.cn" in host || "sohu.com" in pageHost -> "https://www.sohu.com/"
+            "twimg.com" in host || "x.com" in pageHost || "twitter.com" in pageHost -> "https://x.com/"
+            "ytimg.com" in host || "ggpht.com" in host || "youtube.com" in pageHost || "youtu.be" in pageHost -> "https://www.youtube.com/"
             else -> pageUrl
         }
     }

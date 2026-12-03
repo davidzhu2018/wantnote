@@ -233,6 +233,79 @@ object WebClipperService {
             WebClipperPlatformParsers.unsupportedReasonFor(url)?.let { reason ->
                 throw IllegalArgumentException(reason)
             }
+            // 0.36.8：YouTube 与 X（推文 / X Articles 长文章）专用剪藏通道
+            val ytId = WebClipperSocialParsers.extractYouTubeVideoId(url)
+            val xInfo = if (ytId == null) WebClipperSocialParsers.extractXUrlInfo(url) else null
+            if (ytId != null || xInfo != null) {
+                val post = if (ytId != null) {
+                    WebClipperSocialParsers.fetchYouTube(http, url, ytId)
+                } else {
+                    WebClipperSocialParsers.fetchXPost(http, url, xInfo!!)
+                }
+                fun saveImg(mediaUrl: String): String {
+                    if (!clipImages) return mediaUrl
+                    val saver = saveImageStream ?: return mediaUrl
+                    return downloadStreamLocally(
+                        mediaUrl = mediaUrl,
+                        pageUrl = post.canonicalUrl,
+                        maxBytes = MAX_IMAGE_BYTES,
+                        accept = "image/webp,image/apng,image/*,*/*;q=0.8",
+                        extGuesser = ::guessImageExtension,
+                        saver = saver,
+                    ) ?: mediaUrl
+                }
+                fun saveVid(mediaUrl: String): String? {
+                    if (!clipVideos) return null
+                    val saver = saveVideoStream ?: return null
+                    return downloadStreamLocally(
+                        mediaUrl = mediaUrl,
+                        pageUrl = post.canonicalUrl,
+                        maxBytes = MAX_VIDEO_BYTES,
+                        accept = "video/*,*/*;q=0.8",
+                        extGuesser = ::guessVideoExtension,
+                        saver = saver,
+                    )
+                }
+                var bodyMd = post.bodyMarkdown
+                val savedExtraImages = mutableListOf<String>()
+                post.imageUrls.take(MAX_IMAGES_PER_CLIP).forEach { imgUrl ->
+                    val resolved = saveImg(imgUrl)
+                    if (imgUrl in bodyMd) {
+                        bodyMd = bodyMd.replace(imgUrl, resolved)
+                    } else if (clipImages) {
+                        savedExtraImages += resolved
+                    }
+                }
+                val savedCover = post.coverImageUrl?.let { if (clipImages) saveImg(it) else null }
+                val savedVideos = post.videoUrls.take(MAX_VIDEO_PER_CLIP).mapNotNull { saveVid(it) }
+                val finalMd = buildString {
+                    val metaParts = mutableListOf<String>()
+                    metaParts += post.platformLabel
+                    if (post.author.isNotBlank()) metaParts += post.author
+                    val dur = WebClipperSocialParsers.formatDuration(post.durationSec)
+                    if (dur.isNotBlank()) metaParts += "时长 $dur"
+                    if (post.publishedAt.isNotBlank()) metaParts += post.publishedAt
+                    append("> 来源：").append(metaParts.joinToString(" · "))
+                    append(" · [查看原文](").append(post.canonicalUrl).append(")\n\n")
+                    if (!savedCover.isNullOrBlank()) {
+                        append("![封面](").append(savedCover).append(")\n\n")
+                    }
+                    if (bodyMd.isNotBlank()) {
+                        append(bodyMd.trim()).append("\n\n")
+                    }
+                    savedExtraImages.forEach { img ->
+                        append("![图片](").append(img).append(")\n\n")
+                    }
+                    savedVideos.forEach { vid ->
+                        append("[视频](").append(vid).append(")\n\n")
+                    }
+                }.trim()
+                return@runCatching ClippedArticle(
+                    title = post.title,
+                    url = post.canonicalUrl,
+                    markdown = finalMd,
+                )
+            }
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_UA)

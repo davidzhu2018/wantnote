@@ -1334,4 +1334,46 @@ class V025FeaturesTest {
         assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.clipperAudioTarget)
         assertEquals(com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.LOCAL, safe.clipperVideoTarget)
     }
+
+    @Test
+    fun v0368_youtubeAndXClipperParsers_andDefaultSmallFont() {
+        // 1. 默认字号应为「小」
+        assertEquals(com.davidzhu.wantnote.data.FontScaleOption.SMALL, com.davidzhu.wantnote.data.AppSettings.DEFAULT.fontScaleOption)
+        assertEquals(com.davidzhu.wantnote.data.FontScaleOption.SMALL, com.davidzhu.wantnote.data.FontScaleOption.fromStorage(null))
+
+        // 2. YouTube URL 识别与 playerResponse/字幕解析
+        assertEquals("dQw4w9WgXcQ", com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s"))
+        assertEquals("dQw4w9WgXcQ", com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ"))
+        assertEquals("abcDEF12345", com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractYouTubeVideoId("https://www.youtube.com/shorts/abcDEF12345"))
+
+        val fakeYtHtml = """<script>var ytInitialPlayerResponse = {"videoDetails":{"title":"测试视频","author":"WantNote","lengthSeconds":"125","shortDescription":"简介第一行","thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"}]}}};</script>"""
+        val ytJson = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractYouTubePlayerResponseJson(fakeYtHtml)
+        assertTrue(ytJson != null)
+        val ytPost = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.parseYouTubePlayerResponse(ytJson!!, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ")
+        assertEquals("测试视频", ytPost?.title)
+        assertEquals("WantNote", ytPost?.author)
+        assertEquals(125L, ytPost?.durationSec)
+
+        val capText = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.parseYouTubeCaptionXml("<transcript><text start=\"0\">你好 &amp; 世界</text><text start=\"2\">第二句</text></transcript>")
+        assertTrue("你好 & 世界" in capText)
+
+        // 3. X URL 识别（推文 + 文章）与 FxTwitter JSON 解析
+        val xTweetUrl = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractXUrlInfo("https://x.com/elonmusk/status/1888888888888888888")
+        assertEquals("elonmusk", xTweetUrl?.user)
+        assertEquals("1888888888888888888", xTweetUrl?.id)
+        assertEquals(false, xTweetUrl?.isArticleUrl)
+
+        val xArtUrl = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.extractXUrlInfo("https://x.com/i/article/1999999999999999999")
+        assertEquals("1999999999999999999", xArtUrl?.id)
+        assertEquals(true, xArtUrl?.isArticleUrl)
+
+        val fxArticleJson = """
+            {"tweet":{"url":"https://x.com/demo/status/123","author":{"name":"Demo","screen_name":"demo"},"created_at":"2026-12-02","article":{"title":"深度长文标题","cover_media":{"media_info":{"original_img_url":"https://pbs.twimg.com/media/cover.jpg"}},"content":{"blocks":[{"type":"header-two","text":"第一章"},{"type":"unstyled","text":"正文段落内容"}]}}}}
+        """.trimIndent()
+        val artPost = com.davidzhu.wantnote.transfer.WebClipperSocialParsers.parseFxTwitterJson(fxArticleJson, "https://x.com/demo/status/123")
+        assertEquals("深度长文标题", artPost?.title)
+        assertEquals("X 文章", artPost?.platformLabel)
+        assertTrue(artPost?.bodyMarkdown?.contains("## 第一章") == true)
+        assertTrue(artPost?.bodyMarkdown?.contains("正文段落内容") == true)
+    }
 }

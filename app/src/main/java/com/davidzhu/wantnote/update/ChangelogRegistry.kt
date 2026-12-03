@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.36.8",
+            date = "2026-12-03",
+            items = listOf(
+                "紧急修复 Dinox「卡片盒同步 → 新建规则」弹窗点击闪退问题（移除 WantAlertDialog 内多余的嵌套 verticalScroll）",
+                "全链路统一字体大小默认选择「小」（含新装数据库初始化种子与默认配置回退）",
+                "网页剪藏新增支持 YouTube（自动提取标题、频道、时长、封面、简介与字幕）与 X / Twitter（同时支持普通推文、长推文、引用推文、图片/视频以及 X Articles 长文章）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.36.7",
             date = "2026-12-02",
             items = listOf(
