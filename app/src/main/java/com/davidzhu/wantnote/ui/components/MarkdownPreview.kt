@@ -3,6 +3,7 @@ package com.davidzhu.wantnote.ui.components
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +75,7 @@ fun MarkdownPreview(
     modifier: Modifier = Modifier,
     linkTitles: Map<String, String> = emptyMap(),
     onOpenAttachment: (String) -> Unit = {},
+    onImageClick: ((String) -> Unit)? = null,
     onOpenNote: ((String) -> Unit)? = null,
     onTranscribeAudio: ((String) -> Unit)? = null,
     transcribingAudioPath: String? = null,
@@ -144,7 +146,7 @@ fun MarkdownPreview(
                     onOpenNote = onOpenNote,
                 )
                 BlockType.DIVIDER -> HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                BlockType.IMAGE -> PreviewImage(path = block.mediaPath)
+                BlockType.IMAGE -> PreviewImage(path = block.mediaPath, onClick = onImageClick)
                 BlockType.VIDEO -> InlineVideoPlayerCard(
                     path = block.mediaPath,
                     onTranscribe = onTranscribeAudio?.let { cb -> { cb(block.mediaPath) } },
@@ -330,9 +332,12 @@ private fun PreviewListItem(
 }
 
 @Composable
-private fun PreviewImage(path: String) {
-    // 0.10.0：本地附件与远程 http(s) 图片统一由 NoteImage 真实渲染。
-    NoteImage(path = path, fallbackLabel = "图片无法显示")
+private fun PreviewImage(path: String, onClick: ((String) -> Unit)? = null) {
+    // 0.10.0：本地附件与远程 http(s) 图片统一由 NoteImage 真实渲染；0.36.9：支持点击全屏查看。
+    val mod = if (onClick != null) Modifier.clickable { onClick(path) } else Modifier
+    Box(modifier = mod) {
+        NoteImage(path = path, fallbackLabel = "图片无法显示")
+    }
 }
 
 @Composable

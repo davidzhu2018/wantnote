@@ -1376,4 +1376,35 @@ class V025FeaturesTest {
         assertTrue(artPost?.bodyMarkdown?.contains("## 第一章") == true)
         assertTrue(artPost?.bodyMarkdown?.contains("正文段落内容") == true)
     }
+
+    @Test
+    fun v0369_ocrConfigDefaults_siliconFlow_andVisionPayloadParser() {
+        val defaultCfg = com.davidzhu.wantnote.ai.OcrConfig()
+        assertEquals(com.davidzhu.wantnote.ai.OcrProviderPreset.SILICONFLOW, defaultCfg.provider)
+        assertEquals("https://api.siliconflow.cn/v1/chat/completions", defaultCfg.resolvedEndpoint())
+        assertEquals("deepseek-ai/DeepSeek-OCR", defaultCfg.resolvedModel())
+        assertEquals(false, defaultCfg.isConfigured())
+
+        val configured = defaultCfg.copy(apiKey = "sk-test-123")
+        assertEquals(true, configured.isConfigured())
+        val restored = com.davidzhu.wantnote.ai.OcrConfig.fromJson(configured.toJson())
+        assertEquals("sk-test-123", restored.apiKey)
+        assertEquals(com.davidzhu.wantnote.ai.OcrProviderPreset.SILICONFLOW, restored.provider)
+
+        assertEquals(
+            "https://api.siliconflow.cn/v1/chat/completions",
+            com.davidzhu.wantnote.ai.OcrService.normalizeChatEndpoint("https://api.siliconflow.cn/v1/"),
+        )
+        val payload = com.davidzhu.wantnote.ai.OcrService.buildVisionRequestPayload(
+            model = "deepseek-ai/DeepSeek-OCR",
+            prompt = "提取文字",
+            imageDataUrl = "data:image/jpeg;base64,AAA",
+        )
+        assertTrue(payload.contains("deepseek-ai/DeepSeek-OCR"))
+        assertTrue(payload.contains("image_url"))
+
+        val fakeResp = """{"choices":[{"message":{"content":"```markdown\n识别标题\n正文内容\n```"}}]}"""
+        val extracted = com.davidzhu.wantnote.ai.OcrService.extractChatCompletionText(fakeResp)
+        assertEquals("识别标题\n正文内容", extracted)
+    }
 }

@@ -70,7 +70,9 @@ import com.davidzhu.wantnote.ui.components.WantScaffold
 import com.davidzhu.wantnote.ui.components.WantTextButton
 import com.davidzhu.wantnote.ui.components.WantBackTopBar
 import com.davidzhu.wantnote.ui.theme.LocalEditorFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -100,6 +102,13 @@ fun NoteDetailScreen(
 ) {
     val repository = LocalNotes.current
     val media = LocalMedia.current
+    var fullscreenImagePath by remember { mutableStateOf<String?>(null) }
+    var cropSourcePath by remember { mutableStateOf<String?>(null) }
+    var cropSourceBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var ocrBusy by remember { mutableStateOf(false) }
+    var ocrResultText by remember { mutableStateOf<String?>(null) }
+    var deleteConfirmImagePath by remember { mutableStateOf<String?>(null) }
+    val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
     val editorFont = LocalEditorFontFamily.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -291,6 +300,7 @@ fun NoteDetailScreen(
                     content = content,
                     linkTitles = linkTitles,
                     onOpenAttachment = { openAttachment(it) },
+                    onImageClick = { imgPath -> fullscreenImagePath = imgPath },
                     onOpenNote = onOpenNote,
                     onTranscribeAudio = { audioPath ->
                         if (transcribingPath != null) return@MarkdownPreview
@@ -411,6 +421,156 @@ fun NoteDetailScreen(
         )
     }
 
+    fullscreenImagePath?.let { imgPath ->
+        com.davidzhu.wantnote.ui.components.FullscreenImageViewerDialog(
+            imagePath = imgPath,
+            ocrBusy = ocrBusy,
+            onCrop = { bmp ->
+                cropSourcePath = imgPath
+                cropSourceBitmap = bmp
+            },
+            onOcr = {
+                if (ocrBusy) return@FullscreenImageViewerDialog
+                ocrBusy = true
+                scope.launch {
+                    val res = com.davidzhu.wantnote.ai.OcrService.recognize(context, media, imgPath)
+                    ocrBusy = false
+                    res.fold(
+                        onSuccess = { text -> ocrResultText = text },
+                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "OCR 识别失败") },
+                    )
+                }
+            },
+            onDelete = {
+                deleteConfirmImagePath = imgPath
+            },
+            onDismiss = { fullscreenImagePath = null },
+        )
+    }
+
+    cropSourceBitmap?.let { bmp ->
+        val oldPath = cropSourcePath
+        com.davidzhu.wantnote.ui.components.ImageCropDialog(
+            sourceBitmap = bmp,
+            title = "裁剪图片",
+            onConfirm = { cropped ->
+                cropSourceBitmap = null
+                cropSourcePath = null
+                val currentNote = noteRow
+                if (oldPath != null && currentNote != null) {
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                val localSaved = media.saveBitmap(cropped, quality = 90)
+                                val useHost = media.isRemote(oldPath) ||
+                                    imageHost.currentConfig().noteAttachmentTarget == com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST
+                                val finalPath = if (useHost && imageHost.isReady()) {
+                                    val f = media.safeFileFor(localSaved)
+                                    val up = if (f != null) imageHost.uploadFile(f).getOrNull() else null
+                                    if (up != null) {
+                                        runCatching { f?.delete() }
+                                        up
+                                    } else {
+                                        localSaved
+                                    }
+                                } else {
+                                    localSaved
+                                }
+                                val updatedContent = content.replace(oldPath, finalPath)
+                                repository.saveMarkdown(currentNote.id, currentNote.title, updatedContent)
+                                finalPath
+                            }
+                        }.onSuccess { newPath ->
+                            fullscreenImagePath = newPath
+                            snackbar.showSnackbar("图片已裁剪并更新")
+                        }.onFailure { err ->
+                            snackbar.showSnackbar("裁剪保存失败：${err.message ?: "未知错误"}")
+                        }
+                    }
+                }
+            },
+            onDismiss = {
+                cropSourceBitmap = null
+                cropSourcePath = null
+            },
+        )
+    }
+
+    deleteConfirmImagePath?.let { targetPath ->
+        com.davidzhu.wantnote.ui.components.WantAlertDialog(
+            onDismissRequest = { deleteConfirmImagePath = null },
+            title = { Text("删除图片") },
+            text = { Text("确定要从当前笔记中移除这张图片吗？") },
+            confirmButton = {
+                WantTextButton(
+                    onClick = {
+                        deleteConfirmImagePath = null
+                        val currentNote = noteRow
+                        if (currentNote != null) {
+                            scope.launch {
+                                val escaped = Regex.escape(targetPath)
+                                val imgLineRegex = Regex("""!\[[^\]]*\]\($escaped\)\s*""")
+                                val updated = content
+                                    .replace(imgLineRegex, "")
+                                    .replace(targetPath, "")
+                                    .replace(Regex("""\n{3,}"""), "\n\n")
+                                    .trim()
+                                repository.saveMarkdown(currentNote.id, currentNote.title, updated)
+                                fullscreenImagePath = null
+                                snackbar.showSnackbar("已从笔记删除图片")
+                            }
+                        }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                WantTextButton(onClick = { deleteConfirmImagePath = null }) { Text("取消") }
+            },
+        )
+    }
+
+    ocrResultText?.let { recognized ->
+        com.davidzhu.wantnote.ui.components.WantAlertDialog(
+            onDismissRequest = { ocrResultText = null },
+            title = { Text("OCR 识别结果") },
+            text = {
+                Text(
+                    text = recognized,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WantTextButton(
+                        onClick = {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("OCR识别结果", recognized))
+                            ocrResultText = null
+                            scope.launch { snackbar.showSnackbar("已复制识别结果") }
+                        },
+                    ) { Text("复制") }
+                    WantTextButton(
+                        onClick = {
+                            val currentNote = noteRow
+                            ocrResultText = null
+                            if (currentNote != null) {
+                                scope.launch {
+                                    val appended = if (content.isBlank()) recognized else "$content\n\n$recognized"
+                                    repository.saveMarkdown(currentNote.id, currentNote.title, appended)
+                                    fullscreenImagePath = null
+                                    snackbar.showSnackbar("已追加识别文字到笔记")
+                                }
+                            }
+                        },
+                    ) { Text("写入笔记") }
+                }
+            },
+            dismissButton = {
+                WantTextButton(onClick = { ocrResultText = null }) { Text("关闭") }
+            },
+        )
+    }
+
     if (tagAddOpen) {
         TagAddDialog(
             allTags = allTags,
@@ -463,6 +623,7 @@ private fun relatedNoteSnippet(note: com.davidzhu.wantnote.data.Note): String {
         .trim()
     if (clean.isEmpty()) return "（暂无正文）"
     return if (clean.length > 100) clean.take(100) + "…" else clean
+
 }
 
 @Composable

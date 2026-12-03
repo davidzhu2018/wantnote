@@ -78,6 +78,7 @@ private enum class AiSettingsPage(val title: String) {
     MODELS("AI模型选择"),
     CAPABILITIES("AI能力选择"),
     SPEECH_TO_TEXT("语音转录提供商配置"),
+    OCR("OCR方案设置"),
 }
 
 @Composable
@@ -194,6 +195,15 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = AiSettingsPage.SPEECH_TO_TEXT },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    val ocrCfg by com.davidzhu.wantnote.ai.OcrSettingsStore.observe(context).collectAsStateWithLifecycle()
+                    AiMenuRow(
+                        title = "OCR方案设置",
+                        subtitle = "${ocrCfg.provider.label} · ${ocrCfg.resolvedModel()}${if (ocrCfg.isConfigured()) "" else "（未填 Key）"}",
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = AiSettingsPage.OCR },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     Text(
@@ -430,6 +440,13 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     padding = padding,
                     vault = sttVault,
                     onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                )
+            }
+
+            AiSettingsPage.OCR -> {
+                OcrSettingsPage(
+                    padding = padding,
+                    snackbar = snackbar,
                 )
             }
 

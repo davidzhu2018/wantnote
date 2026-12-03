@@ -1102,26 +1102,136 @@ fun EditorScreen(
         }
     }
 
+    var pendingCropUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var pendingCropForOcr by remember { mutableStateOf(false) }
+    var ocrRunning by remember { mutableStateOf(false) }
+
+    fun insertImageAndOptionalOcr(path: String, ocrText: String?) {
+        if (modeState.value == EditorMode.SOURCE) {
+            val md = if (!ocrText.isNullOrBlank()) "![图片]($path)\n\n$ocrText" else "![图片]($path)"
+            insertTextAtCaret(md)
+        } else {
+            val index = focusedIndex()
+            val indent = blocks.getOrNull(index)?.indent ?: 0
+            insertAfter(index, newBlock(BlockType.IMAGE, indent = indent, mediaPath = path))
+            if (!ocrText.isNullOrBlank()) {
+                val lines = ocrText.lines().filter { it.isNotBlank() }
+                if (lines.isEmpty()) {
+                    insertAfter(focusedIndex(), newBlock(BlockType.PARAGRAPH, indent = indent), focus = true)
+                } else {
+                    lines.forEachIndexed { idx, line ->
+                        insertAfter(
+                            focusedIndex(),
+                            newBlock(BlockType.PARAGRAPH, text = line, indent = indent),
+                            focus = idx == lines.lastIndex,
+                        )
+                    }
+                }
+            } else {
+                insertAfter(focusedIndex(), newBlock(BlockType.PARAGRAPH, indent = indent), focus = true)
+            }
+        }
+    }
+
+    fun finishPickedImage(localRel: String, runOcr: Boolean) {
+        scope.launch {
+            if (runOcr) ocrRunning = true
+            try {
+                val finalPath = withContext(Dispatchers.IO) { maybeUploadToImageHost(localRel) }
+                if (!runOcr) {
+                    insertImageAndOptionalOcr(finalPath, null)
+                } else {
+                    val ocrRes = com.davidzhu.wantnote.ai.OcrService.recognize(context, media, finalPath)
+                    ocrRes.fold(
+                        onSuccess = { text ->
+                            insertImageAndOptionalOcr(finalPath, text)
+                            snackbar.showSnackbar("OCR 识别完成，已插入图片与文字")
+                        },
+                        onFailure = { err ->
+                            insertImageAndOptionalOcr(finalPath, null)
+                            snackbar.showSnackbar("图片已插入，但 OCR 失败：${err.message ?: "请检查 OCR 设置"}")
+                        },
+                    )
+                }
+            } finally {
+                ocrRunning = false
+            }
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { maybeUploadToImageHost(media.importImage(uri, settings.compressImages)) }
-            }.onSuccess { path ->
-                if (modeState.value == EditorMode.SOURCE) {
-                    insertTextAtCaret("![图片]($path)")
-                } else {
-                    val index = focusedIndex()
-                    val indent = blocks.getOrNull(index)?.indent ?: 0
-                    insertAfter(index, newBlock(BlockType.IMAGE, indent = indent, mediaPath = path))
-                    insertAfter(focusedIndex(), newBlock(BlockType.PARAGRAPH, indent = indent), focus = true)
-                }
-            }.onFailure {
-                snackbar.showSnackbar("无法插入图片")
+            val bmp = withContext(Dispatchers.IO) { media.decodeUriForCrop(uri, maxSide = 2048) }
+            if (bmp != null) {
+                pendingCropForOcr = false
+                pendingCropUri = uri
+                pendingCropBitmap = bmp
+            } else {
+                runCatching {
+                    withContext(Dispatchers.IO) { media.importImage(uri, settings.compressImages) }
+                }.onSuccess { finishPickedImage(it, runOcr = false) }
+                    .onFailure { snackbar.showSnackbar("无法插入图片") }
             }
         }
+    }
+
+    val ocrImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) { media.decodeUriForCrop(uri, maxSide = 2048) }
+            if (bmp != null) {
+                pendingCropForOcr = true
+                pendingCropUri = uri
+                pendingCropBitmap = bmp
+            } else {
+                runCatching {
+                    withContext(Dispatchers.IO) { media.importImage(uri, settings.compressImages) }
+                }.onSuccess { finishPickedImage(it, runOcr = true) }
+                    .onFailure { snackbar.showSnackbar("无法读取待识别图片") }
+            }
+        }
+    }
+
+    pendingCropBitmap?.let { bmp ->
+        val isOcrMode = pendingCropForOcr
+        val rawUri = pendingCropUri
+        com.davidzhu.wantnote.ui.components.ImageCropDialog(
+            sourceBitmap = bmp,
+            title = if (isOcrMode) "裁剪待识别图片" else "裁剪图片",
+            squareByDefault = false,
+            onUseOriginal = {
+                pendingCropBitmap = null
+                pendingCropUri = null
+                if (rawUri != null) {
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { media.importImage(rawUri, settings.compressImages) }
+                        }.onSuccess { finishPickedImage(it, runOcr = isOcrMode) }
+                            .onFailure { snackbar.showSnackbar("无法导入原图") }
+                    }
+                }
+            },
+            onConfirm = { cropped ->
+                pendingCropBitmap = null
+                pendingCropUri = null
+                scope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) { media.saveBitmap(cropped, quality = 90) }
+                    }.onSuccess { finishPickedImage(it, runOcr = isOcrMode) }
+                        .onFailure { snackbar.showSnackbar("裁剪保存失败") }
+                }
+            },
+            onDismiss = {
+                pendingCropBitmap = null
+                pendingCropUri = null
+            },
+        )
     }
 
     // 0.26.2：实况照片选择器（使用 GetContent 直接调起 VIVO/系统相册原图，保留内嵌 MP4 动态流）
@@ -1321,6 +1431,13 @@ fun EditorScreen(
                 onOutdent = { changeIndent(-1) },
                 onImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onOcr = {
+                    if (ocrRunning) {
+                        scope.launch { snackbar.showSnackbar("正在进行 OCR 识别，请稍候…") }
+                    } else {
+                        ocrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 },
                 onLivePhoto = {
                     livePhotoPicker.launch("image/*")

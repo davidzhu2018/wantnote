@@ -89,20 +89,65 @@ fun AccountSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    var pendingCropUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { media.importImage(uri, compress = true) }
-            }.onSuccess { path ->
-                settingsRepo.update { it.copy(profileAvatarPath = path) }
-                snackbar.showSnackbar("头像已更新")
-            }.onFailure {
-                snackbar.showSnackbar("无法导入头像图片")
+            val bmp = withContext(Dispatchers.IO) { media.decodeUriForCrop(uri, maxSide = 1600) }
+            if (bmp != null) {
+                pendingCropUri = uri
+                pendingCropBitmap = bmp
+            } else {
+                snackbar.showSnackbar("无法读取所选头像图片")
             }
         }
+    }
+
+    pendingCropBitmap?.let { bmp ->
+        com.davidzhu.wantnote.ui.components.ImageCropDialog(
+            sourceBitmap = bmp,
+            title = "裁剪头像",
+            squareByDefault = true,
+            onUseOriginal = {
+                val u = pendingCropUri
+                pendingCropBitmap = null
+                pendingCropUri = null
+                if (u != null) {
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { media.importImage(u, compress = true) }
+                        }.onSuccess { path ->
+                            settingsRepo.update { it.copy(profileAvatarPath = path) }
+                            snackbar.showSnackbar("头像已更新")
+                        }.onFailure {
+                            snackbar.showSnackbar("无法导入头像图片")
+                        }
+                    }
+                }
+            },
+            onConfirm = { cropped ->
+                pendingCropBitmap = null
+                pendingCropUri = null
+                scope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) { media.saveBitmap(cropped, quality = 90) }
+                    }.onSuccess { path ->
+                        settingsRepo.update { it.copy(profileAvatarPath = path) }
+                        snackbar.showSnackbar("头像已裁剪并更新")
+                    }.onFailure {
+                        snackbar.showSnackbar("保存裁剪头像失败")
+                    }
+                }
+            },
+            onDismiss = {
+                pendingCropBitmap = null
+                pendingCropUri = null
+            },
+        )
     }
 
     SettingsSubScaffold(title = "账号管理", onBack = onBack, snackbar = snackbar) { padding ->

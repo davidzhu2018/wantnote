@@ -103,6 +103,24 @@ class MediaStorage(private val context: Context) {
     }
 
     /** 0.24.2：将内存中的图片/二进制字节直接保存到媒体目录（用于网页/微信公众号剪藏图片本地化）。 */
+    /** 0.36.9：从 Uri 解码并按 EXIF 校正方向、缩放到 maxSide，供裁剪弹窗使用。 */
+    fun decodeUriForCrop(uri: Uri, maxSide: Int = 2048): Bitmap? {
+        val raw = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }.getOrNull() ?: return null
+        val rotated = applyExifRotation(uri, raw)
+        val scaled = scaleDown(rotated, maxSide)
+        if (scaled !== rotated) rotated.recycle()
+        return scaled
+    }
+
+    /** 0.36.9：将裁剪后的 Bitmap 压缩为 JPEG 并写入 media/ 目录。 */
+    fun saveBitmap(bitmap: Bitmap, quality: Int = 90): String {
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        return saveBytes(out.toByteArray(), "jpg")
+    }
+
     fun saveBytes(bytes: ByteArray, extension: String): String {
         val (relPath, dest) = createNewMediaFile(extension)
         dest.writeBytes(bytes)

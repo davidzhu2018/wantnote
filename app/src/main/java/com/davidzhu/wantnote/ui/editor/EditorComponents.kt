@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.HorizontalRule
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.MotionPhotosOn
@@ -465,6 +466,7 @@ internal fun OutlineToolbar(
     onIndent: () -> Unit,
     onOutdent: () -> Unit,
     onImage: () -> Unit,
+    onOcr: () -> Unit = {},
     onLivePhoto: () -> Unit = onImage,
     onVideo: () -> Unit,
     onFile: () -> Unit,
@@ -541,6 +543,7 @@ internal fun OutlineToolbar(
         ToolButton("删除线", Icons.Outlined.StrikethroughS, onStrike)
         ToolButton("高亮", Icons.Outlined.Highlight, onHighlight)
         ToolButton("图片", Icons.Outlined.Image, onImage)
+        ToolButton("OCR", Icons.Outlined.DocumentScanner, onOcr)
         ToolButton("实况", Icons.Outlined.MotionPhotosOn, onLivePhoto)
         ToolButton("视频", Icons.Outlined.Videocam, onVideo)
         ToolButton("文件", Icons.Outlined.AttachFile, onFile)

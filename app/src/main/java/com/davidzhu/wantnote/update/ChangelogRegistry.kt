@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.36.9",
+            date = "2026-12-03",
+            items = listOf(
+                "新增图片裁剪功能：内置交互式自由/比例（1:1、4:3、16:9、3:4）与 90° 旋转裁剪弹窗，上传头像与编辑器插入图片均支持裁剪或一键使用原图",
+                "新增「设置 → AI 设置 → OCR 方案设置」：默认使用硅基流动 OCR 模型（DeepSeek-OCR），填入 API Key 即可使用，同时内置阿里云通义千问 VL、智谱 GLM-4V、OpenAI Vision、Google Gemini Vision 与自定义 OpenAI 兼容接口",
+                "笔记详情页点击图片支持全屏双指缩放查看，右上角提供「裁剪」「OCR识别」「删除」「取消全屏」四个快捷按钮，识别结果支持一键复制或写入笔记",
+                "编辑器工具栏新增「OCR」工具：选图并裁剪/原图后自动调用 OCR 识别，将图片与识别文字一并插入编辑器（图片在上，文字内容在下）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.36.8",
             date = "2026-12-03",
             items = listOf(
