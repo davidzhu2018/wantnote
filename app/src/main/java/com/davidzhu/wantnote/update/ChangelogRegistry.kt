@@ -32,6 +32,17 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.0",
+            date = "2026-12-03",
+            items = listOf(
+                "修复图片裁剪界面「取消」「旋转 90°」等按钮在浅色主题下白底白字看不清的问题，统一改用高对比度深色胶囊按钮",
+                "修复硅基流动 OCR 识别异常与重复指令输出问题：默认切换为 Qwen/Qwen2.5-VL-72B-Instruct，并对 DeepSeek-OCR 自动适配官方简洁提示词；新增 OCR 全程进度条与精准错误分类提示（Token 无效、余额不足、模型拒绝、模型不存在、网络超时、退化复读）",
+                "升级笔记详情页图片 OCR 与编辑器 OCR 体验：识别过程展示实时进度条，详情页识别结果弹窗支持二次编辑修正并提供「插入到原文（图片下方）」「复制文字」「另存为新笔记」「退出」四个按钮",
+                "新增「设置 → 编辑器设置 → 工具栏排序」：支持拖拽手柄与上下微调对全部编辑器工具栏按钮自定义排序并一键恢复默认",
+                "编辑器工具栏新增 Markdown GamePad 交互手柄：左侧十字方向键支持光标移动、文本选区、行移动与缩进，右侧支持一键插入 Callout、代码块、数学公式、双链、表格与脚注，且光标进入表格时自动切换为表格行列/对齐控制面板",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.36.9",
             date = "2026-12-03",
             items = listOf(

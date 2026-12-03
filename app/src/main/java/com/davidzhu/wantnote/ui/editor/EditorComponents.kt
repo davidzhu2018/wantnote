@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.MotionPhotosOn
@@ -472,8 +473,12 @@ internal fun OutlineToolbar(
     onFile: () -> Unit,
     multiSelectMode: Boolean = false,
     onToggleMultiSelect: () -> Unit = {},
+    gamePadOpen: Boolean = false,
+    onToggleGamePad: () -> Unit = {},
 ) {
     var showHeadingMenu by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val toolOrder by EditorToolbarOrderStore.observe(ctx).collectAsStateWithLifecycle()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -481,74 +486,76 @@ internal fun OutlineToolbar(
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ToolButton("@", Icons.Outlined.AlternateEmail, onAt)
-        ToolButton("位置", Icons.Outlined.LocationOn, onLocation)
-        Box {
-            ToolButton(
-                label = if (!sourceMode && currentHeadingLevel in 1..6) "H$currentHeadingLevel" else "标题",
-                icon = Icons.Outlined.Title,
-                onClick = { showHeadingMenu = true },
-            )
-            WantDropdownMenu(
-                expanded = showHeadingMenu,
-                onDismissRequest = { showHeadingMenu = false },
-            ) {
-                val levels = listOf(
-                    0 to "正文",
-                    1 to "一级标题 (H1)",
-                    2 to "二级标题 (H2)",
-                    3 to "三级标题 (H3)",
-                    4 to "四级标题 (H4)",
-                    5 to "五级标题 (H5)",
-                    6 to "六级标题 (H6)",
-                )
-                levels.forEach { (lvl, label) ->
-                    WantDropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (!sourceMode && currentHeadingLevel == lvl) "✓ $label" else label,
-                                fontWeight = if (lvl in 1..6) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        onClick = {
-                            showHeadingMenu = false
-                            onSelectHeading(lvl)
-                        },
+        toolOrder.forEach { toolId ->
+            if (sourceMode && !toolId.sourceModeSupported) return@forEach
+            when (toolId) {
+                EditorToolId.GAMEPAD -> ToolButton(if (gamePadOpen) "收起手柄" else "GamePad", Icons.Outlined.SportsEsports, onToggleGamePad)
+                EditorToolId.AT -> ToolButton("@", Icons.Outlined.AlternateEmail, onAt)
+                EditorToolId.LOCATION -> ToolButton("位置", Icons.Outlined.LocationOn, onLocation)
+                EditorToolId.HEADING -> Box {
+                    ToolButton(
+                        label = if (!sourceMode && currentHeadingLevel in 1..6) "H$currentHeadingLevel" else "标题",
+                        icon = Icons.Outlined.Title,
+                        onClick = { showHeadingMenu = true },
                     )
+                    WantDropdownMenu(
+                        expanded = showHeadingMenu,
+                        onDismissRequest = { showHeadingMenu = false },
+                    ) {
+                        val levels = listOf(
+                            0 to "正文",
+                            1 to "一级标题 (H1)",
+                            2 to "二级标题 (H2)",
+                            3 to "三级标题 (H3)",
+                            4 to "四级标题 (H4)",
+                            5 to "五级标题 (H5)",
+                            6 to "六级标题 (H6)",
+                        )
+                        levels.forEach { (lvl, label) ->
+                            WantDropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (!sourceMode && currentHeadingLevel == lvl) "✓ $label" else label,
+                                        fontWeight = if (lvl in 1..6) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    showHeadingMenu = false
+                                    onSelectHeading(lvl)
+                                },
+                            )
+                        }
+                    }
                 }
+                EditorToolId.QUOTE -> WantTextButton(onClick = onQuote, modifier = Modifier.padding(horizontal = 0.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = ">",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text("引用", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                EditorToolId.TABLE -> ToolButton("表格", Icons.Outlined.TableChart, onTable)
+                EditorToolId.TASK -> ToolButton("任务", Icons.Outlined.CheckBox, onAddTask)
+                EditorToolId.ORDERED -> ToolButton("有序", Icons.Outlined.FormatListNumbered, onOrdered)
+                EditorToolId.UNORDERED -> ToolButton("无序", Icons.AutoMirrored.Outlined.FormatListBulleted, onUnordered)
+                EditorToolId.DIVIDER -> ToolButton("分割线", Icons.Outlined.HorizontalRule, onDivider)
+                EditorToolId.FONT_SIZE -> ToolButton("字号$fontLabel", Icons.Outlined.FormatSize, onFontSize)
+                EditorToolId.INDENT -> ToolButton("缩进", Icons.AutoMirrored.Outlined.FormatIndentIncrease, onIndent)
+                EditorToolId.OUTDENT -> ToolButton("反缩进", Icons.AutoMirrored.Outlined.FormatIndentDecrease, onOutdent)
+                EditorToolId.BOLD -> ToolButton("粗", Icons.Outlined.FormatBold, onBold)
+                EditorToolId.ITALIC -> ToolButton("斜", Icons.Outlined.FormatItalic, onItalic)
+                EditorToolId.STRIKE -> ToolButton("删除线", Icons.Outlined.StrikethroughS, onStrike)
+                EditorToolId.HIGHLIGHT -> ToolButton("高亮", Icons.Outlined.Highlight, onHighlight)
+                EditorToolId.IMAGE -> ToolButton("图片", Icons.Outlined.Image, onImage)
+                EditorToolId.OCR -> ToolButton("OCR", Icons.Outlined.DocumentScanner, onOcr)
+                EditorToolId.LIVE_PHOTO -> ToolButton("实况", Icons.Outlined.MotionPhotosOn, onLivePhoto)
+                EditorToolId.VIDEO -> ToolButton("视频", Icons.Outlined.Videocam, onVideo)
+                EditorToolId.FILE -> ToolButton("文件", Icons.Outlined.AttachFile, onFile)
+                EditorToolId.MULTI_SELECT -> ToolButton(if (multiSelectMode) "完成多选" else "多选", Icons.Outlined.SelectAll, onToggleMultiSelect)
             }
-        }
-        WantTextButton(onClick = onQuote, modifier = Modifier.padding(horizontal = 0.dp)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = ">",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("引用", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
-        }
-        if (!sourceMode) {
-            ToolButton("表格", Icons.Outlined.TableChart, onTable)
-            ToolButton("任务", Icons.Outlined.CheckBox, onAddTask)
-            ToolButton("有序", Icons.Outlined.FormatListNumbered, onOrdered)
-            ToolButton("无序", Icons.AutoMirrored.Outlined.FormatListBulleted, onUnordered)
-            ToolButton("分割线", Icons.Outlined.HorizontalRule, onDivider)
-            ToolButton("字号$fontLabel", Icons.Outlined.FormatSize, onFontSize)
-            ToolButton("缩进", Icons.AutoMirrored.Outlined.FormatIndentIncrease, onIndent)
-            ToolButton("反缩进", Icons.AutoMirrored.Outlined.FormatIndentDecrease, onOutdent)
-        }
-        ToolButton("粗", Icons.Outlined.FormatBold, onBold)
-        ToolButton("斜", Icons.Outlined.FormatItalic, onItalic)
-        ToolButton("删除线", Icons.Outlined.StrikethroughS, onStrike)
-        ToolButton("高亮", Icons.Outlined.Highlight, onHighlight)
-        ToolButton("图片", Icons.Outlined.Image, onImage)
-        ToolButton("OCR", Icons.Outlined.DocumentScanner, onOcr)
-        ToolButton("实况", Icons.Outlined.MotionPhotosOn, onLivePhoto)
-        ToolButton("视频", Icons.Outlined.Videocam, onVideo)
-        ToolButton("文件", Icons.Outlined.AttachFile, onFile)
-        if (!sourceMode) {
-            ToolButton(if (multiSelectMode) "完成多选" else "多选", Icons.Outlined.SelectAll, onToggleMultiSelect)
         }
     }
 }

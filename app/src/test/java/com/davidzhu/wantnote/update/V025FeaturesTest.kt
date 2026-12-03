@@ -1382,7 +1382,7 @@ class V025FeaturesTest {
         val defaultCfg = com.davidzhu.wantnote.ai.OcrConfig()
         assertEquals(com.davidzhu.wantnote.ai.OcrProviderPreset.SILICONFLOW, defaultCfg.provider)
         assertEquals("https://api.siliconflow.cn/v1/chat/completions", defaultCfg.resolvedEndpoint())
-        assertEquals("deepseek-ai/DeepSeek-OCR", defaultCfg.resolvedModel())
+        assertEquals("Qwen/Qwen2.5-VL-72B-Instruct", defaultCfg.resolvedModel())
         assertEquals(false, defaultCfg.isConfigured())
 
         val configured = defaultCfg.copy(apiKey = "sk-test-123")
@@ -1406,5 +1406,29 @@ class V025FeaturesTest {
         val fakeResp = """{"choices":[{"message":{"content":"```markdown\n识别标题\n正文内容\n```"}}]}"""
         val extracted = com.davidzhu.wantnote.ai.OcrService.extractChatCompletionText(fakeResp)
         assertEquals("识别标题\n正文内容", extracted)
+    }
+
+    @Test
+    fun v0370_ocrErrorClassification_deepseekPromptAdaptation_andToolbarOrderCodec() {
+        // 1. DeepSeek-OCR 自动使用官方简洁指令，避免长中文指令触发复读死循环
+        assertEquals("<image>\nFree OCR.", com.davidzhu.wantnote.ai.OcrService.resolvePromptForModel("deepseek-ai/DeepSeek-OCR", "很长的中文指令"))
+        assertEquals("自定义指令", com.davidzhu.wantnote.ai.OcrService.resolvePromptForModel("Qwen/Qwen2.5-VL-72B-Instruct", "自定义指令"))
+
+        // 2. 退化复读死循环检测
+        val degenerate = "不要包含任何强调的图片。不要包含任何强调的图片。不要包含任何强调的图片。不要包含任何强调的图片。"
+        assertTrue(com.davidzhu.wantnote.ai.OcrService.isDegenerateOutput(degenerate))
+        assertEquals(false, com.davidzhu.wantnote.ai.OcrService.isDegenerateOutput("第一行标题\n第二行正文内容"))
+
+        // 3. OCR 错误分类提示
+        assertTrue(com.davidzhu.wantnote.ai.OcrService.classifyHttpError(401, """{"error":{"message":"Invalid API key"}}""", "m").contains("Token 不正确"))
+        assertTrue(com.davidzhu.wantnote.ai.OcrService.classifyHttpError(402, """{"message":"Insufficient balance"}""", "m").contains("余额"))
+        assertTrue(com.davidzhu.wantnote.ai.OcrService.classifyHttpError(400, """{"error":{"message":"content_filter triggered"}}""", "m").contains("模型拒绝"))
+
+        // 4. 工具栏排序序列化与自动补齐新增工具
+        val custom = listOf(com.davidzhu.wantnote.ui.editor.EditorToolId.OCR, com.davidzhu.wantnote.ui.editor.EditorToolId.GAMEPAD)
+        val restored = com.davidzhu.wantnote.ui.editor.EditorToolId.fromStorageList(com.davidzhu.wantnote.ui.editor.EditorToolId.toStorageList(custom))
+        assertEquals(com.davidzhu.wantnote.ui.editor.EditorToolId.OCR, restored[0])
+        assertEquals(com.davidzhu.wantnote.ui.editor.EditorToolId.GAMEPAD, restored[1])
+        assertEquals(com.davidzhu.wantnote.ui.editor.EditorToolId.entries.size, restored.size)
     }
 }

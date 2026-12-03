@@ -5,6 +5,8 @@ import android.graphics.Matrix
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +27,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -135,29 +139,25 @@ fun ImageCropDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                WantTextButton(onClick = onDismiss) {
-                    Text("取消", color = Color.White)
-                }
+                CropPillButton(label = "取消", onClick = onDismiss)
                 Text(
                     text = title,
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (onUseOriginal != null) {
-                        WantTextButton(onClick = onUseOriginal) {
-                            Text("原图", color = Color(0xFFB8C4D4))
-                        }
+                        CropPillButton(label = "原图", onClick = onUseOriginal)
                     }
-                    WantTextButton(
+                    CropPillButton(
+                        label = "完成",
+                        primary = true,
                         onClick = {
                             val cropped = cropBitmapNormalized(displayBitmap, left, top, right, bottom)
                             onConfirm(cropped)
                         },
-                    ) {
-                        Text("完成", color = Color(0xFF4DA3FF), fontWeight = FontWeight.Bold)
-                    }
+                    )
                 }
             }
 
@@ -301,24 +301,26 @@ fun ImageCropDialog(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     CropAspect.entries.forEach { asp ->
-                        WantFilterChip(
-                            selected = selectedAspect == asp,
+                        CropPillButton(
+                            label = asp.label,
+                            primary = selectedAspect == asp,
                             onClick = { applyAspect(asp) },
-                            label = { Text(asp.label) },
                         )
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
                 ) {
-                    WantTextButton(onClick = { rotationDeg = (rotationDeg + 90) % 360 }) {
-                        Text("旋转 90°", color = Color.White)
-                    }
-                    WantTextButton(
+                    CropPillButton(
+                        label = "旋转 90°",
+                        onClick = { rotationDeg = (rotationDeg + 90) % 360 },
+                    )
+                    CropPillButton(
+                        label = "重置",
                         onClick = {
                             rotationDeg = 0
                             selectedAspect = if (squareByDefault) CropAspect.SQUARE else CropAspect.FREE
@@ -328,9 +330,7 @@ fun ImageCropDialog(
                             bottom = 0.92f
                             if (squareByDefault) applyAspect(CropAspect.SQUARE)
                         },
-                    ) {
-                        Text("重置", color = Color(0xFFB8C4D4))
-                    }
+                    )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
             }
@@ -368,4 +368,33 @@ internal fun cropBitmapNormalized(
     val w = ((r - l) * source.width).toInt().coerceIn(1, source.width - x)
     val h = ((b - t) * source.height).toInt().coerceIn(1, source.height - y)
     return Bitmap.createBitmap(source, x, y, w, h)
+}
+
+@Composable
+private fun CropPillButton(
+    label: String,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (primary) Color(0xFF2563EB) else Color(0xFF2C2C34))
+            .border(
+                width = 0.8.dp,
+                color = if (primary) Color(0xFF60A5FA) else Color(0xFF4B4B57),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (primary) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
 }

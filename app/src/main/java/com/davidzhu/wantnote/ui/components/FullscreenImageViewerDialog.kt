@@ -57,6 +57,8 @@ import top.yukonga.miuix.kmp.basic.Text
 fun FullscreenImageViewerDialog(
     imagePath: String,
     ocrBusy: Boolean = false,
+    ocrProgress: Float = 0f,
+    ocrStage: String = "",
     onCrop: (Bitmap) -> Unit,
     onOcr: () -> Unit,
     onDelete: () -> Unit,
@@ -145,18 +147,36 @@ fun FullscreenImageViewerDialog(
             }
 
             if (ocrBusy) {
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 28.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xEE18181D))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    WantCircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("正在调用 OCR 识别图片文字…", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = ocrStage.ifBlank { "正在识别图片文字…" },
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            text = "${(ocrProgress.coerceIn(0f, 1f) * 100).toInt()}%",
+                            color = Color(0xFF60A5FA),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    WantLinearProgressIndicator(
+                        progress = { ocrProgress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

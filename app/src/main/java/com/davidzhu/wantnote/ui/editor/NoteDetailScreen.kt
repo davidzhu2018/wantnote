@@ -106,7 +106,11 @@ fun NoteDetailScreen(
     var cropSourcePath by remember { mutableStateOf<String?>(null) }
     var cropSourceBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var ocrBusy by remember { mutableStateOf(false) }
+    var ocrProgress by remember { mutableStateOf(0f) }
+    var ocrStage by remember { mutableStateOf("") }
+    var ocrSourceImagePath by remember { mutableStateOf<String?>(null) }
     var ocrResultText by remember { mutableStateOf<String?>(null) }
+    var ocrErrorText by remember { mutableStateOf<String?>(null) }
     var deleteConfirmImagePath by remember { mutableStateOf<String?>(null) }
     val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
     val editorFont = LocalEditorFontFamily.current
@@ -425,6 +429,8 @@ fun NoteDetailScreen(
         com.davidzhu.wantnote.ui.components.FullscreenImageViewerDialog(
             imagePath = imgPath,
             ocrBusy = ocrBusy,
+            ocrProgress = ocrProgress,
+            ocrStage = ocrStage,
             onCrop = { bmp ->
                 cropSourcePath = imgPath
                 cropSourceBitmap = bmp
@@ -432,12 +438,25 @@ fun NoteDetailScreen(
             onOcr = {
                 if (ocrBusy) return@FullscreenImageViewerDialog
                 ocrBusy = true
+                ocrProgress = 0.08f
+                ocrStage = "正在准备 OCR 识别…"
+                ocrSourceImagePath = imgPath
                 scope.launch {
-                    val res = com.davidzhu.wantnote.ai.OcrService.recognize(context, media, imgPath)
+                    val res = com.davidzhu.wantnote.ai.OcrService.recognize(
+                        context = context,
+                        media = media,
+                        imagePath = imgPath,
+                        onProgress = { pVal, st ->
+                            ocrProgress = pVal
+                            ocrStage = st
+                        },
+                    )
                     ocrBusy = false
+                    ocrProgress = 0f
+                    ocrStage = ""
                     res.fold(
                         onSuccess = { text -> ocrResultText = text },
-                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "OCR 识别失败") },
+                        onFailure = { err -> ocrErrorText = err.message ?: "【OCR 识别失败】请检查网络或 OCR 方案配置" },
                     )
                 }
             },
@@ -529,44 +548,100 @@ fun NoteDetailScreen(
         )
     }
 
-    ocrResultText?.let { recognized ->
+    ocrErrorText?.let { errMsg ->
         com.davidzhu.wantnote.ui.components.WantAlertDialog(
-            onDismissRequest = { ocrResultText = null },
-            title = { Text("OCR 识别结果") },
+            onDismissRequest = { ocrErrorText = null },
+            title = { Text("OCR 识别失败") },
             text = {
                 Text(
-                    text = recognized,
+                    text = errMsg,
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
                 )
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WantTextButton(
-                        onClick = {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("OCR识别结果", recognized))
-                            ocrResultText = null
-                            scope.launch { snackbar.showSnackbar("已复制识别结果") }
-                        },
-                    ) { Text("复制") }
-                    WantTextButton(
+                WantTextButton(onClick = { ocrErrorText = null }) { Text("知道了") }
+            },
+        )
+    }
+
+    ocrResultText?.let { recognized ->
+        var editableText by remember(recognized) { mutableStateOf(recognized) }
+        com.davidzhu.wantnote.ui.components.WantAlertDialog(
+            onDismissRequest = { ocrResultText = null },
+            title = { Text("OCR 识别结果（可编辑修正）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.davidzhu.wantnote.ui.components.WantTextField(
+                        value = editableText,
+                        onValueChange = { editableText = it },
+                        label = "识别文字（可直接修改错误字词）",
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        minLines = 5,
+                        maxLines = 12,
+                    )
+                    com.davidzhu.wantnote.ui.components.WantButton(
                         onClick = {
                             val currentNote = noteRow
+                            val targetImg = ocrSourceImagePath
+                            val finalText = editableText.trim()
                             ocrResultText = null
-                            if (currentNote != null) {
+                            if (currentNote != null && finalText.isNotBlank()) {
                                 scope.launch {
-                                    val appended = if (content.isBlank()) recognized else "$content\n\n$recognized"
-                                    repository.saveMarkdown(currentNote.id, currentNote.title, appended)
+                                    val updated = if (!targetImg.isNullOrBlank()) {
+                                        val escaped = Regex.escape(targetImg)
+                                        val imgMatch = Regex("""!\[[^\]]*\]\($escaped\)""").find(content)
+                                        if (imgMatch != null) {
+                                            val insertPos = imgMatch.range.last + 1
+                                            content.substring(0, insertPos) + "\n\n" + finalText + content.substring(insertPos)
+                                        } else {
+                                            if (content.isBlank()) finalText else "$content\n\n$finalText"
+                                        }
+                                    } else {
+                                        if (content.isBlank()) finalText else "$content\n\n$finalText"
+                                    }
+                                    repository.saveMarkdown(currentNote.id, currentNote.title, updated)
                                     fullscreenImagePath = null
-                                    snackbar.showSnackbar("已追加识别文字到笔记")
+                                    snackbar.showSnackbar("已将识别文字插入到图片下方")
                                 }
                             }
                         },
-                    ) { Text("写入笔记") }
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("插入到原文（图片下方）") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WantTextButton(
+                            onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("OCR识别结果", editableText))
+                                scope.launch { snackbar.showSnackbar("已复制文字") }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("复制文字") }
+                        WantTextButton(
+                            onClick = {
+                                val finalText = editableText.trim()
+                                ocrResultText = null
+                                if (finalText.isNotBlank()) {
+                                    scope.launch {
+                                        val titleLine = finalText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(36) ?: "OCR 识别笔记"
+                                        val created = repository.createBlank()
+                                        repository.saveMarkdown(created.id, titleLine, finalText)
+                                        fullscreenImagePath = null
+                                        snackbar.showSnackbar("已另存为新笔记：$titleLine")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("另存为新笔记") }
+                    }
                 }
             },
-            dismissButton = {
-                WantTextButton(onClick = { ocrResultText = null }) { Text("关闭") }
+            confirmButton = {
+                WantTextButton(onClick = { ocrResultText = null }) { Text("退出") }
             },
         )
     }

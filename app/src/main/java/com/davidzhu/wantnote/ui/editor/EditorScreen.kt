@@ -1106,6 +1106,10 @@ fun EditorScreen(
     var pendingCropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pendingCropForOcr by remember { mutableStateOf(false) }
     var ocrRunning by remember { mutableStateOf(false) }
+    var ocrProgress by remember { mutableStateOf(0f) }
+    var ocrStage by remember { mutableStateOf("") }
+    var ocrErrorDialog by remember { mutableStateOf<String?>(null) }
+    var gamePadOpen by remember { mutableStateOf(false) }
 
     fun insertImageAndOptionalOcr(path: String, ocrText: String?) {
         if (modeState.value == EditorMode.SOURCE) {
@@ -1136,13 +1140,25 @@ fun EditorScreen(
 
     fun finishPickedImage(localRel: String, runOcr: Boolean) {
         scope.launch {
-            if (runOcr) ocrRunning = true
+            if (runOcr) {
+                ocrRunning = true
+                ocrProgress = 0.05f
+                ocrStage = "正在保存图片…"
+            }
             try {
                 val finalPath = withContext(Dispatchers.IO) { maybeUploadToImageHost(localRel) }
                 if (!runOcr) {
                     insertImageAndOptionalOcr(finalPath, null)
                 } else {
-                    val ocrRes = com.davidzhu.wantnote.ai.OcrService.recognize(context, media, finalPath)
+                    val ocrRes = com.davidzhu.wantnote.ai.OcrService.recognize(
+                        context = context,
+                        media = media,
+                        imagePath = finalPath,
+                        onProgress = { pVal, st ->
+                            ocrProgress = pVal
+                            ocrStage = st
+                        },
+                    )
                     ocrRes.fold(
                         onSuccess = { text ->
                             insertImageAndOptionalOcr(finalPath, text)
@@ -1150,12 +1166,14 @@ fun EditorScreen(
                         },
                         onFailure = { err ->
                             insertImageAndOptionalOcr(finalPath, null)
-                            snackbar.showSnackbar("图片已插入，但 OCR 失败：${err.message ?: "请检查 OCR 设置"}")
+                            ocrErrorDialog = "图片已插入编辑器，但 OCR 识别失败：\n\n${err.message ?: "请检查 OCR 方案设置"}"
                         },
                     )
                 }
             } finally {
                 ocrRunning = false
+                ocrProgress = 0f
+                ocrStage = ""
             }
         }
     }
@@ -1230,6 +1248,43 @@ fun EditorScreen(
             onDismiss = {
                 pendingCropBitmap = null
                 pendingCropUri = null
+            },
+        )
+    }
+
+    if (ocrRunning) {
+        WantAlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在进行 OCR 识别") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${ocrStage.ifBlank { "正在识别图片文字…" }} (${(ocrProgress.coerceIn(0f, 1f) * 100).toInt()}%)",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator(
+                        progress = { ocrProgress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    ocrErrorDialog?.let { errMsg ->
+        WantAlertDialog(
+            onDismissRequest = { ocrErrorDialog = null },
+            title = { Text("OCR 识别失败") },
+            text = {
+                Text(
+                    text = errMsg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            },
+            confirmButton = {
+                WantTextButton(onClick = { ocrErrorDialog = null }) { Text("知道了") }
             },
         )
     }
@@ -1407,53 +1462,207 @@ fun EditorScreen(
             )
         },
         bottomBar = {
-            OutlineToolbar(
-                fontLabel = currentFontLabel,
-                sourceMode = mode == EditorMode.SOURCE,
-                currentHeadingLevel = blocks.getOrNull(focusedIndex())
-                    ?.takeIf { it.blockType == BlockType.HEADING }
-                    ?.headingLevel ?: 0,
-                onAt = { showLinkPicker = true },
-                onLocation = { showLocationPicker = true },
-                onQuote = { insertQuote() },
-                onAddTask = { addTypedBlock(BlockType.TASK) },
-                onOrdered = { addTypedBlock(BlockType.ORDERED) },
-                onUnordered = { addTypedBlock(BlockType.UNORDERED) },
-                onSelectHeading = { level -> setHeadingLevel(level) },
-                onTable = { addTypedBlock(BlockType.TABLE) },
-                onDivider = { addTypedBlock(BlockType.DIVIDER) },
-                onFontSize = { cycleFontSize() },
-                onBold = { wrapFocused("**") },
-                onItalic = { wrapFocused("*") },
-                onStrike = { wrapFocused("~~") },
-                onHighlight = { wrapFocused("==") },
-                onIndent = { changeIndent(1) },
-                onOutdent = { changeIndent(-1) },
-                onImage = {
-                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onOcr = {
-                    if (ocrRunning) {
-                        scope.launch { snackbar.showSnackbar("正在进行 OCR 识别，请稍候…") }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlineToolbar(
+                    fontLabel = currentFontLabel,
+                    sourceMode = mode == EditorMode.SOURCE,
+                    currentHeadingLevel = blocks.getOrNull(focusedIndex())
+                        ?.takeIf { it.blockType == BlockType.HEADING }
+                        ?.headingLevel ?: 0,
+                    onAt = { showLinkPicker = true },
+                    onLocation = { showLocationPicker = true },
+                    onQuote = { insertQuote() },
+                    onAddTask = { addTypedBlock(BlockType.TASK) },
+                    onOrdered = { addTypedBlock(BlockType.ORDERED) },
+                    onUnordered = { addTypedBlock(BlockType.UNORDERED) },
+                    onSelectHeading = { level -> setHeadingLevel(level) },
+                    onTable = { addTypedBlock(BlockType.TABLE) },
+                    onDivider = { addTypedBlock(BlockType.DIVIDER) },
+                    onFontSize = { cycleFontSize() },
+                    onBold = { wrapFocused("**") },
+                    onItalic = { wrapFocused("*") },
+                    onStrike = { wrapFocused("~~") },
+                    onHighlight = { wrapFocused("==") },
+                    onIndent = { changeIndent(1) },
+                    onOutdent = { changeIndent(-1) },
+                    onImage = {
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onOcr = {
+                        if (ocrRunning) {
+                            scope.launch { snackbar.showSnackbar("正在进行 OCR 识别，请稍候…") }
+                        } else {
+                            ocrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    },
+                    onLivePhoto = {
+                        livePhotoPicker.launch("image/*")
+                    },
+                    onVideo = {
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    },
+                    onFile = {
+                        filePicker.launch(arrayOf("*/*"))
+                    },
+                    multiSelectMode = multiSelectMode,
+                    onToggleMultiSelect = {
+                        multiSelectMode = !multiSelectMode
+                        if (!multiSelectMode) selectedBlockIds = emptySet()
+                    },
+                    gamePadOpen = gamePadOpen,
+                    onToggleGamePad = { gamePadOpen = !gamePadOpen },
+                )
+                if (gamePadOpen) {
+                    val curFocusedIdx = focusedIndex()
+                    val curBlock = blocks.getOrNull(curFocusedIdx)
+                    val inTableMode = if (mode == EditorMode.SOURCE) {
+                        val txt = sourceText.text
+                        val pos = sourceText.selection.start.coerceIn(0, txt.length)
+                        val lineStart = txt.lastIndexOf('\n', (pos - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+                        val lineEnd = txt.indexOf('\n', pos).let { if (it < 0) txt.length else it }
+                        txt.substring(lineStart, lineEnd).trimStart().startsWith("|")
                     } else {
-                        ocrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        curBlock?.blockType == BlockType.TABLE
                     }
-                },
-                onLivePhoto = {
-                    livePhotoPicker.launch("image/*")
-                },
-                onVideo = {
-                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                },
-                onFile = {
-                    filePicker.launch(arrayOf("*/*"))
-                },
-                multiSelectMode = multiSelectMode,
-                onToggleMultiSelect = {
-                    multiSelectMode = !multiSelectMode
-                    if (!multiSelectMode) selectedBlockIds = emptySet()
-                },
-            )
+
+                    fun moveBlockOrLine(delta: Int) {
+                        if (mode == EditorMode.SOURCE) {
+                            val lines = sourceText.text.split('\n').toMutableList()
+                            if (lines.size <= 1) return
+                            val pos = sourceText.selection.start.coerceIn(0, sourceText.text.length)
+                            val lineIdx = sourceText.text.substring(0, pos).count { it == '\n' }
+                            val target = (lineIdx + delta).coerceIn(0, lines.lastIndex)
+                            if (target == lineIdx) return
+                            val moved = lines.removeAt(lineIdx)
+                            lines.add(target, moved)
+                            val joined = lines.joinToString("\n")
+                            val newOffset = lines.take(target).sumOf { it.length + 1 }.coerceIn(0, joined.length)
+                            sourceText = TextFieldValue(joined, TextRange(newOffset))
+                        } else {
+                            val idx = focusedIndex()
+                            val target = (idx + delta).coerceIn(0, blocks.lastIndex)
+                            if (idx in blocks.indices && target != idx) {
+                                val mutable = blocks.toMutableList()
+                                val moved = mutable.removeAt(idx)
+                                mutable.add(target, moved)
+                                updateBlocks(mutable)
+                                focusedId = moved.id
+                            }
+                        }
+                    }
+
+                    fun insertBlockSnippet(snippet: String, blockType: BlockType = BlockType.PARAGRAPH) {
+                        if (mode == EditorMode.SOURCE) {
+                            insertTextAtCaret(snippet)
+                        } else {
+                            val idx = focusedIndex()
+                            val indent = blocks.getOrNull(idx)?.indent ?: 0
+                            insertAfter(idx, newBlock(blockType, text = snippet, indent = indent), focus = true)
+                        }
+                    }
+
+                    MarkdownGamePadPanel(
+                        inTableMode = inTableMode,
+                        onDpad = { dpadMode, dir ->
+                            if (dpadMode == GamePadDpadMode.LINE_MOVE) {
+                                when (dir) {
+                                    GamePadDirection.UP -> moveBlockOrLine(-1)
+                                    GamePadDirection.DOWN -> moveBlockOrLine(1)
+                                    GamePadDirection.LEFT -> changeIndent(-1)
+                                    GamePadDirection.RIGHT -> changeIndent(1)
+                                }
+                            } else if (mode == EditorMode.SOURCE) {
+                                val txt = sourceText.text
+                                val start = sourceText.selection.start.coerceIn(0, txt.length)
+                                val end = sourceText.selection.end.coerceIn(0, txt.length)
+                                val nextEnd = when (dir) {
+                                    GamePadDirection.LEFT -> (end - 1).coerceAtLeast(0)
+                                    GamePadDirection.RIGHT -> (end + 1).coerceAtMost(txt.length)
+                                    GamePadDirection.UP -> txt.lastIndexOf('\n', (end - 2).coerceAtLeast(0)).let { if (it < 0) 0 else it }
+                                    GamePadDirection.DOWN -> txt.indexOf('\n', (end + 1).coerceAtMost(txt.length)).let { if (it < 0) txt.length else it }
+                                }
+                                sourceText = if (dpadMode == GamePadDpadMode.SELECT) {
+                                    TextFieldValue(txt, TextRange(start, nextEnd))
+                                } else {
+                                    TextFieldValue(txt, TextRange(nextEnd))
+                                }
+                            } else {
+                                val idx = focusedIndex()
+                                val target = when (dir) {
+                                    GamePadDirection.UP, GamePadDirection.LEFT -> (idx - 1).coerceAtLeast(0)
+                                    GamePadDirection.DOWN, GamePadDirection.RIGHT -> (idx + 1).coerceAtMost(blocks.lastIndex)
+                                }
+                                blocks.getOrNull(target)?.let { focusedId = it.id }
+                            }
+                        },
+                        onInsertCallout = { insertBlockSnippet("> [!note] 提示\n> ", BlockType.QUOTE) },
+                        onInsertCodeBlock = { insertBlockSnippet("```\n\n```", BlockType.CODE) },
+                        onInsertMathBlock = { insertBlockSnippet("$$\n\n$$", BlockType.PARAGRAPH) },
+                        onInsertEmbedLink = { showLinkPicker = true },
+                        onInsertTable = {
+                            if (mode == EditorMode.SOURCE) {
+                                insertTextAtCaret("| 列1 | 列2 |\n| --- | --- |\n|  |  |")
+                            } else {
+                                addTypedBlock(BlockType.TABLE)
+                            }
+                        },
+                        onInsertFootnote = { insertTextAtCaret("[^1]") },
+                        onMoveLineUp = { moveBlockOrLine(-1) },
+                        onMoveLineDown = { moveBlockOrLine(1) },
+                        onIndent = { changeIndent(1) },
+                        onOutdent = { changeIndent(-1) },
+                        onTableAction = { action ->
+                            val rawTable = if (mode == EditorMode.SOURCE) sourceText.text else curBlock?.text.orEmpty()
+                            val rows = rawTable.lines().filter { it.trim().startsWith("|") }.toMutableList()
+                            if (rows.size >= 2) {
+                                fun splitCols(r: String): MutableList<String> =
+                                    r.trim().trim('|').split('|').map { it.trim() }.toMutableList()
+                                fun joinCols(cols: List<String>): String = "| ${cols.joinToString(" | ")} |"
+                                val colCount = splitCols(rows[0]).size.coerceAtLeast(1)
+                                when (action) {
+                                    GamePadTableAction.ADD_ROW -> rows.add(joinCols(List(colCount) { "" }))
+                                    GamePadTableAction.ADD_COL -> {
+                                        for (i in rows.indices) {
+                                            val cols = splitCols(rows[i])
+                                            cols.add(if (i == 1) "---" else if (i == 0) "新列" else "")
+                                            rows[i] = joinCols(cols)
+                                        }
+                                    }
+                                    GamePadTableAction.DELETE_ROW -> if (rows.size > 2) rows.removeAt(rows.lastIndex)
+                                    GamePadTableAction.DELETE_COL -> if (colCount > 1) {
+                                        for (i in rows.indices) {
+                                            val cols = splitCols(rows[i])
+                                            if (cols.size > 1) cols.removeAt(cols.lastIndex)
+                                            rows[i] = joinCols(cols)
+                                        }
+                                    }
+                                    GamePadTableAction.DUPLICATE_ROW -> if (rows.size > 2) rows.add(rows.last())
+                                    GamePadTableAction.ALIGN_LEFT -> rows[1] = joinCols(List(colCount) { ":---" })
+                                    GamePadTableAction.ALIGN_CENTER -> rows[1] = joinCols(List(colCount) { ":---:" })
+                                    GamePadTableAction.ALIGN_RIGHT -> rows[1] = joinCols(List(colCount) { "---:" })
+                                    GamePadTableAction.MOVE_ROW_UP -> if (rows.size > 3) {
+                                        val last = rows.removeAt(rows.lastIndex)
+                                        rows.add(rows.lastIndex, last)
+                                    }
+                                    GamePadTableAction.MOVE_ROW_DOWN -> if (rows.size > 3) {
+                                        val r = rows.removeAt(2)
+                                        rows.add(r)
+                                    }
+                                }
+                                val updatedTable = rows.joinToString("\n")
+                                if (mode == EditorMode.SOURCE) {
+                                    sourceText = TextFieldValue(updatedTable, TextRange(updatedTable.length))
+                                } else if (curFocusedIdx in blocks.indices && curBlock != null) {
+                                    val mutable = blocks.toMutableList()
+                                    mutable[curFocusedIdx] = curBlock.copy(text = updatedTable)
+                                    updateBlocks(mutable)
+                                }
+                            }
+                        },
+                        onClose = { gamePadOpen = false },
+                    )
+                }
+            }
         },
     ) { padding ->
         val selectionColors = TextSelectionColors(

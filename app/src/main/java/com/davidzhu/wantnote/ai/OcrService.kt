@@ -31,13 +31,14 @@ enum class OcrProviderPreset(
 ) {
     SILICONFLOW(
         label = "硅基流动（默认）",
-        subtitle = "DeepSeek-OCR / Qwen2.5-VL，国内直连速度快",
+        subtitle = "Qwen2.5-VL / DeepSeek-OCR，国内直连速度快、中英文识别稳",
         defaultEndpoint = "https://api.siliconflow.cn/v1/chat/completions",
-        defaultModel = "deepseek-ai/DeepSeek-OCR",
+        defaultModel = "Qwen/Qwen2.5-VL-72B-Instruct",
         suggestedModels = listOf(
-            "deepseek-ai/DeepSeek-OCR",
             "Qwen/Qwen2.5-VL-72B-Instruct",
+            "Qwen/Qwen2.5-VL-32B-Instruct",
             "Pro/Qwen/Qwen2.5-VL-7B-Instruct",
+            "deepseek-ai/DeepSeek-OCR",
         ),
     ),
     DASHSCOPE(
@@ -178,25 +179,32 @@ object OcrService {
         media: MediaStorage,
         imagePath: String,
         configOverride: OcrConfig? = null,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            onProgress(0.08f, "正在校验 OCR 配置…")
             val cfg = configOverride ?: OcrSettingsStore.load(context)
-            require(cfg.apiKey.trim().isNotBlank()) {
-                "请先在「设置 → AI 设置 → OCR 方案设置」填入 API Key"
+            if (cfg.apiKey.trim().isBlank()) {
+                throw IllegalStateException("【未配置 Token】请先在「设置 → AI 设置 → OCR 方案设置」填入 API Key")
             }
             val endpoint = normalizeChatEndpoint(cfg.resolvedEndpoint())
             val model = cfg.resolvedModel()
-            require(endpoint.isNotBlank() && model.isNotBlank()) {
-                "请先完善 OCR 接口地址与模型名称"
+            if (endpoint.isBlank() || model.isBlank()) {
+                throw IllegalStateException("【配置不完整】请先完善 OCR 接口地址与模型名称")
             }
 
+            onProgress(0.22f, "正在读取并优化图片尺寸…")
             val jpegBytes = loadCompressedJpegBytes(media, imagePath)
-                ?: throw IllegalStateException("无法读取图片内容，请确认图片存在或网络正常")
+                ?: throw IllegalStateException("【图片读取失败】无法读取图片内容，请确认图片存在或网络正常")
             val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
 
+            // 0.37.0：DeepSeek-OCR 是专用 OCR 模型，使用长中文指令会触发复读死循环，需自动适配官方简洁指令
+            val effectivePrompt = resolvePromptForModel(model, cfg.prompt)
+
+            onProgress(0.45f, "正在上传图片至 ${cfg.provider.label}…")
             val payload = buildVisionRequestPayload(
                 model = model,
-                prompt = cfg.prompt.ifBlank { OcrConfig.DEFAULT_OCR_PROMPT },
+                prompt = effectivePrompt,
                 imageDataUrl = dataUrl,
             )
 
@@ -207,24 +215,83 @@ object OcrService {
                 .header("Accept", "application/json")
                 .build()
 
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val hint = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message")
-                            ?: JSONObject(body).optString("message")
-                    }.getOrNull().orEmpty()
-                    throw IllegalStateException(
-                        "OCR 识别失败（HTTP ${resp.code}）${if (hint.isNotBlank()) "：$hint" else ""}",
-                    )
+            onProgress(0.68f, "等待模型 $model 识别文字…")
+            try {
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(classifyHttpError(resp.code, body, model))
+                    }
+                    onProgress(0.92f, "正在整理识别结果…")
+                    val text = extractChatCompletionText(body)
+                    if (text.isBlank()) {
+                        throw IllegalStateException("【无法识别】模型未从图片中提取到任何文字，请确认图片清晰或包含可读文字")
+                    }
+                    if (isDegenerateOutput(text)) {
+                        throw IllegalStateException(
+                            "【模型输出异常】当前模型（$model）返回了重复指令/无效内容，建议在「AI 设置 → OCR 方案设置」切换为 Qwen/Qwen2.5-VL-72B-Instruct 后重试",
+                        )
+                    }
+                    onProgress(1f, "识别完成")
+                    text
                 }
-                val text = extractChatCompletionText(body)
-                if (text.isBlank()) {
-                    throw IllegalStateException("未从图片中识别到有效文字内容")
-                }
-                text
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                throw IllegalStateException("【网络超时】连接 OCR 接口超时，请检查网络或代理设置")
+            } catch (e: java.io.IOException) {
+                throw IllegalStateException("【网络错误】无法连接 OCR 服务：${e.message ?: "请检查网络"}")
             }
         }
+    }
+
+    internal fun resolvePromptForModel(model: String, userPrompt: String): String {
+        val lower = model.lowercase()
+        if ("deepseek-ocr" in lower) {
+            return "<image>\nFree OCR."
+        }
+        return userPrompt.ifBlank { OcrConfig.DEFAULT_OCR_PROMPT }
+    }
+
+    internal fun classifyHttpError(code: Int, body: String, model: String): String {
+        val rawHint = runCatching {
+            val root = JSONObject(body)
+            root.optJSONObject("error")?.optString("message")
+                ?.ifBlank { root.optString("message") }
+                ?: root.optString("message")
+        }.getOrNull().orEmpty().trim()
+        val lower = rawHint.lowercase()
+        val detail = if (rawHint.isNotBlank()) "（${rawHint.take(120)}）" else ""
+        return when {
+            code == 401 || "invalid api key" in lower || "invalid_api_key" in lower || "unauthorized" in lower ->
+                "【Token 不正确】API Key 无效或已过期，请检查 OCR 方案设置$detail"
+            code == 402 || "insufficient" in lower || "balance" in lower || "quota" in lower || "credit" in lower ->
+                "【余额或额度不足】账户余额不足或免费额度已用完$detail"
+            code == 403 ->
+                "【模型/接口拒绝访问】当前 Token 无权限访问模型「$model」$detail"
+            code == 404 || "model_not_found" in lower || "does not exist" in lower ->
+                "【模型不存在】平台未找到模型「$model」，请在 OCR 设置中更换模型$detail"
+            code == 429 || "rate limit" in lower ->
+                "【请求过于频繁】触发平台限流，请稍后再试$detail"
+            code == 400 && ("safety" in lower || "policy" in lower || "content_filter" in lower || "refuse" in lower) ->
+                "【模型拒绝识别】图片或请求被平台内容安全策略拦截$detail"
+            code == 400 ->
+                "【请求参数错误 (HTTP 400)】当前模型「$model」可能不支持图片输入或格式不兼容$detail"
+            code in 500..599 ->
+                "【服务商异常 (HTTP $code)】OCR 平台暂时不可用，请稍后重试$detail"
+            else ->
+                "【OCR 识别失败 (HTTP $code)】$detail"
+        }
+    }
+
+    /** 0.37.0：检测模型退化复读死循环（如连续重复相同短句 ≥ 3 次）。 */
+    internal fun isDegenerateOutput(text: String): Boolean {
+        val sentences = text.split('。', '\n', '!', '！')
+            .map { it.trim() }
+            .filter { it.length >= 6 }
+        if (sentences.size < 4) return false
+        val freq = sentences.groupingBy { it }.eachCount()
+        return freq.values.any { it >= 3 }
     }
 
     private fun loadCompressedJpegBytes(media: MediaStorage, path: String): ByteArray? {
@@ -292,6 +359,7 @@ object OcrService {
         return JSONObject().apply {
             put("model", model)
             put("temperature", 0.1)
+            put("max_tokens", 4096)
             put("messages", JSONArray().apply { put(msg) })
         }.toString()
     }

@@ -2,7 +2,29 @@ package com.davidzhu.wantnote.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -149,6 +171,150 @@ fun EditorSettingsScreen(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
+
+            Spacer(modifier = Modifier.height(28.dp))
+            val savedOrder by com.davidzhu.wantnote.ui.editor.EditorToolbarOrderStore.observe(context).collectAsStateWithLifecycle()
+            var localOrder by remember(savedOrder) { mutableStateOf(savedOrder) }
+            var draggingIndex by remember { mutableIntStateOf(-1) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionTitle("工具栏排序")
+                com.davidzhu.wantnote.ui.components.WantTextButton(
+                    onClick = {
+                        com.davidzhu.wantnote.ui.editor.EditorToolbarOrderStore.reset(context)
+                    },
+                ) { Text("恢复默认") }
+            }
+            Text(
+                "按住右侧手柄上下拖拽（或点击上下箭头）即可调整编辑器工具栏按钮的排列顺序，改动实时生效。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                localOrder.forEachIndexed { index, tool ->
+                    val isDragging = draggingIndex == index
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                scaleX = if (isDragging) 1.02f else 1f
+                                scaleY = if (isDragging) 1.02f else 1f
+                            }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isDragging) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            )
+                            .border(
+                                width = 0.8.dp,
+                                color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${index + 1}.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                        Text(
+                            text = tool.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (index > 0) {
+                                    val mutable = localOrder.toMutableList()
+                                    val item = mutable.removeAt(index)
+                                    mutable.add(index - 1, item)
+                                    localOrder = mutable
+                                    com.davidzhu.wantnote.ui.editor.EditorToolbarOrderStore.save(context, mutable)
+                                }
+                            },
+                            enabled = index > 0,
+                        ) {
+                            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上移")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (index < localOrder.lastIndex) {
+                                    val mutable = localOrder.toMutableList()
+                                    val item = mutable.removeAt(index)
+                                    mutable.add(index + 1, item)
+                                    localOrder = mutable
+                                    com.davidzhu.wantnote.ui.editor.EditorToolbarOrderStore.save(context, mutable)
+                                }
+                            },
+                            enabled = index < localOrder.lastIndex,
+                        ) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下移")
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.DragHandle,
+                            contentDescription = "拖拽排序",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .pointerInput(tool.storageKey) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingIndex = localOrder.indexOf(tool)
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragEnd = {
+                                            draggingIndex = -1
+                                            dragOffsetY = 0f
+                                            com.davidzhu.wantnote.ui.editor.EditorToolbarOrderStore.save(context, localOrder)
+                                        },
+                                        onDragCancel = {
+                                            draggingIndex = -1
+                                            dragOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                            val rowHeightPx = 132f
+                                            val curIdx = draggingIndex
+                                            if (curIdx >= 0) {
+                                                if (dragOffsetY > rowHeightPx && curIdx < localOrder.lastIndex) {
+                                                    val mutable = localOrder.toMutableList()
+                                                    val moved = mutable.removeAt(curIdx)
+                                                    mutable.add(curIdx + 1, moved)
+                                                    localOrder = mutable
+                                                    draggingIndex = curIdx + 1
+                                                    dragOffsetY -= rowHeightPx
+                                                } else if (dragOffsetY < -rowHeightPx && curIdx > 0) {
+                                                    val mutable = localOrder.toMutableList()
+                                                    val moved = mutable.removeAt(curIdx)
+                                                    mutable.add(curIdx - 1, moved)
+                                                    localOrder = mutable
+                                                    draggingIndex = curIdx - 1
+                                                    dragOffsetY += rowHeightPx
+                                                }
+                                            }
+                                        },
+                                    )
+                                },
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
