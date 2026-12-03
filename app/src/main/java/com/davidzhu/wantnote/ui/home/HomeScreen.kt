@@ -161,6 +161,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var menuNote by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var aiIllustrationTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
@@ -877,6 +878,83 @@ fun HomeScreen(
         )
     }
 
+    aiIllustrationTarget?.let { target ->
+        val srcTitle = SearchText.displayTitle(target.note)
+        val noteTextForPrompt = remember(target.note.id, target.note.updatedAt) {
+            buildString {
+                if (target.note.title.isNotBlank()) appendLine(target.note.title.trim())
+                target.blocks.forEach { b ->
+                    if (b.text.isNotBlank()) appendLine(b.text.trim())
+                }
+            }.trim().ifBlank { srcTitle }
+        }
+        suspend fun persistCardImage(gen: com.davidzhu.wantnote.ai.GeneratedImageResult): String {
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val localRel = mediaStorage.saveBytes(gen.bytes, gen.extension)
+                val hostCfg = com.davidzhu.wantnote.imagehost.ImageHostConfigStore.load(context)
+                if (hostCfg.noteAttachmentTarget == com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST &&
+                    imageHost.isReady(hostCfg)
+                ) {
+                    val file = mediaStorage.fileFor(localRel)
+                    val up = imageHost.uploadFile(file, configOverride = hostCfg)
+                    up.getOrNull()?.takeIf { it.isNotBlank() }?.also {
+                        mediaStorage.deleteRelative(localRel)
+                    } ?: localRel
+                } else {
+                    localRel
+                }
+            }
+        }
+        com.davidzhu.wantnote.ui.components.AiImageGenerateDialog(
+            mode = com.davidzhu.wantnote.ui.components.AiImageDialogMode.CARD_ILLUSTRATION,
+            initialPrompt = noteTextForPrompt,
+            noteTitleHint = srcTitle,
+            onDismiss = { aiIllustrationTarget = null },
+            onInsertAtTop = { gen ->
+                scope.launch {
+                    val finalPath = persistCardImage(gen)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val cur = repository.loadContent(target.note)
+                        val updated = if (cur.isBlank()) "![AI插图]($finalPath)\n" else "![AI插图]($finalPath)\n\n$cur"
+                        repository.saveMarkdown(target.note.id, target.note.title, updated)
+                    }
+                    aiIllustrationTarget = null
+                    snackbar.showSnackbar("已将插图插入到「$srcTitle」文首")
+                }
+            },
+            onInsertAtBottom = { gen ->
+                scope.launch {
+                    val finalPath = persistCardImage(gen)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val cur = repository.loadContent(target.note)
+                        val updated = if (cur.isBlank()) "![AI插图]($finalPath)\n" else "${cur.trimEnd()}\n\n![AI插图]($finalPath)\n"
+                        repository.saveMarkdown(target.note.id, target.note.title, updated)
+                    }
+                    aiIllustrationTarget = null
+                    snackbar.showSnackbar("已将插图插入到「$srcTitle」文尾")
+                }
+            },
+            onSaveAsNewNote = { gen ->
+                scope.launch {
+                    val finalPath = persistCardImage(gen)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val created = repository.createBlank()
+                        repository.saveMarkdown(
+                            noteId = created.id,
+                            title = "${srcTitle} · AI插图",
+                            contentMarkdown = "![AI插图]($finalPath)\n",
+                        )
+                    }
+                    aiIllustrationTarget = null
+                    snackbar.showSnackbar("已将插图保存为新笔记")
+                }
+            },
+            onSavedToGallery = { path ->
+                scope.launch { snackbar.showSnackbar("已保存到本地：$path") }
+            },
+        )
+    }
+
     menuNote?.let { target ->
         WantAlertDialog(
             onDismissRequest = { if (!busy) menuNote = null },
@@ -940,6 +1018,10 @@ fun HomeScreen(
                     HomeMenuAction("附件来源：${attInfo.state.label}", enabled = !busy) {
                         menuNote = null
                         attachmentSourceNote = target
+                    }
+                    HomeMenuAction("AI 生成插图", enabled = !busy) {
+                        menuNote = null
+                        aiIllustrationTarget = target
                     }
                     HomeMenuAction("AI 总结", enabled = !busy) {
                         val id = target.note.id

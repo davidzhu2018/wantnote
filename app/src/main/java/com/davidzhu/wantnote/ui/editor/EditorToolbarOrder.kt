@@ -32,6 +32,7 @@ enum class EditorToolId(
     HIGHLIGHT("highlight", "高亮", true),
     IMAGE("image", "图片", true),
     OCR("ocr", "OCR识别", true),
+    AI_IMAGE("ai_image", "AI生图", true),
     LIVE_PHOTO("live_photo", "实况照片", true),
     VIDEO("video", "视频", true),
     FILE("file", "文件", true),

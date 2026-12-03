@@ -79,6 +79,7 @@ private enum class AiSettingsPage(val title: String) {
     CAPABILITIES("AI能力选择"),
     SPEECH_TO_TEXT("语音转录提供商配置"),
     OCR("OCR方案设置"),
+    IMAGE_GEN("图像生成模型设置"),
 }
 
 @Composable
@@ -204,6 +205,16 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = AiSettingsPage.OCR },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    val imgGenCfg by com.davidzhu.wantnote.ai.ImageGenSettingsStore.observe(context).collectAsStateWithLifecycle()
+                    val imgConfiguredCount = imgGenCfg.configuredProviders().size
+                    AiMenuRow(
+                        title = "图像生成模型设置",
+                        subtitle = "${imgGenCfg.activeProvider.shortLabel} · ${imgGenCfg.resolvedModel()}${if (imgConfiguredCount > 0) "（已配 $imgConfiguredCount 个厂商）" else "（未填 Key）"}",
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = AiSettingsPage.IMAGE_GEN },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     Text(
@@ -445,6 +456,13 @@ fun AiSettingsScreen(onBack: () -> Unit) {
 
             AiSettingsPage.OCR -> {
                 OcrSettingsPage(
+                    padding = padding,
+                    snackbar = snackbar,
+                )
+            }
+
+            AiSettingsPage.IMAGE_GEN -> {
+                ImageGenSettingsPage(
                     padding = padding,
                     snackbar = snackbar,
                 )

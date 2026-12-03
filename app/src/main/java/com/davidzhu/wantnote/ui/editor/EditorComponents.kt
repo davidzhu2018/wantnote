@@ -468,6 +468,7 @@ internal fun OutlineToolbar(
     onOutdent: () -> Unit,
     onImage: () -> Unit,
     onOcr: () -> Unit = {},
+    onAiImage: () -> Unit = {},
     onLivePhoto: () -> Unit = onImage,
     onVideo: () -> Unit,
     onFile: () -> Unit,
@@ -551,6 +552,7 @@ internal fun OutlineToolbar(
                 EditorToolId.HIGHLIGHT -> ToolButton("高亮", Icons.Outlined.Highlight, onHighlight)
                 EditorToolId.IMAGE -> ToolButton("图片", Icons.Outlined.Image, onImage)
                 EditorToolId.OCR -> ToolButton("OCR", Icons.Outlined.DocumentScanner, onOcr)
+                EditorToolId.AI_IMAGE -> ToolButton("AI生图", Icons.Outlined.AutoAwesome, onAiImage)
                 EditorToolId.LIVE_PHOTO -> ToolButton("实况", Icons.Outlined.MotionPhotosOn, onLivePhoto)
                 EditorToolId.VIDEO -> ToolButton("视频", Icons.Outlined.Videocam, onVideo)
                 EditorToolId.FILE -> ToolButton("文件", Icons.Outlined.AttachFile, onFile)

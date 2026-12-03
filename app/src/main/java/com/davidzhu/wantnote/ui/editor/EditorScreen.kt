@@ -1110,6 +1110,76 @@ fun EditorScreen(
     var ocrStage by remember { mutableStateOf("") }
     var ocrErrorDialog by remember { mutableStateOf<String?>(null) }
     var gamePadOpen by remember { mutableStateOf(false) }
+    var showAiImageDialog by remember { mutableStateOf(false) }
+    var aiImageInitialPrompt by remember { mutableStateOf("") }
+
+    fun handleGeneratedEditorImage(position: Int, gen: com.davidzhu.wantnote.ai.GeneratedImageResult) {
+        scope.launch {
+            val finalPath = withContext(Dispatchers.IO) {
+                val localRel = media.saveBytes(gen.bytes, gen.extension)
+                maybeUploadToImageHost(localRel)
+            }
+            if (modeState.value == EditorMode.SOURCE) {
+                val md = "![AI插图]($finalPath)"
+                when (position) {
+                    0 -> {
+                        val cur = sourceText.text
+                        val next = if (cur.isBlank()) "$md\n" else "$md\n\n$cur"
+                        sourceText = TextFieldValue(next, TextRange(md.length))
+                    }
+                    1 -> {
+                        val cur = sourceText.text
+                        val next = if (cur.isBlank()) "$md\n" else "${cur.trimEnd()}\n\n$md\n"
+                        sourceText = TextFieldValue(next, TextRange(next.length))
+                    }
+                    else -> insertTextAtCaret(md)
+                }
+            } else {
+                val imgBlock = newBlock(BlockType.IMAGE, indent = 0, mediaPath = finalPath)
+                when (position) {
+                    0 -> {
+                        val nextList = listOf(imgBlock) + blocks
+                        updateBlocks(nextList)
+                    }
+                    1 -> {
+                        val nextList = blocks + imgBlock + newBlock(BlockType.PARAGRAPH, indent = 0)
+                        updateBlocks(nextList)
+                    }
+                    else -> {
+                        val idx = focusedIndex()
+                        val indent = blocks.getOrNull(idx)?.indent ?: 0
+                        insertAfter(idx, newBlock(BlockType.IMAGE, indent = indent, mediaPath = finalPath))
+                        insertAfter(focusedIndex(), newBlock(BlockType.PARAGRAPH, indent = indent), focus = true)
+                    }
+                }
+            }
+            showAiImageDialog = false
+            val label = when (position) {
+                0 -> "已插入到文首"
+                1 -> "已插入到文尾"
+                else -> "已插入到当前光标处"
+            }
+            snackbar.showSnackbar(label)
+        }
+    }
+
+    fun saveGeneratedEditorImageAsNewNote(gen: com.davidzhu.wantnote.ai.GeneratedImageResult) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val localRel = media.saveBytes(gen.bytes, gen.extension)
+                val finalPath = maybeUploadToImageHost(localRel)
+                val created = repository.createBlank()
+                val baseTitle = titleState.value.trim().ifBlank { "AI 插图" }
+                repository.saveMarkdown(
+                    noteId = created.id,
+                    title = "${baseTitle} · AI插图",
+                    contentMarkdown = "![AI插图]($finalPath)\n",
+                )
+            }
+            showAiImageDialog = false
+            snackbar.showSnackbar("已保存为新笔记")
+        }
+    }
 
     fun insertImageAndOptionalOcr(path: String, ocrText: String?) {
         if (modeState.value == EditorMode.SOURCE) {
@@ -1269,6 +1339,19 @@ fun EditorScreen(
                 }
             },
             confirmButton = {},
+        )
+    }
+
+    if (showAiImageDialog) {
+        com.davidzhu.wantnote.ui.components.AiImageGenerateDialog(
+            mode = com.davidzhu.wantnote.ui.components.AiImageDialogMode.EDITOR_TOOL,
+            initialPrompt = aiImageInitialPrompt,
+            noteTitleHint = titleState.value.trim(),
+            onDismiss = { showAiImageDialog = false },
+            onInsertAtTop = { gen -> handleGeneratedEditorImage(0, gen) },
+            onInsertAtBottom = { gen -> handleGeneratedEditorImage(1, gen) },
+            onInsertAtCursor = { gen -> handleGeneratedEditorImage(2, gen) },
+            onSaveAsNewNote = { gen -> saveGeneratedEditorImageAsNewNote(gen) },
         )
     }
 
@@ -1494,6 +1577,10 @@ fun EditorScreen(
                         } else {
                             ocrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
+                    },
+                    onAiImage = {
+                        aiImageInitialPrompt = ""
+                        showAiImageDialog = true
                     },
                     onLivePhoto = {
                         livePhotoPicker.launch("image/*")
@@ -1833,6 +1920,25 @@ fun EditorScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
                                         .clickable(enabled = hasSel) { copySelectedLines() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                                Text(
+                                    text = "AI生图",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hasSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (hasSel) 0.72f else 0.3f))
+                                        .clickable(enabled = hasSel) {
+                                            val selectedText = blocks
+                                                .filter { it.id in selectedBlockIds }
+                                                .mapNotNull { b -> b.text.trim().takeIf { it.isNotBlank() } }
+                                                .joinToString("\n")
+                                            aiImageInitialPrompt = selectedText
+                                            multiSelectMode = false
+                                            selectedBlockIds = emptySet()
+                                            showAiImageDialog = true
+                                        }
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                                 Text(

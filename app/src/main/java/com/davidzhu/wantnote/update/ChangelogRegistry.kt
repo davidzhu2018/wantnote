@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.2",
+            date = "2026-12-03",
+            items = listOf(
+                "AI 设置新增「图像生成模型设置」，内置硅基流动、豆包（火山方舟）、千问/通义万相、智谱 CogView、OpenAI 及自定义兼容接口，仅需填入 API Key（本机 Keystore AES-256-GCM 加密存储），内置日系治愈手账插画默认提示词并附免责声明",
+                "首页卡片长按菜单新增「AI 生成插图」，支持实时生成进度条、图片预览，以及「插入到文首」「插入到文尾」「保存到本地」「保存成笔记」「重新生成」「取消」六项快捷操作",
+                "编辑器工具栏新增「AI生图」工具（同步支持拖拽排序），可自由设置提示词、图片比例、艺术风格并切换多个已配置生图厂商与模型，生成预览后支持「插入到文首」「插入到文尾」「插入到当前光标处」「保存成新笔记」「重新生成」「取消」",
+                "编辑器多选模式操作栏新增「AI生图」入口，支持选中多段笔记文本一键带入提示词生成插图",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.1",
             date = "2026-12-03",
             items = listOf(
