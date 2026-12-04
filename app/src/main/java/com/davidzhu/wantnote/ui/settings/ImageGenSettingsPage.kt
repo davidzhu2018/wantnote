@@ -33,10 +33,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.ai.CardIllustrationStyle
 import com.davidzhu.wantnote.ai.ImageGenAspectRatio
 import com.davidzhu.wantnote.ai.ImageGenConfig
 import com.davidzhu.wantnote.ai.ImageGenProviderPreset
 import com.davidzhu.wantnote.ai.ImageGenProviderProfile
+import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenSettingsStore
 import com.davidzhu.wantnote.ui.components.WantButton
 import com.davidzhu.wantnote.ui.components.WantFilterChip
@@ -48,7 +50,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 0.37.2：设置 → AI 设置 → 图像生成模型设置页面。
+ * 0.37.3：设置 → AI 设置 → 图像生成模型设置页面（含连通性检查、已验证状态追踪、双内置插图风格与免责声明）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,38 +76,93 @@ internal fun ImageGenSettingsPage(
     }
     var defaultPrompt by remember(saved.defaultPrompt) { mutableStateOf(saved.defaultPrompt) }
     var defaultRatio by remember(saved.defaultAspectRatio) { mutableStateOf(saved.defaultAspectRatio) }
+    var defaultCardStyle by remember(saved.defaultCardStyle) { mutableStateOf(saved.defaultCardStyle) }
 
-    fun mergeCurrentEditor(): ImageGenConfig {
-        val updatedProfile = ImageGenProviderProfile(
-            apiKey = apiKey.trim(),
-            model = model.trim(),
-            customEndpoint = customEndpoint.trim(),
+    var testing by remember { mutableStateOf(false) }
+    var testStatus by remember(editingProvider) { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    fun buildProfileForCurrent(verifiedOverride: Boolean? = null): ImageGenProviderProfile {
+        val prev = workingConfig.profileOf(editingProvider)
+        val trimmedKey = apiKey.trim()
+        val trimmedModel = model.trim()
+        val trimmedEndpoint = customEndpoint.trim()
+        val changed = trimmedKey != prev.apiKey.trim() ||
+            trimmedModel != prev.model.trim() ||
+            trimmedEndpoint != prev.customEndpoint.trim()
+        val verified = verifiedOverride ?: (prev.verified && !changed && trimmedKey.isNotBlank())
+        return ImageGenProviderProfile(
+            apiKey = trimmedKey,
+            model = trimmedModel,
+            customEndpoint = trimmedEndpoint,
+            verified = verified,
         )
+    }
+
+    fun mergeCurrentEditor(verifiedOverride: Boolean? = null): ImageGenConfig {
         return workingConfig
-            .withProfile(editingProvider, updatedProfile)
+            .withProfile(editingProvider, buildProfileForCurrent(verifiedOverride))
             .copy(
                 activeProvider = editingProvider,
                 defaultPrompt = defaultPrompt.trim().ifBlank { ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT },
                 defaultAspectRatio = defaultRatio,
+                defaultCardStyle = defaultCardStyle,
             )
     }
 
     fun switchProvider(target: ImageGenProviderPreset) {
-        // 先保留当前正在编辑厂商的改动到 workingConfig
-        val updated = workingConfig.withProfile(
-            editingProvider,
-            ImageGenProviderProfile(
-                apiKey = apiKey.trim(),
-                model = model.trim(),
-                customEndpoint = customEndpoint.trim(),
-            ),
-        )
+        val updated = workingConfig.withProfile(editingProvider, buildProfileForCurrent())
         workingConfig = updated
         editingProvider = target
         val p = updated.profileOf(target)
         apiKey = p.apiKey
         model = p.model.ifBlank { target.defaultModel }
         customEndpoint = p.customEndpoint
+        testStatus = null
+    }
+
+    fun runConnectivityCheck(saveFirst: Boolean) {
+        if (testing) return
+        val draft = mergeCurrentEditor(verifiedOverride = false)
+        if (editingProvider == ImageGenProviderPreset.CUSTOM && draft.resolvedEndpoint(editingProvider).isBlank()) {
+            scope.launch { snackbar.showSnackbar("自定义接口请填写完整的生图接口地址") }
+            return
+        }
+        if (saveFirst) {
+            ImageGenSettingsStore.save(context, draft)
+            workingConfig = draft
+        }
+        if (draft.resolvedApiKey(editingProvider).isBlank()) {
+            testStatus = false to "请先填入 ${editingProvider.shortLabel} 的 API Key 再进行连通性测试"
+            scope.launch { snackbar.showSnackbar("配置已保存，请填入 API Key 后测试连通性") }
+            return
+        }
+        testing = true
+        testStatus = null
+        scope.launch {
+            val res = ImageGenService.testConnectivity(draft, editingProvider)
+            testing = false
+            res.fold(
+                onSuccess = { msg ->
+                    val verifiedCfg = draft.withProfile(
+                        editingProvider,
+                        draft.profileOf(editingProvider).copy(verified = true),
+                    )
+                    ImageGenSettingsStore.save(context, verifiedCfg)
+                    workingConfig = verifiedCfg
+                    testStatus = true to msg
+                    snackbar.showSnackbar("连通性测试通过，已在生图界面启用 ${editingProvider.shortLabel}")
+                },
+                onFailure = { err ->
+                    val m = err.message ?: "连通性测试失败"
+                    if (saveFirst) {
+                        ImageGenSettingsStore.save(context, draft)
+                        workingConfig = draft
+                    }
+                    testStatus = false to m
+                    snackbar.showSnackbar("连通性测试失败：$m")
+                },
+            )
+        }
     }
 
     Column(
@@ -145,7 +202,7 @@ internal fun ImageGenSettingsPage(
 
         // 提供商选择
         Text(
-            text = "选择图像生成提供商（可为多个厂商分别填入 Key，生图时自由切换）",
+            text = "选择图像生成提供商（通过连通性测试后才会出现在 AI 生图界面）",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -155,15 +212,12 @@ internal fun ImageGenSettingsPage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ImageGenProviderPreset.entries.forEach { preset ->
-                val configured = workingConfig.isProviderConfigured(preset) ||
-                    (preset == editingProvider && apiKey.trim().isNotBlank())
+                val verified = workingConfig.isProviderVerified(preset)
                 WantFilterChip(
                     selected = editingProvider == preset,
                     onClick = { switchProvider(preset) },
                     label = {
-                        Text(
-                            if (configured) "${preset.shortLabel} ✓" else preset.shortLabel,
-                        )
+                        Text(if (verified) "${preset.shortLabel} ✓" else preset.shortLabel)
                     },
                 )
             }
@@ -183,18 +237,30 @@ internal fun ImageGenSettingsPage(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = editingProvider.label,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = editingProvider.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val isVerifiedNow = workingConfig.isProviderVerified(editingProvider) &&
+                    apiKey.trim() == workingConfig.profileOf(editingProvider).apiKey.trim()
+                Text(
+                    text = if (isVerifiedNow) "✓ 已通过连通性测试" else "未通过连通性测试",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isVerifiedNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 text = editingProvider.subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            // API Key（仅需填入 Key 即可使用）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -207,14 +273,13 @@ internal fun ImageGenSettingsPage(
             }
             WantTextField(
                 value = apiKey,
-                onValueChange = { apiKey = it },
+                onValueChange = { apiKey = it; testStatus = null },
                 placeholder = "填入 ${editingProvider.shortLabel} 的 API Key 即可开箱使用",
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 模型选择
             Text("生图模型", style = MaterialTheme.typography.labelLarge)
             if (editingProvider.suggestedModels.isNotEmpty()) {
                 Row(
@@ -226,7 +291,7 @@ internal fun ImageGenSettingsPage(
                     editingProvider.suggestedModels.forEach { candidate ->
                         WantFilterChip(
                             selected = model.trim() == candidate,
-                            onClick = { model = candidate },
+                            onClick = { model = candidate; testStatus = null },
                             label = { Text(candidate) },
                         )
                     }
@@ -234,13 +299,12 @@ internal fun ImageGenSettingsPage(
             }
             WantTextField(
                 value = model,
-                onValueChange = { model = it },
+                onValueChange = { model = it; testStatus = null },
                 placeholder = editingProvider.defaultModel.ifBlank { "例如：flux-schnell / dall-e-3" },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 接口地址（预设可留空使用默认，自定义必填）
             Text(
                 text = if (editingProvider == ImageGenProviderPreset.CUSTOM) {
                     "接口地址（必填，OpenAI /images/generations 兼容）"
@@ -251,12 +315,67 @@ internal fun ImageGenSettingsPage(
             )
             WantTextField(
                 value = customEndpoint,
-                onValueChange = { customEndpoint = it },
+                onValueChange = { customEndpoint = it; testStatus = null },
                 placeholder = editingProvider.defaultEndpoint.ifBlank { "https://your-host/v1/images/generations" },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            testStatus?.let { (ok, msg) ->
+                Text(
+                    text = if (ok) "✓ $msg" else "✗ $msg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WantButton(
+                    onClick = { runConnectivityCheck(saveFirst = true) },
+                    enabled = !testing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (testing) "测试中…" else "保存并测试连通性")
+                }
+                WantTextButton(
+                    onClick = { runConnectivityCheck(saveFirst = false) },
+                    enabled = !testing,
+                ) {
+                    Text("测试连通性")
+                }
+            }
         }
+
+        // 默认插图风格（内置两套风格）
+        Text(
+            text = "默认 AI 生成插图风格（两套内置风格，生图时可随时切换）",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CardIllustrationStyle.entries.forEach { st ->
+                WantFilterChip(
+                    selected = defaultCardStyle == st,
+                    onClick = { defaultCardStyle = st },
+                    label = { Text(st.label) },
+                )
+            }
+        }
+        Text(
+            text = if (defaultCardStyle == CardIllustrationStyle.GENERAL) {
+                "通用风格提示词：${ImageGenConfig.DEFAULT_GENERAL_ILLUSTRATION_PROMPT}（会自动附带笔记正文）"
+            } else {
+                "日系漫画插图提示词可在下方自定义编辑（会自动附带笔记正文）。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         // 默认图片比例
         Text(
@@ -278,21 +397,21 @@ internal fun ImageGenSettingsPage(
             }
         }
 
-        // 默认插图提示词
+        // 日系漫画插图提示词编辑
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "默认插图提示词（卡片 AI 生成插图使用）",
+                text = "「日系漫画插图」提示词",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             WantTextButton(
                 onClick = {
                     defaultPrompt = ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT
-                    scope.launch { snackbar.showSnackbar("已恢复默认治愈手账插画提示词") }
+                    scope.launch { snackbar.showSnackbar("已恢复默认「日系漫画插图」提示词") }
                 },
             ) {
                 Text("恢复默认")
@@ -306,24 +425,18 @@ internal fun ImageGenSettingsPage(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // 保存按钮
         WantButton(
             onClick = {
                 val merged = mergeCurrentEditor()
-                if (editingProvider == ImageGenProviderPreset.CUSTOM && merged.resolvedEndpoint(editingProvider).isBlank()) {
-                    scope.launch { snackbar.showSnackbar("自定义接口请填写完整的生图接口地址") }
-                    return@WantButton
-                }
                 ImageGenSettingsStore.save(context, merged)
                 workingConfig = merged
                 scope.launch {
-                    val count = merged.configuredProviders().size
-                    snackbar.showSnackbar("已保存生图设置（当前默认：${merged.activeProvider.shortLabel}，已配置 $count 个厂商）")
+                    snackbar.showSnackbar("已保存风格与提示词设置")
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("保存图像生成设置")
+            Text("保存风格与通用偏好")
         }
 
         Spacer(modifier = Modifier.height(18.dp))

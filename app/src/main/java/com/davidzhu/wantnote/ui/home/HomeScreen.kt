@@ -1021,7 +1021,11 @@ fun HomeScreen(
                     }
                     HomeMenuAction("AI 生成插图", enabled = !busy) {
                         menuNote = null
-                        aiIllustrationTarget = target
+                        if (!settings.aiEnableImageGen) {
+                            scope.launch { snackbar.showSnackbar("当前AI生图能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                        } else {
+                            aiIllustrationTarget = target
+                        }
                     }
                     HomeMenuAction("AI 总结", enabled = !busy) {
                         val id = target.note.id

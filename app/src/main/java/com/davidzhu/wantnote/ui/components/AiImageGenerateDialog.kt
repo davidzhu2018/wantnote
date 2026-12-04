@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.ai.CardIllustrationStyle
 import com.davidzhu.wantnote.ai.GeneratedImageResult
 import com.davidzhu.wantnote.ai.ImageGenAspectRatio
 import com.davidzhu.wantnote.ai.ImageGenProviderPreset
@@ -50,15 +50,17 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class AiImageDialogMode {
-    /** 首页卡片长按「AI 生成插图」：直接用默认提示词 + 笔记内容自动生成 */
+    /** 首页卡片长按「AI 生成插图」：内置「日系漫画插图」「通用风格」双风格，始终附带笔记全文 */
     CARD_ILLUSTRATION,
 
-    /** 编辑器工具栏 / 多选块「AI 生图」：可配置提示词、比例、风格、提供商与模型 */
+    /** 编辑器工具栏 / 多选块「AI 生图」：可配置提示词、比例、风格与已验证提供商 */
     EDITOR_TOOL,
 }
 
 /**
- * 0.37.2：通用 AI 生图弹窗（兼容首页卡片插图与编辑器 AI 生图两种模式）。
+ * 0.37.3：通用 AI 生图弹窗。
+ * - 仅展示已通过连通性测试的提供商；
+ * - 卡片插图模式提供「日系漫画插图」与「通用风格」两套内置风格，无论选择哪种风格均将笔记正文作为提示词发给 AI。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -77,22 +79,22 @@ fun AiImageGenerateDialog(
     val scope = rememberCoroutineScope()
     val config by ImageGenSettingsStore.observe(context).collectAsStateWithLifecycle()
 
-    val configuredList = remember(config) { config.configuredProviders() }
-    var selectedProvider by remember(config.activeProvider) { mutableStateOf(config.activeProvider) }
+    // 0.37.3：只展示已通过连通性测试的提供商
+    val verifiedList = remember(config) { config.verifiedProviders() }
+    val initialProvider = remember(verifiedList, config.activeProvider) {
+        when {
+            config.activeProvider in verifiedList -> config.activeProvider
+            else -> verifiedList.firstOrNull()
+        }
+    }
+    var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
     var selectedModel by remember(selectedProvider, config) {
-        mutableStateOf(config.resolvedModel(selectedProvider))
+        mutableStateOf(selectedProvider?.let { config.resolvedModel(it) }.orEmpty())
     }
     var promptText by remember(initialPrompt) { mutableStateOf(initialPrompt) }
     var selectedRatio by remember(config.defaultAspectRatio) { mutableStateOf(config.defaultAspectRatio) }
-    var selectedStyle by remember(mode) {
-        mutableStateOf(
-            if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
-                ImageGenStylePreset.DEFAULT_JOURNAL
-            } else {
-                ImageGenStylePreset.DEFAULT_JOURNAL
-            },
-        )
-    }
+    var selectedCardStyle by remember(config.defaultCardStyle) { mutableStateOf(config.defaultCardStyle) }
+    var selectedEditorStyle by remember { mutableStateOf(ImageGenStylePreset.JAPANESE_COMIC) }
 
     var generating by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -102,8 +104,22 @@ fun AiImageGenerateDialog(
     var savingGallery by remember { mutableStateOf(false) }
     var galleryTip by remember { mutableStateOf<String?>(null) }
 
+    fun effectiveStyle(): ImageGenStylePreset = if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
+        when (selectedCardStyle) {
+            CardIllustrationStyle.JAPANESE_COMIC -> ImageGenStylePreset.JAPANESE_COMIC
+            CardIllustrationStyle.GENERAL -> ImageGenStylePreset.GENERAL
+        }
+    } else {
+        selectedEditorStyle
+    }
+
     fun triggerGenerate() {
         if (generating) return
+        val prov = selectedProvider
+        if (prov == null || verifiedList.isEmpty()) {
+            errorMsg = "暂无已通过连通性测试的生图提供商，请先前往「设置 → AI 设置 → 图像生成模型设置」配置 API Key 并完成连通性测试。"
+            return
+        }
         generating = true
         progress = 0.05f
         stage = "正在准备生图请求…"
@@ -113,10 +129,10 @@ fun AiImageGenerateDialog(
             val res = ImageGenService.generate(
                 context = context,
                 userContent = promptText,
-                providerOverride = selectedProvider,
+                providerOverride = prov,
                 modelOverride = selectedModel,
                 aspectRatio = selectedRatio,
-                style = selectedStyle,
+                style = effectiveStyle(),
                 onProgress = { p, s ->
                     progress = p
                     stage = s
@@ -132,13 +148,6 @@ fun AiImageGenerateDialog(
                     errorMsg = err.message ?: "生成失败，请检查「设置 → AI 设置 → 图像生成模型设置」"
                 },
             )
-        }
-    }
-
-    // 卡片长按「AI 生成插图」模式自动立即开始生成
-    LaunchedEffect(mode) {
-        if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
-            triggerGenerate()
         }
     }
 
@@ -170,7 +179,12 @@ fun AiImageGenerateDialog(
                     )
                     val sub = buildString {
                         if (noteTitleHint.isNotBlank()) append("「$noteTitleHint」 · ")
-                        append("${selectedProvider.shortLabel} / ${selectedModel.ifBlank { selectedProvider.defaultModel }}")
+                        val prov = selectedProvider
+                        if (prov != null) {
+                            append("${prov.shortLabel} / ${selectedModel.ifBlank { prov.defaultModel }}")
+                        } else {
+                            append("尚未配置已通过测试的提供商")
+                        }
                     }
                     Text(
                         text = sub,
@@ -194,8 +208,108 @@ fun AiImageGenerateDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 编辑器模式：配置面板（提示词、比例、风格、多提供商切换）
-                if (mode == AiImageDialogMode.EDITOR_TOOL) {
+                // 未通过连通性测试的空状态提示
+                if (verifiedList.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "暂无可用的图像生成提供商",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = "请先前往「设置 → AI 设置 → 图像生成模型设置」填入 API Key 并点击「保存并测试连通性」。仅展示通过连通性测试的提供商。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                } else {
+                    // 仅展示已通过连通性测试的提供商（≥1 个时展示，≥2 个可自由切换）
+                    Text(
+                        text = if (verifiedList.size >= 2) {
+                            "生图提供商（已通过连通性测试：${verifiedList.size} 个）"
+                        } else {
+                            "当前生图提供商（已通过连通性测试）"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        verifiedList.forEach { prov ->
+                            WantFilterChip(
+                                selected = selectedProvider == prov,
+                                onClick = {
+                                    if (!generating) {
+                                        selectedProvider = prov
+                                        selectedModel = config.resolvedModel(prov)
+                                    }
+                                },
+                                label = { Text("${prov.shortLabel} ✓") },
+                            )
+                        }
+                    }
+
+                    val activeProv = selectedProvider
+                    if (activeProv != null && activeProv.suggestedModels.size > 1 && mode == AiImageDialogMode.EDITOR_TOOL) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            activeProv.suggestedModels.forEach { m ->
+                                WantFilterChip(
+                                    selected = selectedModel == m,
+                                    onClick = { if (!generating) selectedModel = m },
+                                    label = { Text(m) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
+                    // 卡片插图模式：双内置风格选择（日系漫画插图 / 通用风格），均自动附带笔记正文
+                    Text("选择插图风格（自动附带笔记文字内容）", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CardIllustrationStyle.entries.forEach { st ->
+                            WantFilterChip(
+                                selected = selectedCardStyle == st,
+                                onClick = { if (!generating) selectedCardStyle = st },
+                                label = { Text(st.label) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = selectedCardStyle.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (result == null && !generating && verifiedList.isNotEmpty()) {
+                        WantButton(
+                            onClick = { triggerGenerate() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("生成「${selectedCardStyle.label}」")
+                        }
+                    }
+                } else {
+                    // 编辑器模式：提示词、比例、风格选择
                     Text("提示词 / 画面描述", style = MaterialTheme.typography.labelLarge)
                     WantTextField(
                         value = promptText,
@@ -231,96 +345,19 @@ fun AiImageGenerateDialog(
                     ) {
                         ImageGenStylePreset.entries.forEach { st ->
                             WantFilterChip(
-                                selected = selectedStyle == st,
-                                onClick = { if (!generating) selectedStyle = st },
+                                selected = selectedEditorStyle == st,
+                                onClick = { if (!generating) selectedEditorStyle = st },
                                 label = { Text(st.label) },
                             )
                         }
                     }
 
-                    // 提供商与模型选择（多个已配置厂商时优先展示，也可切换任意厂商）
-                    val providerCandidates = remember(configuredList, selectedProvider) {
-                        if (configuredList.size >= 2) {
-                            configuredList
-                        } else {
-                            (configuredList + selectedProvider + ImageGenProviderPreset.entries).distinct()
-                        }
-                    }
-                    Text(
-                        text = if (configuredList.size >= 2) {
-                            "生图提供商（已配置 ${configuredList.size} 个）"
-                        } else {
-                            "生图提供商与模型"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        providerCandidates.forEach { prov ->
-                            val isCfg = config.isProviderConfigured(prov)
-                            WantFilterChip(
-                                selected = selectedProvider == prov,
-                                onClick = {
-                                    if (!generating) {
-                                        selectedProvider = prov
-                                        selectedModel = config.resolvedModel(prov)
-                                    }
-                                },
-                                label = { Text(if (isCfg) "${prov.shortLabel} ✓" else prov.shortLabel) },
-                            )
-                        }
-                    }
-
-                    if (selectedProvider.suggestedModels.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            selectedProvider.suggestedModels.forEach { m ->
-                                WantFilterChip(
-                                    selected = selectedModel == m,
-                                    onClick = { if (!generating) selectedModel = m },
-                                    label = { Text(m) },
-                                )
-                            }
-                        }
-                    }
-
-                    if (result == null && !generating) {
+                    if (result == null && !generating && verifiedList.isNotEmpty()) {
                         WantButton(
                             onClick = { triggerGenerate() },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("开始生成图片")
-                        }
-                    }
-                } else {
-                    // 卡片插图模式：如果配置了多个厂商，允许快速切换重新生成
-                    if (configuredList.size >= 2 && !generating) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("切换模型：", style = MaterialTheme.typography.labelMedium)
-                            configuredList.forEach { prov ->
-                                WantFilterChip(
-                                    selected = selectedProvider == prov,
-                                    onClick = {
-                                        selectedProvider = prov
-                                        selectedModel = config.resolvedModel(prov)
-                                    },
-                                    label = { Text(prov.shortLabel) },
-                                )
-                            }
                         }
                     }
                 }
@@ -381,8 +418,10 @@ fun AiImageGenerateDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
-                        WantButton(onClick = { triggerGenerate() }) {
-                            Text("重试")
+                        if (verifiedList.isNotEmpty()) {
+                            WantButton(onClick = { triggerGenerate() }) {
+                                Text("重试")
+                            }
                         }
                     }
                 }
@@ -426,7 +465,6 @@ fun AiImageGenerateDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    // 下方操作按钮组
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -483,7 +521,7 @@ fun AiImageGenerateDialog(
                         }
                         WantTextButton(
                             onClick = { triggerGenerate() },
-                            enabled = !generating && !savingGallery,
+                            enabled = !generating && !savingGallery && verifiedList.isNotEmpty(),
                         ) {
                             Text("重新生成")
                         }

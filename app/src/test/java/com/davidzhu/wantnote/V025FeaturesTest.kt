@@ -1,11 +1,13 @@
 package com.davidzhu.wantnote
 
+import com.davidzhu.wantnote.ai.CardIllustrationStyle
 import com.davidzhu.wantnote.ai.ImageGenAspectRatio
 import com.davidzhu.wantnote.ai.ImageGenConfig
 import com.davidzhu.wantnote.ai.ImageGenProviderPreset
 import com.davidzhu.wantnote.ai.ImageGenProviderProfile
 import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenStylePreset
+import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.ui.editor.EditorToolId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,34 +16,55 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 0.37.2 单元测试：AI 生图多厂商配置、默认提示词、请求构建、响应解析及工具栏 AI_IMAGE 注册。
+ * 0.37.2 ~ 0.37.3 单元测试：AI 生图多厂商配置、连通性已验证过滤、双内置插图风格、能力开关默认值及工具栏注册。
  */
 class V025FeaturesTest {
 
     @Test
-    fun `image gen config round-trips multiple providers and preserves default prompt`() {
+    fun `app settings enable speech-to-text, ocr, and image gen by default`() {
+        val d = AppSettings.DEFAULT
+        assertTrue(d.aiEnableSpeechToText)
+        assertTrue(d.aiEnableOcr)
+        assertTrue(d.aiEnableImageGen)
+    }
+
+    @Test
+    fun `image gen config round-trips verified status and filters unverified providers`() {
         val cfg = ImageGenConfig(
             activeProvider = ImageGenProviderPreset.DOUBAO,
             defaultAspectRatio = ImageGenAspectRatio.LANDSCAPE_4_3,
+            defaultCardStyle = CardIllustrationStyle.GENERAL,
         )
-            .withProfile(ImageGenProviderPreset.SILICONFLOW, ImageGenProviderProfile(apiKey = "sf-key", model = "Qwen/Qwen-Image"))
-            .withProfile(ImageGenProviderPreset.DOUBAO, ImageGenProviderProfile(apiKey = "ark-key"))
-            .withProfile(ImageGenProviderPreset.QWEN, ImageGenProviderProfile(apiKey = "qwen-key"))
+            .withProfile(
+                ImageGenProviderPreset.SILICONFLOW,
+                ImageGenProviderProfile(apiKey = "sf-key", model = "Qwen/Qwen-Image", verified = true),
+            )
+            .withProfile(
+                ImageGenProviderPreset.DOUBAO,
+                ImageGenProviderProfile(apiKey = "ark-key", verified = false),
+            )
+            .withProfile(
+                ImageGenProviderPreset.QWEN,
+                ImageGenProviderProfile(apiKey = "qwen-key", verified = true),
+            )
 
         val restored = ImageGenConfig.fromJson(cfg.toJson())
         assertEquals(ImageGenProviderPreset.DOUBAO, restored.activeProvider)
         assertEquals(ImageGenAspectRatio.LANDSCAPE_4_3, restored.defaultAspectRatio)
-        assertEquals("sf-key", restored.resolvedApiKey(ImageGenProviderPreset.SILICONFLOW))
-        assertEquals("Qwen/Qwen-Image", restored.resolvedModel(ImageGenProviderPreset.SILICONFLOW))
-        assertEquals(ImageGenProviderPreset.DOUBAO.defaultModel, restored.resolvedModel(ImageGenProviderPreset.DOUBAO))
+        assertEquals(CardIllustrationStyle.GENERAL, restored.defaultCardStyle)
         assertEquals(3, restored.configuredProviders().size)
-        assertTrue(restored.defaultPrompt.contains("日系半写实插画"))
-        assertTrue(restored.defaultPrompt.contains("warm cozy lifestyle illustration"))
+        // 仅展示已通过连通性测试的提供商
+        assertEquals(
+            listOf(ImageGenProviderPreset.SILICONFLOW, ImageGenProviderPreset.QWEN),
+            restored.verifiedProviders(),
+        )
+        assertFalse(restored.isProviderVerified(ImageGenProviderPreset.DOUBAO))
+        assertTrue(restored.isProviderVerified(ImageGenProviderPreset.SILICONFLOW))
         assertTrue(ImageGenConfig.DISCLAIMER_TEXT.contains("免责声明"))
     }
 
     @Test
-    fun `buildRequestPayload adapts image_size for siliconflow and size for openai compatible providers`() {
+    fun `buildRequestPayload and deriveModelsEndpoint work across providers`() {
         val sf = ImageGenService.buildRequestPayload(
             provider = ImageGenProviderPreset.SILICONFLOW,
             model = "Kwai-Kolors/Kolors",
@@ -51,14 +74,14 @@ class V025FeaturesTest {
         assertEquals("768x1024", sf.getString("image_size"))
         assertFalse(sf.has("size"))
 
-        val doubao = ImageGenService.buildRequestPayload(
-            provider = ImageGenProviderPreset.DOUBAO,
-            model = "doubao-seedream-3-0-t2i-250415",
-            prompt = "test",
-            aspectRatio = ImageGenAspectRatio.SQUARE,
+        assertEquals(
+            "https://api.siliconflow.cn/v1/models",
+            ImageGenService.deriveModelsEndpoint("https://api.siliconflow.cn/v1/images/generations"),
         )
-        assertEquals("1024x1024", doubao.getString("size"))
-        assertEquals(1, doubao.getInt("n"))
+        assertEquals(
+            "https://ark.cn-beijing.volces.com/api/v3/models",
+            ImageGenService.deriveModelsEndpoint("https://ark.cn-beijing.volces.com/api/v3/images/generations"),
+        )
     }
 
     @Test
@@ -81,10 +104,23 @@ class V025FeaturesTest {
     }
 
     @Test
-    fun `composePrompt merges default journal prompt and style presets`() {
-        val journal = ImageGenService.composePrompt("今天在咖啡馆读完一本书", ImageGenStylePreset.DEFAULT_JOURNAL, ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT)
-        assertTrue(journal.contains("温暖、治愈"))
-        assertTrue(journal.contains("今天在咖啡馆读完一本书"))
+    fun `composePrompt supports both built-in illustration styles and always includes note text`() {
+        val noteText = "今天在咖啡馆读完了一本关于时间管理的书，收获很大。"
+        val comic = ImageGenService.composePrompt(
+            noteText,
+            ImageGenStylePreset.JAPANESE_COMIC,
+            ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT,
+        )
+        assertTrue(comic.contains("日系半写实插画"))
+        assertTrue(comic.contains(noteText))
+
+        val general = ImageGenService.composePrompt(
+            noteText,
+            ImageGenStylePreset.GENERAL,
+            ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT,
+        )
+        assertTrue(general.contains("根据笔记内容提炼重点内容，然后以重点内容生成插图。"))
+        assertTrue(general.contains(noteText))
 
         val raw = ImageGenService.composePrompt("a minimalist desk", ImageGenStylePreset.NONE, ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT)
         assertEquals("a minimalist desk", raw)

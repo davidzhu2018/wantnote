@@ -218,13 +218,44 @@ fun SpeechToTextSettingsPage(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                WantButton(
-                    onClick = {
-                        vault.save(currentDraft())
-                        onMessage("已保存硅基流动语音转录配置")
-                    },
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("保存配置")
+                    WantButton(
+                        onClick = {
+                            if (testing) return@WantButton
+                            val cfg = currentDraft()
+                            vault.save(cfg)
+                            testing = true
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.fold(
+                                    onSuccess = { "已保存并通过连通性测试：$it" },
+                                    onFailure = { "配置已保存，但连通性测试失败：${it.message}" },
+                                ))
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "测试中…" else "保存并测试连通性")
+                    }
+                    WantTextButton(
+                        onClick = {
+                            if (testing) return@WantTextButton
+                            testing = true
+                            val cfg = currentDraft()
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.getOrElse { "连通性测试失败：${it.message}" })
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "探测中…" else "测试连通性")
+                    }
                 }
             }
 
@@ -264,13 +295,44 @@ fun SpeechToTextSettingsPage(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                WantButton(
-                    onClick = {
-                        vault.save(currentDraft())
-                        onMessage("已保存 Groq Whisper 语音转录配置")
-                    },
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("保存配置")
+                    WantButton(
+                        onClick = {
+                            if (testing) return@WantButton
+                            val cfg = currentDraft()
+                            vault.save(cfg)
+                            testing = true
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.fold(
+                                    onSuccess = { "已保存并通过连通性测试：$it" },
+                                    onFailure = { "配置已保存，但连通性测试失败：${it.message}" },
+                                ))
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "测试中…" else "保存并测试连通性")
+                    }
+                    WantTextButton(
+                        onClick = {
+                            if (testing) return@WantTextButton
+                            testing = true
+                            val cfg = currentDraft()
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.getOrElse { "连通性测试失败：${it.message}" })
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "探测中…" else "测试连通性")
+                    }
                 }
             }
 
@@ -339,11 +401,22 @@ fun SpeechToTextSettingsPage(
                 ) {
                     WantButton(
                         onClick = {
-                            vault.save(currentDraft())
-                            onMessage("已保存阿里云 NLS 语音转录配置")
+                            if (testing) return@WantButton
+                            val cfg = currentDraft()
+                            vault.save(cfg)
+                            testing = true
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.fold(
+                                    onSuccess = { "已保存并通过连通性测试：$it" },
+                                    onFailure = { "配置已保存，但连通性测试失败：${it.message}" },
+                                ))
+                            }
                         },
+                        enabled = !testing,
                     ) {
-                        Text("保存配置")
+                        Text(if (testing) "测试中…" else "保存并测试连通性")
                     }
                     WantTextButton(
                         onClick = {
@@ -388,13 +461,44 @@ fun SpeechToTextSettingsPage(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                WantButton(
-                    onClick = {
-                        vault.save(currentDraft())
-                        onMessage("已保存 Whisper 语音转录配置")
-                    },
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("保存配置")
+                    WantButton(
+                        onClick = {
+                            if (testing) return@WantButton
+                            val cfg = currentDraft()
+                            vault.save(cfg)
+                            testing = true
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.fold(
+                                    onSuccess = { "已保存并通过连通性测试：$it" },
+                                    onFailure = { "配置已保存，但连通性测试失败：${it.message}" },
+                                ))
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "测试中…" else "保存并测试连通性")
+                    }
+                    WantTextButton(
+                        onClick = {
+                            if (testing) return@WantTextButton
+                            testing = true
+                            val cfg = currentDraft()
+                            scope.launch {
+                                val res = SpeechToTextService.testConnection(cfg)
+                                testing = false
+                                onMessage(res.getOrElse { "连通性测试失败：${it.message}" })
+                            }
+                        },
+                        enabled = !testing,
+                    ) {
+                        Text(if (testing) "探测中…" else "测试连通性")
+                    }
                 }
             }
         }

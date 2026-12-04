@@ -134,13 +134,36 @@ enum class ImageGenAspectRatio(
     }
 }
 
+enum class CardIllustrationStyle(
+    val label: String,
+    val subtitle: String,
+) {
+    JAPANESE_COMIC(
+        label = "日系漫画插图",
+        subtitle = "温暖治愈的日系半写实生活手账插画",
+    ),
+    GENERAL(
+        label = "通用风格",
+        subtitle = "根据笔记内容提炼重点内容，再以重点内容生成插图",
+    );
+
+    companion object {
+        fun fromStorage(raw: String?): CardIllustrationStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: JAPANESE_COMIC
+    }
+}
+
 enum class ImageGenStylePreset(
     val label: String,
     val styleInstruction: String,
 ) {
-    DEFAULT_JOURNAL(
-        label = "治愈手账风（默认）",
+    JAPANESE_COMIC(
+        label = "日系漫画插图",
         styleInstruction = "",
+    ),
+    GENERAL(
+        label = "通用风格",
+        styleInstruction = ImageGenConfig.DEFAULT_GENERAL_ILLUSTRATION_PROMPT,
     ),
     WATERCOLOR(
         label = "日系水彩",
@@ -172,6 +195,7 @@ data class ImageGenProviderProfile(
     val apiKey: String = "",
     val model: String = "",
     val customEndpoint: String = "",
+    val verified: Boolean = false,
 )
 
 data class ImageGenConfig(
@@ -179,6 +203,7 @@ data class ImageGenConfig(
     val profiles: Map<ImageGenProviderPreset, ImageGenProviderProfile> = emptyMap(),
     val defaultPrompt: String = DEFAULT_ILLUSTRATION_PROMPT,
     val defaultAspectRatio: ImageGenAspectRatio = ImageGenAspectRatio.PORTRAIT_3_4,
+    val defaultCardStyle: CardIllustrationStyle = CardIllustrationStyle.JAPANESE_COMIC,
 ) {
     fun profileOf(provider: ImageGenProviderPreset = activeProvider): ImageGenProviderProfile =
         profiles[provider] ?: ImageGenProviderProfile()
@@ -200,6 +225,12 @@ data class ImageGenConfig(
     fun configuredProviders(): List<ImageGenProviderPreset> =
         ImageGenProviderPreset.entries.filter { isProviderConfigured(it) }
 
+    fun isProviderVerified(provider: ImageGenProviderPreset = activeProvider): Boolean =
+        isProviderConfigured(provider) && profileOf(provider).verified
+
+    fun verifiedProviders(): List<ImageGenProviderPreset> =
+        ImageGenProviderPreset.entries.filter { isProviderVerified(it) }
+
     fun withProfile(
         provider: ImageGenProviderPreset,
         profile: ImageGenProviderProfile,
@@ -209,6 +240,7 @@ data class ImageGenConfig(
         put("activeProvider", activeProvider.name)
         put("defaultPrompt", defaultPrompt)
         put("defaultAspectRatio", defaultAspectRatio.name)
+        put("defaultCardStyle", defaultCardStyle.name)
         val profObj = JSONObject()
         profiles.forEach { (preset, profile) ->
             profObj.put(
@@ -217,6 +249,7 @@ data class ImageGenConfig(
                     put("apiKey", profile.apiKey)
                     put("model", profile.model)
                     put("customEndpoint", profile.customEndpoint)
+                    put("verified", profile.verified)
                 },
             )
         }
@@ -224,6 +257,9 @@ data class ImageGenConfig(
     }.toString()
 
     companion object {
+        const val DEFAULT_GENERAL_ILLUSTRATION_PROMPT =
+            "根据笔记内容提炼重点内容，然后以重点内容生成插图。"
+
         const val DISCLAIMER_TEXT =
             "免责声明：AI 图像生成服务由您自行选择的第三方模型提供商提供，相关 API Key 仅加密保存在本机设备中。生成内容受模型能力及第三方内容安全策略限制，可能存在文字拼写偏差、细节不准确或与预期不符的情况。请勿输入敏感隐私信息，使用与分享生成图片时请遵守当地法律法规及对应模型提供商的服务条款，并注意标注「AI 生成」标识。"
 
@@ -324,6 +360,7 @@ rich storytelling details.
                 val prompt = o.optString("defaultPrompt", DEFAULT_ILLUSTRATION_PROMPT)
                     .ifBlank { DEFAULT_ILLUSTRATION_PROMPT }
                 val ratio = ImageGenAspectRatio.fromStorage(o.optString("defaultAspectRatio"))
+                val cardStyle = CardIllustrationStyle.fromStorage(o.optString("defaultCardStyle"))
                 val profilesObj = o.optJSONObject("profiles")
                 val map = LinkedHashMap<ImageGenProviderPreset, ImageGenProviderProfile>()
                 if (profilesObj != null) {
@@ -334,6 +371,7 @@ rich storytelling details.
                                 apiKey = pObj.optString("apiKey"),
                                 model = pObj.optString("model"),
                                 customEndpoint = pObj.optString("customEndpoint"),
+                                verified = pObj.optBoolean("verified", false),
                             )
                         }
                     }
@@ -343,6 +381,7 @@ rich storytelling details.
                     profiles = map,
                     defaultPrompt = prompt,
                     defaultAspectRatio = ratio,
+                    defaultCardStyle = cardStyle,
                 )
             }.getOrDefault(ImageGenConfig())
         }
@@ -466,13 +505,17 @@ object ImageGenService {
     ): String {
         val content = userContent.trim().take(2400)
         return when (style) {
-            ImageGenStylePreset.DEFAULT_JOURNAL -> {
+            ImageGenStylePreset.JAPANESE_COMIC -> {
                 val base = defaultIllustrationPrompt.trim().ifBlank { ImageGenConfig.DEFAULT_ILLUSTRATION_PROMPT }
-                if (content.isBlank()) base else "$base\n\n【需要转化的笔记/画面内容】：\n$content"
+                if (content.isBlank()) base else "$base\n\n【笔记文字内容】：\n$content"
+            }
+            ImageGenStylePreset.GENERAL -> {
+                val base = ImageGenConfig.DEFAULT_GENERAL_ILLUSTRATION_PROMPT
+                if (content.isBlank()) base else "$base\n\n【笔记文字内容】：\n$content"
             }
             ImageGenStylePreset.NONE -> content
             else -> {
-                if (content.isBlank()) style.styleInstruction else "${style.styleInstruction}\n\n画面主题与细节：\n$content"
+                if (content.isBlank()) style.styleInstruction else "${style.styleInstruction}\n\n【笔记文字内容】：\n$content"
             }
         }
     }
@@ -557,7 +600,7 @@ object ImageGenService {
         providerOverride: ImageGenProviderPreset? = null,
         modelOverride: String? = null,
         aspectRatio: ImageGenAspectRatio? = null,
-        style: ImageGenStylePreset = ImageGenStylePreset.DEFAULT_JOURNAL,
+        style: ImageGenStylePreset = ImageGenStylePreset.JAPANESE_COMIC,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -648,6 +691,75 @@ object ImageGenService {
     /**
      * 将生成的图片保存到系统相册（Pictures/WantNote）。
      */
+    /**
+     * 从生图接口地址推导 /models 探针地址（纯函数，便于单元测试）。
+     */
+    fun deriveModelsEndpoint(endpoint: String): String {
+        val clean = endpoint.trim().trimEnd('/')
+        return when {
+            clean.endsWith("/images/generations") -> clean.removeSuffix("/images/generations") + "/models"
+            clean.endsWith("/generations") -> clean.removeSuffix("/generations") + "/models"
+            else -> "$clean/models"
+        }
+    }
+
+    /**
+     * 0.37.3：图像生成模型连通性测试（验证 API Key、接口可达性与鉴权有效性）。
+     */
+    suspend fun testConnectivity(
+        config: ImageGenConfig,
+        provider: ImageGenProviderPreset = config.activeProvider,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apiKey = config.resolvedApiKey(provider)
+            val endpoint = config.resolvedEndpoint(provider)
+            val model = config.resolvedModel(provider)
+            require(apiKey.isNotBlank()) { "请先填写 ${provider.shortLabel} 的 API Key" }
+            require(endpoint.startsWith("http://", true) || endpoint.startsWith("https://", true)) {
+                "生图接口地址无效"
+            }
+            require(model.isNotBlank()) { "请填写生图模型名称" }
+
+            val modelsUrl = deriveModelsEndpoint(endpoint)
+            val req = Request.Builder()
+                .url(modelsUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                when (resp.code) {
+                    in 200..299 -> "${provider.shortLabel} 连通性验证通过（模型：$model）"
+                    401, 403 -> error("API Key 无效、已过期或无生图权限（HTTP ${resp.code}）")
+                    402 -> error("账户余额不足，请检查配额（HTTP 402）")
+                    404, 405 -> {
+                        // 部分厂商（如火山方舟、智谱、中转站）不提供 GET /models，向生图端点发送空提示词轻量探针校验鉴权
+                        val probePayload = JSONObject().apply {
+                            put("model", model)
+                            put("prompt", "")
+                        }
+                        val probeReq = Request.Builder()
+                            .url(endpoint)
+                            .addHeader("Authorization", "Bearer $apiKey")
+                            .addHeader("Content-Type", "application/json")
+                            .post(probePayload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                            .build()
+                        client.newCall(probeReq).execute().use { pr ->
+                            val pBody = pr.body?.string().orEmpty()
+                            when (pr.code) {
+                                in 200..299 -> "${provider.shortLabel} 连通性验证通过（模型：$model）"
+                                401, 403 -> error("API Key 无效或无访问权限（HTTP ${pr.code}）")
+                                402 -> error("账户余额不足（HTTP 402）")
+                                400, 422 -> "${provider.shortLabel} 连通性验证通过（鉴权有效，模型：$model）"
+                                else -> error(friendlyHttpError(pr.code, pBody))
+                            }
+                        }
+                    }
+                    else -> error(friendlyHttpError(resp.code, resp.body?.string().orEmpty()))
+                }
+            }
+        }
+    }
+
     suspend fun saveToGallery(
         context: Context,
         bytes: ByteArray,

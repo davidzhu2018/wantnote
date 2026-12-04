@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.3",
+            date = "2026-12-04",
+            items = listOf(
+                "设置 → AI 设置 → AI 能力选择新增「语音转录」「OCR识别」「AI生图」三项独立开关（默认开启），关闭后在对应入口使用时明确提示用户前往开启",
+                "语音转录提供商配置、OCR 方案设置、图像生成模型设置三项配置页均新增「保存并测试连通性」与「测试连通性」实时连通性校验与状态反馈",
+                "AI 生图界面（卡片插图与编辑器生图）仅展示已通过连通性测试的提供商，隐藏未配置或未验证厂商",
+                "AI 生成插图内置「日系漫画插图」与「通用风格」两套可选风格，无论选择哪种风格均自动将笔记完整文字内容作为提示词发给 AI",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.2",
             date = "2026-12-03",
             items = listOf(

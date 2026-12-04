@@ -128,6 +128,9 @@ fun AiSettingsScreen(onBack: () -> Unit) {
         settings.aiEnableBox,
         settings.aiEnableSummary,
         settings.aiEnableInsight,
+        settings.aiEnableSpeechToText,
+        settings.aiEnableOcr,
+        settings.aiEnableImageGen,
     ).count { it }
 
     WantScaffold(
@@ -208,10 +211,10 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     val imgGenCfg by com.davidzhu.wantnote.ai.ImageGenSettingsStore.observe(context).collectAsStateWithLifecycle()
-                    val imgConfiguredCount = imgGenCfg.configuredProviders().size
+                    val imgVerifiedCount = imgGenCfg.verifiedProviders().size
                     AiMenuRow(
                         title = "图像生成模型设置",
-                        subtitle = "${imgGenCfg.activeProvider.shortLabel} · ${imgGenCfg.resolvedModel()}${if (imgConfiguredCount > 0) "（已配 $imgConfiguredCount 个厂商）" else "（未填 Key）"}",
+                        subtitle = "${imgGenCfg.activeProvider.shortLabel} · ${imgGenCfg.resolvedModel()}${if (imgVerifiedCount > 0) "（已验证 $imgVerifiedCount 个厂商）" else "（未通过连通性测试）"}",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = AiSettingsPage.IMAGE_GEN },
@@ -532,6 +535,36 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                         descSizeSp = descSizeSp,
                         onCheckedChange = { checked ->
                             scope.launch { settingsRepo.update { it.copy(aiEnableInsight = checked) } }
+                        },
+                    )
+                    CapabilityToggleRow(
+                        title = "语音转录",
+                        subtitle = "笔记详情页音频附件转文字及网页剪藏自动转录",
+                        checked = settings.aiEnableSpeechToText,
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onCheckedChange = { checked ->
+                            scope.launch { settingsRepo.update { it.copy(aiEnableSpeechToText = checked) } }
+                        },
+                    )
+                    CapabilityToggleRow(
+                        title = "OCR识别",
+                        subtitle = "编辑器工具栏 OCR 识别与全屏图片文字识别",
+                        checked = settings.aiEnableOcr,
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onCheckedChange = { checked ->
+                            scope.launch { settingsRepo.update { it.copy(aiEnableOcr = checked) } }
+                        },
+                    )
+                    CapabilityToggleRow(
+                        title = "AI生图",
+                        subtitle = "卡片长按 AI 生成插图、编辑器工具栏及多选 AI 生图",
+                        checked = settings.aiEnableImageGen,
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onCheckedChange = { checked ->
+                            scope.launch { settingsRepo.update { it.copy(aiEnableImageGen = checked) } }
                         },
                     )
                     Spacer(modifier = Modifier.height(24.dp))

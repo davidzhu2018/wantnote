@@ -161,6 +161,81 @@ object SpeechToTextService {
      * 测试阿里云 NLS 配置：不仅校验 Token 签发，还发送 0.5 秒静音 PCM 真实探测「一句话识别」接口权限，
      * 提前暴露 40000010（地域不匹配或一句话识别未开通商用版）问题。
      */
+    /**
+     * 0.37.3：统一语音转录提供商连通性检测（支持阿里云 NLS、硅基流动、Groq Whisper、OpenAI Whisper）。
+     */
+    suspend fun testConnection(config: SttConfig): Result<String> = when (config.provider) {
+        SttProviderType.ALIYUN_NLS -> testAliyunConnection(config)
+        SttProviderType.SILICONFLOW -> testOpenAiSttConnection(
+            baseUrl = "https://api.siliconflow.cn/v1",
+            apiKey = config.siliconflowApiKey.trim(),
+            model = config.siliconflowModel.trim().ifBlank { "FunAudioLLM/SenseVoiceSmall" },
+            providerLabel = SttProviderType.SILICONFLOW.label,
+        )
+        SttProviderType.GROQ_WHISPER -> testOpenAiSttConnection(
+            baseUrl = "https://api.groq.com/openai/v1",
+            apiKey = config.groqApiKey.trim(),
+            model = config.groqModel.trim().ifBlank { "whisper-large-v3-turbo" },
+            providerLabel = SttProviderType.GROQ_WHISPER.label,
+        )
+        SttProviderType.OPENAI_WHISPER -> testOpenAiSttConnection(
+            baseUrl = config.whisperBaseUrl.trim().ifBlank { "https://api.openai.com/v1" },
+            apiKey = config.whisperApiKey.trim(),
+            model = config.whisperModel.trim().ifBlank { "whisper-1" },
+            providerLabel = SttProviderType.OPENAI_WHISPER.label,
+        )
+    }
+
+    private suspend fun testOpenAiSttConnection(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        providerLabel: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(apiKey.isNotBlank()) { "请先填写 $providerLabel 的 API Key" }
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            require(cleanBase.startsWith("http://", true) || cleanBase.startsWith("https://", true)) {
+                "接口地址无效：$cleanBase"
+            }
+            val modelsUrl = if (cleanBase.endsWith("/audio/transcriptions")) {
+                cleanBase.removeSuffix("/audio/transcriptions") + "/models"
+            } else {
+                "$cleanBase/models"
+            }
+            val req = Request.Builder()
+                .url(modelsUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                when (resp.code) {
+                    in 200..299 -> "$providerLabel 连通性验证通过（模型：$model）"
+                    401, 403 -> error("API Key 无效或无访问权限（HTTP ${resp.code}）")
+                    402 -> error("账户余额不足，请检查配额（HTTP 402）")
+                    404, 405 -> {
+                        // 部分兼容中转不开放 GET /models，回退校验鉴权状态
+                        val probeUrl = if (cleanBase.endsWith("/audio/transcriptions")) cleanBase else "$cleanBase/audio/transcriptions"
+                        val probeReq = Request.Builder()
+                            .url(probeUrl)
+                            .addHeader("Authorization", "Bearer $apiKey")
+                            .post(ByteArray(0).toRequestBody("application/json".toMediaType()))
+                            .build()
+                        http.newCall(probeReq).execute().use { pr ->
+                            when (pr.code) {
+                                401, 403 -> error("API Key 无效或无访问权限（HTTP ${pr.code}）")
+                                400, 415, 422 -> "$providerLabel 连通性验证通过（鉴权已接受，模型：$model）"
+                                else -> error("接口响应异常（HTTP ${pr.code}）")
+                            }
+                        }
+                    }
+                    else -> error("连接失败（HTTP ${resp.code}）${body.take(120)}")
+                }
+            }
+        }
+    }
+
     suspend fun testAliyunConnection(config: SttConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(config.aliyunAppKey.isNotBlank()) { "请先填写阿里云 NLS AppKey" }

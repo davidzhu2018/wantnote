@@ -132,6 +132,8 @@ fun NoteDetailScreen(
     var tagAddOpen by remember(noteId) { mutableStateOf(false) }
     var tagRemoveOpen by remember(noteId) { mutableStateOf(false) }
     var transcribingPath by remember(noteId) { mutableStateOf<String?>(null) }
+    val settingsRepo = com.davidzhu.wantnote.ui.LocalSettings.current
+    val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = com.davidzhu.wantnote.data.AppSettings.DEFAULT)
     val sttVault = remember(context) { SpeechToTextConfigVault(context) }
 
     val notesById = remember(allNotes) { allNotes.associateBy { it.id } }
@@ -307,6 +309,10 @@ fun NoteDetailScreen(
                     onImageClick = { imgPath -> fullscreenImagePath = imgPath },
                     onOpenNote = onOpenNote,
                     onTranscribeAudio = { audioPath ->
+                        if (!settings.aiEnableSpeechToText) {
+                            scope.launch { snackbar.showSnackbar("当前语音转录能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                            return@MarkdownPreview
+                        }
                         if (transcribingPath != null) return@MarkdownPreview
                         val currentNote = noteRow ?: return@MarkdownPreview
                         transcribingPath = audioPath
@@ -436,6 +442,10 @@ fun NoteDetailScreen(
                 cropSourceBitmap = bmp
             },
             onOcr = {
+                if (!settings.aiEnableOcr) {
+                    scope.launch { snackbar.showSnackbar("当前OCR识别能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                    return@FullscreenImageViewerDialog
+                }
                 if (ocrBusy) return@FullscreenImageViewerDialog
                 ocrBusy = true
                 ocrProgress = 0.08f

@@ -853,6 +853,9 @@ internal data class SyncUserSettings(
     val aiEnableBox: Boolean = AppSettings.DEFAULT.aiEnableBox,
     val aiEnableSummary: Boolean = AppSettings.DEFAULT.aiEnableSummary,
     val aiEnableInsight: Boolean = AppSettings.DEFAULT.aiEnableInsight,
+    val aiEnableSpeechToText: Boolean = AppSettings.DEFAULT.aiEnableSpeechToText,
+    val aiEnableOcr: Boolean = AppSettings.DEFAULT.aiEnableOcr,
+    val aiEnableImageGen: Boolean = AppSettings.DEFAULT.aiEnableImageGen,
     val autoCheckUpdate: Boolean = AppSettings.DEFAULT.autoCheckUpdate,
     val profileNickname: String = AppSettings.DEFAULT.profileNickname,
     val profileAvatarPath: String = AppSettings.DEFAULT.profileAvatarPath,
@@ -904,6 +907,9 @@ internal data class SyncUserSettings(
         aiEnableBox = aiEnableBox,
         aiEnableSummary = aiEnableSummary,
         aiEnableInsight = aiEnableInsight,
+        aiEnableSpeechToText = aiEnableSpeechToText,
+        aiEnableOcr = aiEnableOcr,
+        aiEnableImageGen = aiEnableImageGen,
         autoCheckUpdate = autoCheckUpdate,
         profileNickname = profileNickname,
         profileAvatarPath = profileAvatarPath,
@@ -956,6 +962,9 @@ internal data class SyncUserSettings(
         .put("aiEnableBox", aiEnableBox)
         .put("aiEnableSummary", aiEnableSummary)
         .put("aiEnableInsight", aiEnableInsight)
+        .put("aiEnableSpeechToText", aiEnableSpeechToText)
+        .put("aiEnableOcr", aiEnableOcr)
+        .put("aiEnableImageGen", aiEnableImageGen)
         .put("autoCheckUpdate", autoCheckUpdate)
         .put("profileNickname", profileNickname)
         .put("profileAvatarPath", profileAvatarPath)
@@ -1008,6 +1017,9 @@ internal data class SyncUserSettings(
             aiEnableBox = settings.aiEnableBox,
             aiEnableSummary = settings.aiEnableSummary,
             aiEnableInsight = settings.aiEnableInsight,
+            aiEnableSpeechToText = settings.aiEnableSpeechToText,
+            aiEnableOcr = settings.aiEnableOcr,
+            aiEnableImageGen = settings.aiEnableImageGen,
             autoCheckUpdate = settings.autoCheckUpdate,
             profileNickname = settings.profileNickname,
             profileAvatarPath = settings.profileAvatarPath,
@@ -1062,6 +1074,9 @@ internal data class SyncUserSettings(
                 aiEnableBox = obj.optBoolean("aiEnableBox", d.aiEnableBox),
                 aiEnableSummary = obj.optBoolean("aiEnableSummary", d.aiEnableSummary),
                 aiEnableInsight = obj.optBoolean("aiEnableInsight", d.aiEnableInsight),
+                aiEnableSpeechToText = obj.optBoolean("aiEnableSpeechToText", d.aiEnableSpeechToText),
+                aiEnableOcr = obj.optBoolean("aiEnableOcr", d.aiEnableOcr),
+                aiEnableImageGen = obj.optBoolean("aiEnableImageGen", d.aiEnableImageGen),
                 autoCheckUpdate = obj.optBoolean("autoCheckUpdate", d.autoCheckUpdate),
                 profileNickname = obj.optString("profileNickname", d.profileNickname),
                 profileAvatarPath = obj.optString("profileAvatarPath", d.profileAvatarPath),

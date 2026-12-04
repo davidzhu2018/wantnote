@@ -3,6 +3,7 @@ package com.davidzhu.wantnote.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -174,26 +175,88 @@ internal fun OcrSettingsPage(
             minLines = 2,
         )
 
-        WantButton(
-            onClick = {
-                val cfg = OcrConfig(
-                    provider = provider,
-                    apiKey = apiKey.trim(),
-                    customEndpoint = if (customEndpoint.trim() == provider.defaultEndpoint) "" else customEndpoint.trim(),
-                    model = model.trim().ifBlank { provider.defaultModel },
-                    prompt = prompt.trim().ifBlank { OcrConfig.DEFAULT_OCR_PROMPT },
-                )
-                OcrSettingsStore.save(context, cfg)
-                scope.launch {
-                    snackbar.showSnackbar(
-                        if (cfg.isConfigured()) "OCR 方案已保存（${cfg.provider.label} · ${cfg.resolvedModel()}）"
-                        else "配置已保存，请记得填入 API Key",
-                    )
-                }
-            },
+        var ocrTesting by remember { mutableStateOf(false) }
+        var ocrTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+        fun buildCurrentOcrCfg(): OcrConfig = OcrConfig(
+            provider = provider,
+            apiKey = apiKey.trim(),
+            customEndpoint = if (customEndpoint.trim() == provider.defaultEndpoint) "" else customEndpoint.trim(),
+            model = model.trim().ifBlank { provider.defaultModel },
+            prompt = prompt.trim().ifBlank { OcrConfig.DEFAULT_OCR_PROMPT },
+        )
+
+        ocrTestStatus?.let { (ok, msg) ->
+            Text(
+                text = if (ok) "✓ $msg" else "✗ $msg",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("保存 OCR 方案")
+            WantButton(
+                onClick = {
+                    if (ocrTesting) return@WantButton
+                    val cfg = buildCurrentOcrCfg()
+                    OcrSettingsStore.save(context, cfg)
+                    if (!cfg.isConfigured()) {
+                        ocrTestStatus = false to "配置已保存，请先填入 API Key 再测试连通性"
+                        scope.launch { snackbar.showSnackbar("配置已保存，请记得填入 API Key") }
+                        return@WantButton
+                    }
+                    ocrTesting = true
+                    ocrTestStatus = null
+                    scope.launch {
+                        val res = com.davidzhu.wantnote.ai.OcrService.testConnectivity(cfg)
+                        ocrTesting = false
+                        res.fold(
+                            onSuccess = { msg ->
+                                ocrTestStatus = true to msg
+                                snackbar.showSnackbar("已保存并通过连通性测试")
+                            },
+                            onFailure = { err ->
+                                val m = err.message ?: "连通性测试失败"
+                                ocrTestStatus = false to m
+                                snackbar.showSnackbar("配置已保存，但连通性测试失败：$m")
+                            },
+                        )
+                    }
+                },
+                enabled = !ocrTesting,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (ocrTesting) "测试中…" else "保存并测试连通性")
+            }
+            com.davidzhu.wantnote.ui.components.WantTextButton(
+                onClick = {
+                    if (ocrTesting) return@WantTextButton
+                    val cfg = buildCurrentOcrCfg()
+                    ocrTesting = true
+                    ocrTestStatus = null
+                    scope.launch {
+                        val res = com.davidzhu.wantnote.ai.OcrService.testConnectivity(cfg)
+                        ocrTesting = false
+                        res.fold(
+                            onSuccess = { msg ->
+                                ocrTestStatus = true to msg
+                                snackbar.showSnackbar(msg)
+                            },
+                            onFailure = { err ->
+                                val m = err.message ?: "连通性测试失败"
+                                ocrTestStatus = false to m
+                                snackbar.showSnackbar("连通性测试失败：$m")
+                            },
+                        )
+                    }
+                },
+                enabled = !ocrTesting,
+            ) {
+                Text("测试连通性")
+            }
         }
     }
 }

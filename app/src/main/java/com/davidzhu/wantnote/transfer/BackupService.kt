@@ -651,6 +651,9 @@ class BackupService(
         .put("aiEnableBox", settings.aiEnableBox)
         .put("aiEnableSummary", settings.aiEnableSummary)
         .put("aiEnableInsight", settings.aiEnableInsight)
+        .put("aiEnableSpeechToText", settings.aiEnableSpeechToText)
+        .put("aiEnableOcr", settings.aiEnableOcr)
+        .put("aiEnableImageGen", settings.aiEnableImageGen)
         .put("autoCheckUpdate", settings.autoCheckUpdate)
         .put("profileNickname", settings.profileNickname)
         .put("profileAvatarPath", settings.profileAvatarPath)
@@ -850,6 +853,9 @@ class BackupService(
             aiEnableBox = obj.optBoolean("aiEnableBox", default.aiEnableBox),
             aiEnableSummary = obj.optBoolean("aiEnableSummary", default.aiEnableSummary),
             aiEnableInsight = obj.optBoolean("aiEnableInsight", default.aiEnableInsight),
+            aiEnableSpeechToText = obj.optBoolean("aiEnableSpeechToText", default.aiEnableSpeechToText),
+            aiEnableOcr = obj.optBoolean("aiEnableOcr", default.aiEnableOcr),
+            aiEnableImageGen = obj.optBoolean("aiEnableImageGen", default.aiEnableImageGen),
             autoCheckUpdate = obj.optBoolean("autoCheckUpdate", default.autoCheckUpdate),
             profileNickname = obj.optString("profileNickname", default.profileNickname),
             profileAvatarPath = obj.optString("profileAvatarPath", default.profileAvatarPath),

@@ -1572,15 +1572,21 @@ fun EditorScreen(
                         imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                     onOcr = {
-                        if (ocrRunning) {
+                        if (!settings.aiEnableOcr) {
+                            scope.launch { snackbar.showSnackbar("当前OCR识别能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                        } else if (ocrRunning) {
                             scope.launch { snackbar.showSnackbar("正在进行 OCR 识别，请稍候…") }
                         } else {
                             ocrImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
                     },
                     onAiImage = {
-                        aiImageInitialPrompt = ""
-                        showAiImageDialog = true
+                        if (!settings.aiEnableImageGen) {
+                            scope.launch { snackbar.showSnackbar("当前AI生图能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                        } else {
+                            aiImageInitialPrompt = ""
+                            showAiImageDialog = true
+                        }
                     },
                     onLivePhoto = {
                         livePhotoPicker.launch("image/*")
@@ -1930,6 +1936,10 @@ fun EditorScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (hasSel) 0.72f else 0.3f))
                                         .clickable(enabled = hasSel) {
+                                            if (!settings.aiEnableImageGen) {
+                                                scope.launch { snackbar.showSnackbar("当前AI生图能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                                                return@clickable
+                                            }
                                             val selectedText = blocks
                                                 .filter { it.id in selectedBlockIds }
                                                 .mapNotNull { b -> b.text.trim().takeIf { it.isNotBlank() } }

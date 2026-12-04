@@ -387,4 +387,75 @@ object OcrService {
         val fenceRegex = Regex("""^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$""")
         return fenceRegex.find(rawText)?.groupValues?.get(1)?.trim() ?: rawText
     }
+
+    /**
+     * 0.37.3：OCR 方案连通性检查（验证 API Key、接口可达性与所选模型可用性）。
+     */
+    suspend fun testConnectivity(config: OcrConfig): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apiKey = config.apiKey.trim()
+            val endpoint = config.resolvedEndpoint()
+            val model = config.resolvedModel()
+            require(apiKey.isNotBlank()) { "请先填写 ${config.provider.label} 的 API Key" }
+            require(endpoint.startsWith("http://", true) || endpoint.startsWith("https://", true)) {
+                "OCR 接口地址无效"
+            }
+            require(model.isNotBlank()) { "请填写 OCR 模型名称" }
+
+            val body = JSONObject().apply {
+                put("model", model)
+                put("max_tokens", 8)
+                put("temperature", 0.0)
+                put(
+                    "messages",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("content", "OK")
+                        },
+                    ),
+                )
+            }
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                when (resp.code) {
+                    in 200..299 -> "${config.provider.label} 连通性验证通过（模型：$model）"
+                    401, 403 -> error("API Key 无效、已过期或无权限（HTTP ${resp.code}）")
+                    402 -> error("账户余额不足，请检查配额（HTTP 402）")
+                    404 -> error("接口地址或模型「$model」不存在（HTTP 404）")
+                    400, 422 -> {
+                        // 某些纯视觉 OCR 模型（如 DeepSeek-OCR）拒绝纯文本 ping，此时再校验 /models 鉴权
+                        val modelsUrl = endpoint.substringBefore("/chat/completions") + "/models"
+                        if (modelsUrl != endpoint + "/models") {
+                            val mReq = Request.Builder()
+                                .url(modelsUrl)
+                                .addHeader("Authorization", "Bearer $apiKey")
+                                .get()
+                                .build()
+                            http.newCall(mReq).execute().use { mr ->
+                                if (mr.isSuccessful) {
+                                    return@runCatching "${config.provider.label} 连通性验证通过（纯视觉模型：$model）"
+                                }
+                                if (mr.code == 401 || mr.code == 403) {
+                                    error("API Key 无效或无权限（HTTP ${mr.code}）")
+                                }
+                            }
+                        }
+                        val msg = runCatching {
+                            JSONObject(text).optJSONObject("error")?.optString("message")
+                        }.getOrNull().orEmpty().take(120)
+                        error("模型参数或名称不被支持（HTTP ${resp.code}）${if (msg.isNotBlank()) "：$msg" else ""}")
+                    }
+                    else -> error("接口响应异常（HTTP ${resp.code}）${text.take(120)}")
+                }
+            }
+        }
+    }
+
 }

@@ -23,7 +23,7 @@ import java.util.UUID
         DeletedNote::class,
         NoteFts::class,
     ],
-    version = 21,
+    version = 22,
     exportSchema = true,
 )
 abstract class NoteDatabase : RoomDatabase() {
@@ -403,6 +403,14 @@ abstract class NoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE settings ADD COLUMN aiEnableSpeechToText INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE settings ADD COLUMN aiEnableOcr INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE settings ADD COLUMN aiEnableImageGen INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun create(context: Context): NoteDatabase {
             // 0.6.0：数据库优先放在 Documents/WantNote（卸载后可找回），
             // 未授权时回退到旧私有位置；首次启动由 AppStorage.prepare 迁移旧数据。
@@ -427,6 +435,7 @@ abstract class NoteDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .build()
         }

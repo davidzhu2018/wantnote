@@ -160,6 +160,10 @@ data class AppSettings(
     val aiEnableBox: Boolean = true,
     val aiEnableSummary: Boolean = true,
     val aiEnableInsight: Boolean = true,
+    /** 0.37.3：语音转录 / OCR 识别 / AI 生图独立开关（默认全部开启）。 */
+    val aiEnableSpeechToText: Boolean = true,
+    val aiEnableOcr: Boolean = true,
+    val aiEnableImageGen: Boolean = true,
     /** 0.17.0：是否自动检查更新（默认开启：冷启动与进入关于菜单时自动检查）。 */
     val autoCheckUpdate: Boolean = true,
     /** 0.17.2：账号管理（用户名与头像本地相对路径，用于朋友圈视图与后续账户体系）。 */
