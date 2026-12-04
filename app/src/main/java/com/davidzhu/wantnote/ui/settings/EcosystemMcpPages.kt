@@ -69,6 +69,8 @@ private enum class EcosystemPage(val title: String) {
     FLOMO("Flomo"),
     READWISE("Readwise"),
     WEREAD("微信读书"),
+    INBOX("inBox 笔记"),
+    WRITEATHON("写拉松 Writeathon"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -163,6 +165,33 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.WEREAD },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val ecoCtx = LocalContext.current
+                    val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "inBox 笔记",
+                        subtitle = if (inboxCfg.isConfigured()) {
+                            "已配置 API · 支持在主页卡片长按一键发送到 inBox 笔记"
+                        } else {
+                            "配置 inBox 笔记专属 API 地址，支持卡片一键发送到 inBox"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.INBOX },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val waCfg by com.davidzhu.wantnote.sync.WriteathonConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "写拉松 Writeathon",
+                        subtitle = if (waCfg.isConfigured()) {
+                            "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步与卡片发送"
+                        } else {
+                            "配置写拉松集成 Token，支持卡片发送与写拉松 ↔ 想记双向同步"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.WRITEATHON },
+                    )
                 }
             }
         }
@@ -192,6 +221,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize()) {
                 SubPageBackBar(title = "微信读书", onBack = { page = EcosystemPage.MENU })
                 WeReadSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.INBOX -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "inBox 笔记", onBack = { page = EcosystemPage.MENU })
+                InboxApiSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.WRITEATHON -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "写拉松 Writeathon", onBack = { page = EcosystemPage.MENU })
+                WriteathonSyncSubPage(snackbar = snackbar)
             }
         }
     }

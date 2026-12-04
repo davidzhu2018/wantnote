@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.6",
+            date = "2026-12-04",
+            items = listOf(
+                "设置 → 生态互联新增「inBox 笔记」API 配置（Keystore 加密存储，支持完整 API 地址或 Token），首页卡片长按弹窗新增「发送到 inBox 笔记」",
+                "设置 → 生态互联新增「写拉松 Writeathon」集成配置与双向同步（支持集成 Token 自动验证获取用户 ID 与空间列表、目标卡片盒双向增量同步、429 限流退避），首页卡片长按弹窗新增「发送到写拉松 Writeathon」",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.5",
             date = "2026-12-04",
             items = listOf(

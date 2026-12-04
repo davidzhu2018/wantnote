@@ -9,6 +9,11 @@ import com.davidzhu.wantnote.ai.ImageGenProviderProfile
 import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenStylePreset
 import com.davidzhu.wantnote.data.AppSettings
+import com.davidzhu.wantnote.sync.InboxConfig
+import com.davidzhu.wantnote.sync.InboxNoteService
+import com.davidzhu.wantnote.sync.WriteathonCardMapping
+import com.davidzhu.wantnote.sync.WriteathonConfig
+import com.davidzhu.wantnote.sync.WriteathonSyncService
 import com.davidzhu.wantnote.transfer.WebClipperCnPlatformParsers
 import com.davidzhu.wantnote.transfer.WebClipperSocialParsers
 import com.davidzhu.wantnote.ui.editor.EditorToolId
@@ -272,5 +277,59 @@ class V025FeaturesTest {
         assertEquals("豆瓣读书", douban.platformLabel)
         assertEquals("红楼梦", douban.title)
         assertTrue(douban.bodyMarkdown.contains("9.6"))
+    }
+
+    @Test
+    fun `inbox config normalizes url or raw token and parses api response`() {
+        assertEquals(
+            "https://api.gudong.site/inbox/abc123",
+            InboxConfig.normalizeInboxEndpoint("abc123"),
+        )
+        assertEquals(
+            "https://api.gudong.site/inbox/abc123",
+            InboxConfig.normalizeInboxEndpoint("https://api.gudong.site/inbox/abc123"),
+        )
+        val payload = InboxNoteService.buildPayload("测试标题", "正文内容")
+        assertEquals("测试标题", payload.getString("title"))
+        assertEquals("正文内容", payload.getString("content"))
+
+        val okRes = InboxNoteService.parseResponse(200, """{"code":0,"msg":"已提交，请打开inBox查看笔记"}""")
+        assertTrue(okRes.isSuccess)
+        val errRes = InboxNoteService.parseResponse(200, """{"code":1001,"msg":"token invalid"}""")
+        assertTrue(errRes.isFailure)
+    }
+
+    @Test
+    fun `writeathon config round-trips mappings and builds compliant card payloads`() {
+        val cfg = WriteathonConfig(
+            token = "wt-token",
+            userId = "u123",
+            username = "David",
+            spaceId = "sp_01",
+            spaceTitle = "读书卡片",
+            targetBoxName = "写拉松",
+            lastSyncAt = 1700000000000L,
+            mappings = listOf(
+                WriteathonCardMapping("local-1", "remote-1", 100L, 200L, "hash123"),
+            ),
+        )
+        val restored = WriteathonConfig.fromJson(cfg.toJson())
+        assertTrue(restored.isConfigured())
+        assertEquals("u123", restored.userId)
+        assertEquals("sp_01", restored.spaceId)
+        assertEquals(1, restored.mappings.size)
+        assertEquals("remote-1", restored.mappings.first().remoteCardId)
+
+        val defaultSpacePayload = WriteathonSyncService.buildCreateCardPayload("标题", "内容", "default")
+        assertFalse(defaultSpacePayload.has("space"))
+        val customSpacePayload = WriteathonSyncService.buildCreateCardPayload("标题", "内容", "sp_01")
+        assertEquals("sp_01", customSpacePayload.getString("space"))
+
+        val spaces = WriteathonSyncService.parseSpacesArray(
+            org.json.JSONArray("""[{"id":"default","title":"默认空间"},{"_id":"66a1","title":"灵感空间","emojiIcon":"💡"}]"""),
+        )
+        assertEquals(2, spaces.size)
+        assertEquals("default", spaces[0].id)
+        assertEquals("66a1", spaces[1].id)
     }
 }

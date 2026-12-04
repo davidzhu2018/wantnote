@@ -1093,6 +1093,54 @@ fun HomeScreen(
                             )
                         }
                     }
+                    HomeMenuAction("发送到 inBox 笔记", enabled = !busy) {
+                        menuNote = null
+                        busy = true
+                        busyLabel = "正在发送到 inBox 笔记…"
+                        scope.launch {
+                            val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                repository.loadContent(target.note)
+                            }
+                            val result = com.davidzhu.wantnote.sync.InboxNoteService.sendNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = target.tags,
+                            )
+                            busy = false
+                            busyLabel = ""
+                            result.fold(
+                                onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                                onFailure = { error ->
+                                    snackbar.showSnackbar(error.message ?: "发送到 inBox 笔记失败")
+                                },
+                            )
+                        }
+                    }
+                    HomeMenuAction("发送到写拉松 Writeathon", enabled = !busy) {
+                        menuNote = null
+                        busy = true
+                        busyLabel = "正在发送到写拉松 Writeathon…"
+                        scope.launch {
+                            val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                repository.loadContent(target.note)
+                            }
+                            val result = com.davidzhu.wantnote.sync.WriteathonSyncService.sendNoteToWriteathon(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = target.tags,
+                            )
+                            busy = false
+                            busyLabel = ""
+                            result.fold(
+                                onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                                onFailure = { error ->
+                                    snackbar.showSnackbar(error.message ?: "发送到写拉松失败")
+                                },
+                            )
+                        }
+                    }
                     HomeMenuAction("发送到Dinox", enabled = !busy) {
                         menuNote = null
                         val attCheck = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
