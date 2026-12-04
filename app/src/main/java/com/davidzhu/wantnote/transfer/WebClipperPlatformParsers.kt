@@ -21,18 +21,8 @@ internal data class PlatformExtractResult(
  */
 internal object WebClipperPlatformParsers {
 
-    /** 0.25.2：检测明确不支持剪藏的链接（如微信视频号），返回中文提示；支持则返回 null。 */
-    fun unsupportedReasonFor(url: String): String? {
-        val lower = url.trim().lowercase(Locale.ROOT)
-        val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-        if ("channels.weixin.qq.com" in host ||
-            "finder.video.qq.com" in host ||
-            (("weixin.qq.com" in host) && "/sph/" in lower)
-        ) {
-            return "暂不支持剪藏微信视频号链接"
-        }
-        return null
-    }
+    /** 0.37.5：已全面支持微信视频号、抖音、知乎、豆瓣、YouTube/Shorts 等主流平台，不再拦截视频号。 */
+    fun unsupportedReasonFor(url: String): String? = null
 
     /** 针对常见国内内容平台 CDN 的防盗链 Referer 映射。 */
     fun refererForMedia(mediaUrl: String, pageUrl: String): String {
@@ -58,7 +48,9 @@ internal object WebClipperPlatformParsers {
                 "https://baijiahao.baidu.com/"
             "sohu.com" in host || "itc.cn" in host || "sohu.com" in pageHost -> "https://www.sohu.com/"
             "twimg.com" in host || "x.com" in pageHost || "twitter.com" in pageHost -> "https://x.com/"
-            "ytimg.com" in host || "ggpht.com" in host || "youtube.com" in pageHost || "youtu.be" in pageHost -> "https://www.youtube.com/"
+            "ytimg.com" in host || "ggpht.com" in host || "googlevideo.com" in host || "youtube.com" in pageHost || "youtu.be" in pageHost -> "https://www.youtube.com/"
+            "douyin.com" in host || "iesdouyin.com" in host || "douyinpic.com" in host || "douyinvod.com" in host || "snssdk.com" in host ||
+                "douyin.com" in pageHost || "iesdouyin.com" in pageHost -> "https://www.douyin.com/"
             else -> pageUrl
         }
     }

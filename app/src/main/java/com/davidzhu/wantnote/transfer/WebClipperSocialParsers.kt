@@ -1,7 +1,9 @@
 package com.davidzhu.wantnote.transfer
 
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -94,13 +96,29 @@ internal object WebClipperSocialParsers {
         return null
     }
 
-    // ==================== YouTube 剪藏 ====================
+    // ==================== YouTube & YouTube Shorts 剪藏 ====================
+
+    fun isYouTubeShortsUrl(rawUrl: String): Boolean =
+        "/shorts/" in rawUrl.trim().lowercase(Locale.ROOT)
 
     fun fetchYouTube(http: OkHttpClient, rawUrl: String, videoId: String): ParsedSocialPost {
+        val isShorts = isYouTubeShortsUrl(rawUrl)
+        val canonicalUrl = if (isShorts) {
+            "https://www.youtube.com/shorts/$videoId"
+        } else {
+            "https://www.youtube.com/watch?v=$videoId"
+        }
         val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val platformLabel = if (isShorts) "YouTube Shorts" else "YouTube"
+
+        // 1. 优先通过 YouTube InnerTube API 多客户端降级拉取含直链 MP4 的 playerResponse（同时支持普通视频与 Shorts）
+        val innerTubePost = fetchYouTubePlayerViaInnerTube(http, videoId, canonicalUrl, platformLabel)
+
+        // 2. 拉取网页 HTML 补充字幕、发布日期或作为降级兜底
         val html = runCatching {
+            val pageUrl = if (isShorts) "$canonicalUrl?hl=zh-CN" else "$watchUrl&hl=zh-CN"
             val req = Request.Builder()
-                .url("$watchUrl&hl=zh-CN")
+                .url(pageUrl)
                 .header("User-Agent", DESKTOP_UA)
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .build()
@@ -110,19 +128,36 @@ internal object WebClipperSocialParsers {
         }.getOrDefault("")
 
         val parsedFromHtml = extractYouTubePlayerResponseJson(html)?.let { json ->
-            parseYouTubePlayerResponse(json, watchUrl, videoId)
+            parseYouTubePlayerResponse(json, canonicalUrl, videoId, platformLabel)
         }
 
-        val base = parsedFromHtml ?: fetchYouTubeOEmbed(http, watchUrl, videoId)
-            ?: ParsedSocialPost(
-                title = "YouTube 视频 ($videoId)",
-                coverImageUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                canonicalUrl = watchUrl,
-                platformLabel = "YouTube",
+        // 合并 InnerTube（优先视频流）与 HTML（补充字幕与发布日期）
+        val merged = when {
+            innerTubePost != null && parsedFromHtml != null -> innerTubePost.copy(
+                title = innerTubePost.title.ifBlank { parsedFromHtml.title },
+                author = innerTubePost.author.ifBlank { parsedFromHtml.author },
+                publishedAt = innerTubePost.publishedAt.ifBlank { parsedFromHtml.publishedAt },
+                bodyMarkdown = innerTubePost.bodyMarkdown.ifBlank { parsedFromHtml.bodyMarkdown },
+                coverImageUrl = innerTubePost.coverImageUrl ?: parsedFromHtml.coverImageUrl,
+                videoUrls = (innerTubePost.videoUrls + parsedFromHtml.videoUrls).distinct(),
+                subtitleUrl = innerTubePost.subtitleUrl ?: parsedFromHtml.subtitleUrl,
+                durationSec = if (innerTubePost.durationSec > 0L) innerTubePost.durationSec else parsedFromHtml.durationSec,
+                canonicalUrl = canonicalUrl,
+                platformLabel = platformLabel,
             )
+            innerTubePost != null -> innerTubePost
+            parsedFromHtml != null -> parsedFromHtml
+            else -> fetchYouTubeOEmbed(http, canonicalUrl, videoId, platformLabel)
+                ?: ParsedSocialPost(
+                    title = "$platformLabel 视频 ($videoId)",
+                    coverImageUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    canonicalUrl = canonicalUrl,
+                    platformLabel = platformLabel,
+                )
+        }
 
-        // 尝试拉取字幕（可选，失败不影响主流程）
-        val transcript = base.subtitleUrl?.let { subUrl ->
+        // 3. 尝试拉取字幕（可选，失败不影响主流程）
+        val transcript = merged.subtitleUrl?.let { subUrl ->
             runCatching {
                 val req = Request.Builder().url(subUrl).header("User-Agent", DESKTOP_UA).build()
                 http.newCall(req).execute().use { resp ->
@@ -132,9 +167,9 @@ internal object WebClipperSocialParsers {
         }.orEmpty()
 
         val fullBody = buildString {
-            if (base.bodyMarkdown.isNotBlank()) {
+            if (merged.bodyMarkdown.isNotBlank()) {
                 append("## 视频简介\n\n")
-                append(base.bodyMarkdown.trim())
+                append(merged.bodyMarkdown.trim())
             }
             if (transcript.isNotBlank()) {
                 if (isNotEmpty()) append("\n\n")
@@ -143,12 +178,110 @@ internal object WebClipperSocialParsers {
                 if (transcript.length > 12_000) append("\n\n…（字幕较长，已截断）")
             }
         }
-        return base.copy(bodyMarkdown = fullBody)
+        return merged.copy(bodyMarkdown = fullBody)
     }
 
-    private fun fetchYouTubeOEmbed(http: OkHttpClient, watchUrl: String, videoId: String): ParsedSocialPost? {
+    private data class InnerTubeClientProfile(
+        val name: String,
+        val version: String,
+        val userAgent: String,
+        val extraContext: Map<String, Any> = emptyMap(),
+    )
+
+    private fun fetchYouTubePlayerViaInnerTube(
+        http: OkHttpClient,
+        videoId: String,
+        canonicalUrl: String,
+        platformLabel: String,
+    ): ParsedSocialPost? {
+        val clients = listOf(
+            InnerTubeClientProfile(
+                name = "ANDROID_VR",
+                version = "1.60.19",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                extraContext = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "osName" to "Android",
+                    "osVersion" to "12L",
+                    "androidSdkVersion" to 32,
+                ),
+            ),
+            InnerTubeClientProfile(
+                name = "IOS",
+                version = "19.29.1",
+                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
+                extraContext = mapOf(
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "osName" to "iPhone",
+                    "osVersion" to "17.5.1.21F90",
+                ),
+            ),
+            InnerTubeClientProfile(
+                name = "ANDROID",
+                version = "19.29.37",
+                userAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
+                extraContext = mapOf(
+                    "osName" to "Android",
+                    "osVersion" to "14",
+                    "androidSdkVersion" to 34,
+                ),
+            ),
+        )
+
+        var fallbackMeta: ParsedSocialPost? = null
+        for (c in clients) {
+            val payload = JSONObject().apply {
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+                put(
+                    "context",
+                    JSONObject().apply {
+                        put(
+                            "client",
+                            JSONObject().apply {
+                                put("clientName", c.name)
+                                put("clientVersion", c.version)
+                                put("hl", "zh-CN")
+                                put("gl", "US")
+                                c.extraContext.forEach { (k, v) -> put(k, v) }
+                            },
+                        )
+                    },
+                )
+            }
+            val parsed = runCatching {
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .header("User-Agent", c.userAgent)
+                    .header("Content-Type", "application/json")
+                    .header("Origin", "https://www.youtube.com")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body?.string().orEmpty()
+                    parseYouTubePlayerResponse(body, canonicalUrl, videoId, platformLabel)
+                }
+            }.getOrNull()
+            if (parsed != null) {
+                if (parsed.videoUrls.isNotEmpty()) return parsed
+                if (fallbackMeta == null) fallbackMeta = parsed
+            }
+        }
+        return fallbackMeta
+    }
+
+    private fun fetchYouTubeOEmbed(
+        http: OkHttpClient,
+        canonicalUrl: String,
+        videoId: String,
+        platformLabel: String = "YouTube",
+    ): ParsedSocialPost? {
         return runCatching {
-            val encoded = URLEncoder.encode(watchUrl, "UTF-8")
+            val encoded = URLEncoder.encode(canonicalUrl, "UTF-8")
             val req = Request.Builder()
                 .url("https://www.youtube.com/oembed?url=$encoded&format=json")
                 .header("User-Agent", DESKTOP_UA)
@@ -157,12 +290,12 @@ internal object WebClipperSocialParsers {
                 if (!resp.isSuccessful) return null
                 val obj = JSONObject(resp.body?.string().orEmpty())
                 ParsedSocialPost(
-                    title = obj.optString("title").ifBlank { "YouTube 视频 ($videoId)" },
+                    title = obj.optString("title").ifBlank { "$platformLabel 视频 ($videoId)" },
                     author = obj.optString("author_name"),
                     coverImageUrl = obj.optString("thumbnail_url")
                         .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
-                    canonicalUrl = watchUrl,
-                    platformLabel = "YouTube",
+                    canonicalUrl = canonicalUrl,
+                    platformLabel = platformLabel,
                 )
             }
         }.getOrNull()
@@ -205,11 +338,63 @@ internal object WebClipperSocialParsers {
         return null
     }
 
-    internal fun parseYouTubePlayerResponse(json: String, watchUrl: String, videoId: String): ParsedSocialPost? {
+    /**
+     * 从 YouTube playerResponse 的 streamingData 提取可直接下载的 MP4 视频直链（优先含音轨的 muxed MP4）。
+     */
+    internal fun extractYouTubeVideoUrls(root: JSONObject): List<String> {
+        val streaming = root.optJSONObject("streamingData") ?: return emptyList()
+        val muxed = mutableListOf<Pair<Int, String>>()
+        val formats = streaming.optJSONArray("formats")
+        if (formats != null) {
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                val url = f.optString("url").trim()
+                val mime = f.optString("mimeType").lowercase(Locale.ROOT)
+                if (url.startsWith("http") && "video/mp4" in mime) {
+                    val height = f.optInt("height", 360)
+                    // 优先 720p (<=720)，其次 360p，避免单个文件过大超出下载上限
+                    val score = when {
+                        height in 480..720 -> 1000 + height
+                        height in 240..479 -> 500 + height
+                        else -> 200
+                    }
+                    muxed += (score to url)
+                }
+            }
+        }
+        val ordered = muxed.sortedByDescending { it.first }.map { it.second }.toMutableList()
+
+        // 兜底：若 muxed formats 为空，尝试 adaptiveFormats 中的 MP4 流
+        if (ordered.isEmpty()) {
+            val adaptive = streaming.optJSONArray("adaptiveFormats")
+            if (adaptive != null) {
+                val fallback = mutableListOf<Pair<Int, String>>()
+                for (i in 0 until adaptive.length()) {
+                    val f = adaptive.optJSONObject(i) ?: continue
+                    val url = f.optString("url").trim()
+                    val mime = f.optString("mimeType").lowercase(Locale.ROOT)
+                    if (url.startsWith("http") && "video/mp4" in mime) {
+                        val height = f.optInt("height", 360)
+                        val score = if (height in 360..720) 1000 + height else height
+                        fallback += (score to url)
+                    }
+                }
+                ordered += fallback.sortedByDescending { it.first }.map { it.second }.take(2)
+            }
+        }
+        return ordered.distinct()
+    }
+
+    internal fun parseYouTubePlayerResponse(
+        json: String,
+        watchUrl: String,
+        videoId: String,
+        platformLabel: String = if (isYouTubeShortsUrl(watchUrl)) "YouTube Shorts" else "YouTube",
+    ): ParsedSocialPost? {
         return runCatching {
             val root = JSONObject(json)
             val details = root.optJSONObject("videoDetails") ?: return null
-            val title = details.optString("title").ifBlank { "YouTube 视频 ($videoId)" }
+            val title = details.optString("title").ifBlank { "$platformLabel 视频 ($videoId)" }
             val author = details.optString("author")
             val desc = details.optString("shortDescription")
             val lengthSec = details.optString("lengthSeconds").toLongOrNull() ?: 0L
@@ -228,6 +413,7 @@ internal object WebClipperSocialParsers {
                 ?.optJSONObject("playerCaptionsTracklistRenderer")
                 ?.optJSONArray("captionTracks")
             val preferredSubUrl = pickBestCaptionTrackUrl(tracks)
+            val videoUrls = extractYouTubeVideoUrls(root)
 
             ParsedSocialPost(
                 title = title,
@@ -235,10 +421,11 @@ internal object WebClipperSocialParsers {
                 publishedAt = publishDate,
                 bodyMarkdown = desc,
                 coverImageUrl = cover,
+                videoUrls = videoUrls,
                 subtitleUrl = preferredSubUrl,
                 durationSec = lengthSec,
                 canonicalUrl = watchUrl,
-                platformLabel = "YouTube",
+                platformLabel = platformLabel,
             )
         }.getOrNull()
     }

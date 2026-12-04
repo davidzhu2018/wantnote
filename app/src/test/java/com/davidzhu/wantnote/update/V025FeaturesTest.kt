@@ -211,12 +211,13 @@ class V025FeaturesTest {
     @Test
     fun v0252_wechatChannelsRejectedXiaoyuzhouUnicodeDecodedXiaohongshuVideoEnhanced() {
         // 1. 微信视频号直接提示不支持剪藏
+        // 0.37.5：已支持微信视频号剪藏，不再拦截
         assertEquals(
-            "暂不支持剪藏微信视频号链接",
+            null,
             WebClipperPlatformParsers.unsupportedReasonFor("https://weixin.qq.com/sph/AbCdEfGh123"),
         )
         assertEquals(
-            "暂不支持剪藏微信视频号链接",
+            null,
             WebClipperPlatformParsers.unsupportedReasonFor("https://channels.weixin.qq.com/web/pages/feed?id=1"),
         )
         assertEquals(null, WebClipperPlatformParsers.unsupportedReasonFor("https://mp.weixin.qq.com/s/normal"))

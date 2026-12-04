@@ -2,6 +2,10 @@
 
 Android 速记应用。包名：`com.davidzhu.wantnote`
 
+## 0.37.5
+- 网页剪藏新增对豆瓣（书影音条目/小组/长评/日记/广播）、知乎（专栏/回答/想法）、微信视频号（含 /sph/ 短链）与抖音（短链重定向、无水印视频及抖音图文）的完整支持
+- 修复 YouTube 剪藏无法下载视频的问题：新增 YouTube InnerTube 多客户端直链 MP4 解析与清晰度降级下载，并新增支持 YouTube Shorts 短视频剪藏
+
 ## 0.37.4
 - AI 生成插图与编辑器 AI 生图界面展示已通过连通性测试提供商的全部生图模型，支持一键切换
 - 硅基流动内置生图模型后两项替换为当前在架可用的 Tongyi-MAI/Z-Image-Turbo 与 OpenMOSS-Team/MOSS-Image，并自动适配 Qwen-Image 推荐分辨率

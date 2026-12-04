@@ -233,15 +233,23 @@ object WebClipperService {
             WebClipperPlatformParsers.unsupportedReasonFor(url)?.let { reason ->
                 throw IllegalArgumentException(reason)
             }
-            // 0.36.8：YouTube 与 X（推文 / X Articles 长文章）专用剪藏通道
+            // 0.37.5：YouTube/Shorts、X、抖音、微信视频号、知乎、豆瓣专用剪藏通道
             val ytId = WebClipperSocialParsers.extractYouTubeVideoId(url)
             val xInfo = if (ytId == null) WebClipperSocialParsers.extractXUrlInfo(url) else null
-            if (ytId != null || xInfo != null) {
-                val post = if (ytId != null) {
-                    WebClipperSocialParsers.fetchYouTube(http, url, ytId)
-                } else {
-                    WebClipperSocialParsers.fetchXPost(http, url, xInfo!!)
+            val isDouyin = ytId == null && xInfo == null && WebClipperCnPlatformParsers.isDouyinUrl(url)
+            val isWeChatChannels = ytId == null && xInfo == null && !isDouyin && WebClipperCnPlatformParsers.isWeChatChannelsUrl(url)
+            val isZhihu = ytId == null && xInfo == null && !isDouyin && !isWeChatChannels && WebClipperCnPlatformParsers.isZhihuUrl(url)
+            val isDouban = ytId == null && xInfo == null && !isDouyin && !isWeChatChannels && !isZhihu && WebClipperCnPlatformParsers.isDoubanUrl(url)
+            if (ytId != null || xInfo != null || isDouyin || isWeChatChannels || isZhihu || isDouban) {
+                val post = when {
+                    ytId != null -> WebClipperSocialParsers.fetchYouTube(http, url, ytId)
+                    xInfo != null -> WebClipperSocialParsers.fetchXPost(http, url, xInfo)
+                    isDouyin -> WebClipperCnPlatformParsers.fetchDouyin(http, url)
+                    isWeChatChannels -> WebClipperCnPlatformParsers.fetchWeChatChannels(http, url)
+                    isZhihu -> WebClipperCnPlatformParsers.fetchZhihu(http, url)
+                    else -> WebClipperCnPlatformParsers.fetchDouban(http, url)
                 }
+                val isSingleVideoFallback = ytId != null || isDouyin || isWeChatChannels
                 fun saveImg(mediaUrl: String): String {
                     if (!clipImages) return mediaUrl
                     val saver = saveImageStream ?: return mediaUrl
@@ -277,7 +285,13 @@ object WebClipperService {
                     }
                 }
                 val savedCover = post.coverImageUrl?.let { if (clipImages) saveImg(it) else null }
-                val savedVideos = post.videoUrls.take(MAX_VIDEO_PER_CLIP).mapNotNull { saveVid(it) }
+                val savedVideos = if (isSingleVideoFallback) {
+                    // YouTube / 抖音 / 微信视频号：videoUrls 为多清晰度/去水印降级候选，成功下载 1 个即止
+                    val hit = post.videoUrls.firstNotNullOfOrNull { saveVid(it) }
+                    listOfNotNull(hit)
+                } else {
+                    post.videoUrls.take(MAX_VIDEO_PER_CLIP).mapNotNull { saveVid(it) }
+                }
                 val finalMd = buildString {
                     val metaParts = mutableListOf<String>()
                     metaParts += post.platformLabel
@@ -304,6 +318,9 @@ object WebClipperService {
                     title = post.title,
                     url = post.canonicalUrl,
                     markdown = finalMd,
+                    imageCount = savedExtraImages.size + (if (!savedCover.isNullOrBlank()) 1 else 0),
+                    videoCount = savedVideos.size,
+                    localVideoPaths = savedVideos,
                 )
             }
             val req = Request.Builder()
@@ -703,6 +720,10 @@ object WebClipperService {
             "sspai.com" in lower -> "少数派"
             "xiaoyuzhoufm.com" in lower -> "小宇宙播客"
             "bilibili.com" in lower || "b23.tv" in lower -> "哔哩哔哩"
+            "douyin.com" in lower || "iesdouyin.com" in lower -> "抖音"
+            "channels.weixin.qq.com" in lower || "finder.video.qq.com" in lower || ("weixin.qq.com" in lower && "/sph/" in lower) -> "微信视频号"
+            "youtube.com" in lower || "youtu.be" in lower -> "YouTube"
+            "x.com" in lower || "twitter.com" in lower -> "X"
             "github.com" in lower -> "GitHub"
             else -> "原网页"
         }

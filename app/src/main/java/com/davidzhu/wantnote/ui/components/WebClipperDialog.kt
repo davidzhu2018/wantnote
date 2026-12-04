@@ -127,7 +127,7 @@ fun WebClipperDialog(
                             .size(16.dp),
                     )
                     Text(
-                        text = "提交后将在后台异步剪藏，无需在此界面等待，可随时切出去做其他事情；前台顶部会实时显示进度（支持小宇宙合集自动排队剪藏）。",
+                        text = "提交后将在后台异步剪藏，支持公众号、小红书、B站、小宇宙（含合集）、YouTube（含 Shorts）、X、豆瓣、知乎、微信视频号、抖音等平台。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

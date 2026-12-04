@@ -9,6 +9,8 @@ import com.davidzhu.wantnote.ai.ImageGenProviderProfile
 import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenStylePreset
 import com.davidzhu.wantnote.data.AppSettings
+import com.davidzhu.wantnote.transfer.WebClipperCnPlatformParsers
+import com.davidzhu.wantnote.transfer.WebClipperSocialParsers
 import com.davidzhu.wantnote.ui.editor.EditorToolId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,5 +179,98 @@ class V025FeaturesTest {
 
         val removed = restored.removeCustomStyle("style-1")
         assertTrue(removed.customStyles.isEmpty())
+    }
+
+    @Test
+    fun `youtube player response extracts progressive mp4 video urls and recognizes shorts`() {
+        val shortsUrl = "https://www.youtube.com/shorts/abcDEF12345"
+        assertTrue(WebClipperSocialParsers.isYouTubeShortsUrl(shortsUrl))
+        assertEquals("abcDEF12345", WebClipperSocialParsers.extractYouTubeVideoId(shortsUrl))
+
+        val playerJson = """
+            {
+              "videoDetails": {"title": "Shorts Demo", "author": "Creator", "shortDescription": "desc", "lengthSeconds": "42"},
+              "streamingData": {
+                "formats": [
+                  {"itag": 18, "height": 360, "mimeType": "video/mp4; codecs=\"avc1\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=18"},
+                  {"itag": 22, "height": 720, "mimeType": "video/mp4; codecs=\"avc1\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=22"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = WebClipperSocialParsers.parseYouTubePlayerResponse(playerJson, shortsUrl, "abcDEF12345")!!
+        assertEquals("YouTube Shorts", parsed.platformLabel)
+        assertEquals(2, parsed.videoUrls.size)
+        assertTrue(parsed.videoUrls.first().contains("itag=22"))
+    }
+
+    @Test
+    fun `douyin parser extracts aweme id, watermark-free video url, and note images`() {
+        assertTrue(WebClipperCnPlatformParsers.isDouyinUrl("https://v.douyin.com/iRNBho6U/"))
+        assertEquals("7312345678901234567" to false, WebClipperCnPlatformParsers.extractDouyinAwemeId("https://www.douyin.com/video/7312345678901234567"))
+        assertEquals("7312345678901234568" to true, WebClipperCnPlatformParsers.extractDouyinAwemeId("https://www.douyin.com/note/7312345678901234568"))
+
+        val routerJson = """
+            {
+              "loaderData": {
+                "video_(id)/page": {
+                  "videoInfoRes": {
+                    "item_list": [{
+                      "aweme_id": "7312345678901234567",
+                      "desc": "周末去海边看日落 #vlog",
+                      "duration": 18000,
+                      "author": {"nickname": "海边旅行家"},
+                      "video": {
+                        "cover": {"url_list": ["https://p3.douyinpic.com/cover.jpg"]},
+                        "play_addr": {"url_list": ["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=abc123"]}
+                      }
+                    }]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val post = WebClipperCnPlatformParsers.parseDouyinRouterDataJson(routerJson, "https://www.douyin.com/video/7312345678901234567")!!
+        assertEquals("抖音", post.platformLabel)
+        assertEquals("海边旅行家", post.author)
+        assertEquals(18L, post.durationSec)
+        assertTrue(post.videoUrls.first().contains("/play/?video_id=abc123"))
+    }
+
+    @Test
+    fun `wechat channels, zhihu, and douban parsers extract structured content`() {
+        assertTrue(WebClipperCnPlatformParsers.isWeChatChannelsUrl("https://weixin.qq.com/sph/AbCdEfGh123"))
+        val sphHtml = """
+            <html><head>
+              <meta property="og:title" content="秋日咖啡手冲教程" />
+              <meta property="og:description" content="手冲水温与研磨度要点" />
+              <meta property="og:image" content="https://mmbiz.qpic.cn/cover.jpg" />
+              <meta property="og:video" content="https://finder.video.qq.com/251/demo.mp4" />
+            </head><body></body></html>
+        """.trimIndent()
+        val sph = WebClipperCnPlatformParsers.parseWeChatChannelsHtml(sphHtml, "https://channels.weixin.qq.com/web/pages/feed?id=1")
+        assertEquals("微信视频号", sph.platformLabel)
+        assertEquals("秋日咖啡手冲教程", sph.title)
+        assertEquals(listOf("https://finder.video.qq.com/251/demo.mp4"), sph.videoUrls)
+
+        assertTrue(WebClipperCnPlatformParsers.isZhihuUrl("https://zhuanlan.zhihu.com/p/123456"))
+        val zhihuJson = """{"title":"深入理解协程","author":{"name":"技术作者"},"content":"<p>第一段内容</p><img data-original='https://picx.zhimg.com/a.jpg' />"}"""
+        val zhihu = WebClipperCnPlatformParsers.parseZhihuArticleJson(zhihuJson, "https://zhuanlan.zhihu.com/p/123456")!!
+        assertEquals("知乎专栏", zhihu.platformLabel)
+        assertEquals("深入理解协程", zhihu.title)
+        assertEquals(listOf("https://picx.zhimg.com/a.jpg"), zhihu.imageUrls)
+
+        assertTrue(WebClipperCnPlatformParsers.isDoubanUrl("https://book.douban.com/subject/1007305/"))
+        val doubanHtml = """
+            <html><head>
+              <meta property="og:title" content="红楼梦 (豆瓣)" />
+              <meta property="og:image" content="https://img1.doubanio.com/book.jpg" />
+              <script type="application/ld+json">{"aggregateRating":{"ratingValue":"9.6","ratingCount":"420000"},"author":{"name":"曹雪芹"}}</script>
+            </head><body><div id="link-report"><p>中国古典四大名著之首。</p></div></body></html>
+        """.trimIndent()
+        val douban = WebClipperCnPlatformParsers.parseDoubanHtml(doubanHtml, "https://book.douban.com/subject/1007305/")!!
+        assertEquals("豆瓣读书", douban.platformLabel)
+        assertEquals("红楼梦", douban.title)
+        assertTrue(douban.bodyMarkdown.contains("9.6"))
     }
 }
