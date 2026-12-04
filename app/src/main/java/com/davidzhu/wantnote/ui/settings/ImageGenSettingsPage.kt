@@ -340,7 +340,7 @@ internal fun ImageGenSettingsPage(
                 ) {
                     Text(if (testing) "测试中…" else "保存并测试连通性")
                 }
-                WantTextButton(
+                WantButton(
                     onClick = { runConnectivityCheck(saveFirst = false) },
                     enabled = !testing,
                 ) {
@@ -437,6 +437,55 @@ internal fun ImageGenSettingsPage(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("保存风格与通用偏好")
+        }
+
+        // 0.37.4：用户自定义插图风格管理
+        Text(
+            text = "已保存的自定义风格（${workingConfig.customStyles.size}）",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (workingConfig.customStyles.isEmpty()) {
+            Text(
+                text = "暂无自定义风格，可在「AI 生成插图」弹窗中点击「+ 自定义风格」随时追加。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            workingConfig.customStyles.forEach { st ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                        .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(st.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = buildString {
+                                append("比例：${st.aspectRatio.label}")
+                                if (st.extraStyleTags.isNotBlank()) append(" · 附加：${st.extraStyleTags}")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WantButton(
+                        onClick = {
+                            val next = workingConfig.removeCustomStyle(st.id)
+                            ImageGenSettingsStore.save(context, next)
+                            workingConfig = next
+                            scope.launch { snackbar.showSnackbar("已删除自定义风格「${st.name}」") }
+                        },
+                    ) {
+                        Text("删除")
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(18.dp))

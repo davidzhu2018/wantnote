@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.4",
+            date = "2026-12-04",
+            items = listOf(
+                "AI 生成插图与编辑器 AI 生图界面展示已通过连通性测试提供商的全部生图模型，支持一键切换",
+                "硅基流动内置生图模型后两项替换为当前在架可用的 Tongyi-MAI/Z-Image-Turbo 与 OpenMOSS-Team/MOSS-Image，并自动适配 Qwen-Image 推荐分辨率",
+                "统一 AI 生图弹窗底部按钮、笔记详情页 OCR 识别结果弹窗按钮，以及语音转录/OCR/生图设置页操作按钮为主题色样式，消除主题色与白色混排问题",
+                "AI 生成插图新增「+ 自定义风格」功能，支持用户追加并管理多个自定义风格（自定义名称、提示词、宽高比与附加风格标签），生图时自动附带笔记正文",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.3",
             date = "2026-12-04",
             items = listOf(

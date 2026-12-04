@@ -39,9 +39,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.ai.CardIllustrationStyle
+import com.davidzhu.wantnote.ai.CustomIllustrationStyle
 import com.davidzhu.wantnote.ai.GeneratedImageResult
 import com.davidzhu.wantnote.ai.ImageGenAspectRatio
-import com.davidzhu.wantnote.ai.ImageGenProviderPreset
 import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenSettingsStore
 import com.davidzhu.wantnote.ai.ImageGenStylePreset
@@ -50,17 +50,29 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class AiImageDialogMode {
-    /** 首页卡片长按「AI 生成插图」：内置「日系漫画插图」「通用风格」双风格，始终附带笔记全文 */
+    /** 首页卡片长按「AI 生成插图」：内置「日系漫画插图」「通用风格」+ 用户自定义风格，始终附带笔记全文 */
     CARD_ILLUSTRATION,
 
-    /** 编辑器工具栏 / 多选块「AI 生图」：可配置提示词、比例、风格与已验证提供商 */
+    /** 编辑器工具栏 / 多选块「AI 生图」：可配置提示词、比例、风格与已验证提供商的所有模型 */
     EDITOR_TOOL,
 }
 
+private val EXTRA_STYLE_TAG_SUGGESTIONS = listOf(
+    "水彩质感",
+    "柔光暖调",
+    "手账贴纸",
+    "胶片颗粒",
+    "极简扁平",
+    "中国水墨",
+    "赛博霓虹",
+    "厚涂插画",
+)
+
 /**
- * 0.37.3：通用 AI 生图弹窗。
- * - 仅展示已通过连通性测试的提供商；
- * - 卡片插图模式提供「日系漫画插图」与「通用风格」两套内置风格，无论选择哪种风格均将笔记正文作为提示词发给 AI。
+ * 0.37.4：通用 AI 生图弹窗。
+ * - 展示已通过连通性测试的提供商及其全部生图模型；
+ * - 支持内置双风格 + 用户追加自定义风格（提示词、宽高比、附加风格）；
+ * - 统一底部操作按钮为主题色样式。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,7 +91,6 @@ fun AiImageGenerateDialog(
     val scope = rememberCoroutineScope()
     val config by ImageGenSettingsStore.observe(context).collectAsStateWithLifecycle()
 
-    // 0.37.3：只展示已通过连通性测试的提供商
     val verifiedList = remember(config) { config.verifiedProviders() }
     val initialProvider = remember(verifiedList, config.activeProvider) {
         when {
@@ -88,13 +99,31 @@ fun AiImageGenerateDialog(
         }
     }
     var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
-    var selectedModel by remember(selectedProvider, config) {
-        mutableStateOf(selectedProvider?.let { config.resolvedModel(it) }.orEmpty())
+    val availableModels = remember(selectedProvider, config) {
+        selectedProvider?.let { config.availableModelsFor(it) }.orEmpty()
     }
+    var selectedModel by remember(selectedProvider, config) {
+        mutableStateOf(
+            selectedProvider?.let { prov ->
+                val resolved = config.resolvedModel(prov)
+                if (resolved.isNotBlank()) resolved else availableModels.firstOrNull().orEmpty()
+            }.orEmpty(),
+        )
+    }
+
     var promptText by remember(initialPrompt) { mutableStateOf(initialPrompt) }
     var selectedRatio by remember(config.defaultAspectRatio) { mutableStateOf(config.defaultAspectRatio) }
     var selectedCardStyle by remember(config.defaultCardStyle) { mutableStateOf(config.defaultCardStyle) }
     var selectedEditorStyle by remember { mutableStateOf(ImageGenStylePreset.JAPANESE_COMIC) }
+    var selectedCustomStyleId by remember { mutableStateOf<String?>(null) }
+
+    // 新增自定义风格表单状态
+    var showAddCustomStyle by remember { mutableStateOf(false) }
+    var newStyleName by remember { mutableStateOf("") }
+    var newStylePrompt by remember { mutableStateOf("") }
+    var newStyleRatio by remember { mutableStateOf(ImageGenAspectRatio.PORTRAIT_3_4) }
+    var newStyleExtraTags by remember { mutableStateOf("") }
+    var customStyleError by remember { mutableStateOf<String?>(null) }
 
     var generating by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -104,6 +133,10 @@ fun AiImageGenerateDialog(
     var savingGallery by remember { mutableStateOf(false) }
     var galleryTip by remember { mutableStateOf<String?>(null) }
 
+    val activeCustomStyle = remember(selectedCustomStyleId, config.customStyles) {
+        selectedCustomStyleId?.let { id -> config.customStyles.firstOrNull { it.id == id } }
+    }
+
     fun effectiveStyle(): ImageGenStylePreset = if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
         when (selectedCardStyle) {
             CardIllustrationStyle.JAPANESE_COMIC -> ImageGenStylePreset.JAPANESE_COMIC
@@ -111,6 +144,12 @@ fun AiImageGenerateDialog(
         }
     } else {
         selectedEditorStyle
+    }
+
+    fun currentStyleDisplayName(): String = activeCustomStyle?.name ?: if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
+        selectedCardStyle.label
+    } else {
+        selectedEditorStyle.label
     }
 
     fun triggerGenerate() {
@@ -133,6 +172,7 @@ fun AiImageGenerateDialog(
                 modelOverride = selectedModel,
                 aspectRatio = selectedRatio,
                 style = effectiveStyle(),
+                customStyleOverride = activeCustomStyle,
                 onProgress = { p, s ->
                     progress = p
                     stage = s
@@ -158,7 +198,7 @@ fun AiImageGenerateDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.93f)
-                .heightIn(max = 680.dp)
+                .heightIn(max = 700.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(MiuixTheme.colorScheme.surface)
                 .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
@@ -192,11 +232,11 @@ fun AiImageGenerateDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                WantTextButton(
+                WantButton(
                     onClick = onDismiss,
                     enabled = !generating && !savingGallery,
                 ) {
-                    Text("取消")
+                    Text("关闭")
                 }
             }
 
@@ -208,7 +248,6 @@ fun AiImageGenerateDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 未通过连通性测试的空状态提示
                 if (verifiedList.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -231,13 +270,9 @@ fun AiImageGenerateDialog(
                         )
                     }
                 } else {
-                    // 仅展示已通过连通性测试的提供商（≥1 个时展示，≥2 个可自由切换）
+                    // 1. 已通过连通性测试的提供商
                     Text(
-                        text = if (verifiedList.size >= 2) {
-                            "生图提供商（已通过连通性测试：${verifiedList.size} 个）"
-                        } else {
-                            "当前生图提供商（已通过连通性测试）"
-                        },
+                        text = "生图提供商（已通过连通性测试：${verifiedList.size} 个）",
                         style = MaterialTheme.typography.labelLarge,
                     )
                     Row(
@@ -252,7 +287,8 @@ fun AiImageGenerateDialog(
                                 onClick = {
                                     if (!generating) {
                                         selectedProvider = prov
-                                        selectedModel = config.resolvedModel(prov)
+                                        val models = config.availableModelsFor(prov)
+                                        selectedModel = config.resolvedModel(prov).ifBlank { models.firstOrNull().orEmpty() }
                                     }
                                 },
                                 label = { Text("${prov.shortLabel} ✓") },
@@ -260,15 +296,15 @@ fun AiImageGenerateDialog(
                         }
                     }
 
-                    val activeProv = selectedProvider
-                    if (activeProv != null && activeProv.suggestedModels.size > 1 && mode == AiImageDialogMode.EDITOR_TOOL) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                    // 2. 该提供商的全部生图模型（卡片插图 & 编辑器均展示）
+                    if (availableModels.isNotEmpty()) {
+                        Text("生图模型（共 ${availableModels.size} 个可选）", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            activeProv.suggestedModels.forEach { m ->
+                            availableModels.forEach { m ->
                                 WantFilterChip(
                                     selected = selectedModel == m,
                                     onClick = { if (!generating) selectedModel = m },
@@ -279,37 +315,8 @@ fun AiImageGenerateDialog(
                     }
                 }
 
-                if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
-                    // 卡片插图模式：双内置风格选择（日系漫画插图 / 通用风格），均自动附带笔记正文
-                    Text("选择插图风格（自动附带笔记文字内容）", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CardIllustrationStyle.entries.forEach { st ->
-                            WantFilterChip(
-                                selected = selectedCardStyle == st,
-                                onClick = { if (!generating) selectedCardStyle = st },
-                                label = { Text(st.label) },
-                            )
-                        }
-                    }
-                    Text(
-                        text = selectedCardStyle.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    if (result == null && !generating && verifiedList.isNotEmpty()) {
-                        WantButton(
-                            onClick = { triggerGenerate() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("生成「${selectedCardStyle.label}」")
-                        }
-                    }
-                } else {
-                    // 编辑器模式：提示词、比例、风格选择
+                // 3. 编辑器模式：自定义提示词输入框
+                if (mode == AiImageDialogMode.EDITOR_TOOL) {
                     Text("提示词 / 画面描述", style = MaterialTheme.typography.labelLarge)
                     WantTextField(
                         value = promptText,
@@ -320,45 +327,238 @@ fun AiImageGenerateDialog(
                         enabled = !generating,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
 
-                    Text("图片比例", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ImageGenAspectRatio.entries.forEach { ratio ->
+                // 4. 风格选择（内置风格 + 用户自定义风格 + 追加按钮）
+                Text(
+                    text = if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
+                        "选择插图风格（均自动附带笔记文字内容）"
+                    } else {
+                        "风格选择"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
+                        CardIllustrationStyle.entries.forEach { st ->
                             WantFilterChip(
-                                selected = selectedRatio == ratio,
-                                onClick = { if (!generating) selectedRatio = ratio },
-                                label = { Text(ratio.label) },
+                                selected = activeCustomStyle == null && selectedCardStyle == st,
+                                onClick = {
+                                    if (!generating) {
+                                        selectedCustomStyleId = null
+                                        selectedCardStyle = st
+                                    }
+                                },
+                                label = { Text(st.label) },
                             )
                         }
-                    }
-
-                    Text("风格选择", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    } else {
                         ImageGenStylePreset.entries.forEach { st ->
                             WantFilterChip(
-                                selected = selectedEditorStyle == st,
-                                onClick = { if (!generating) selectedEditorStyle = st },
+                                selected = activeCustomStyle == null && selectedEditorStyle == st,
+                                onClick = {
+                                    if (!generating) {
+                                        selectedCustomStyleId = null
+                                        selectedEditorStyle = st
+                                    }
+                                },
                                 label = { Text(st.label) },
                             )
                         }
                     }
 
-                    if (result == null && !generating && verifiedList.isNotEmpty()) {
-                        WantButton(
-                            onClick = { triggerGenerate() },
+                    // 用户已保存的自定义风格
+                    config.customStyles.forEach { custom ->
+                        WantFilterChip(
+                            selected = selectedCustomStyleId == custom.id,
+                            onClick = {
+                                if (!generating) {
+                                    selectedCustomStyleId = custom.id
+                                    selectedRatio = custom.aspectRatio
+                                }
+                            },
+                            label = { Text(custom.name) },
+                        )
+                    }
+
+                    // 追加自定义风格入口
+                    WantFilterChip(
+                        selected = showAddCustomStyle,
+                        onClick = { if (!generating) showAddCustomStyle = !showAddCustomStyle },
+                        label = { Text(if (showAddCustomStyle) "收起自定义" else "+ 自定义风格") },
+                    )
+                }
+
+                // 当前选中风格说明
+                val styleDesc = activeCustomStyle?.let { c ->
+                    buildString {
+                        append("自定义风格 · 宽高比 ${c.aspectRatio.label}")
+                        if (c.extraStyleTags.isNotBlank()) append(" · 附加风格：${c.extraStyleTags}")
+                    }
+                } ?: if (mode == AiImageDialogMode.CARD_ILLUSTRATION) selectedCardStyle.subtitle else ""
+                if (styleDesc.isNotBlank()) {
+                    Text(
+                        text = styleDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 内联追加自定义风格面板
+                if (showAddCustomStyle) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "新增自定义风格",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        WantTextField(
+                            value = newStyleName,
+                            onValueChange = { newStyleName = it; customStyleError = null },
+                            placeholder = "风格名称（例如：复古胶片手账 / 极简杂志风）",
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        WantTextField(
+                            value = newStylePrompt,
+                            onValueChange = { newStylePrompt = it; customStyleError = null },
+                            placeholder = "风格提示词（生图时会自动附带笔记正文）",
+                            minLines = 3,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("默认宽高比", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("开始生成图片")
+                            ImageGenAspectRatio.entries.forEach { ratio ->
+                                WantFilterChip(
+                                    selected = newStyleRatio == ratio,
+                                    onClick = { newStyleRatio = ratio },
+                                    label = { Text(ratio.label) },
+                                )
+                            }
                         }
+                        Text("附加风格（可多选快捷标签或手动补充）", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            EXTRA_STYLE_TAG_SUGGESTIONS.forEach { tag ->
+                                val selectedTag = newStyleExtraTags.split("、", ",", "，")
+                                    .map { it.trim() }
+                                    .contains(tag)
+                                WantFilterChip(
+                                    selected = selectedTag,
+                                    onClick = {
+                                        val list = newStyleExtraTags.split("、", ",", "，")
+                                            .map { it.trim() }
+                                            .filter { it.isNotBlank() }
+                                            .toMutableList()
+                                        if (selectedTag) list.remove(tag) else list.add(tag)
+                                        newStyleExtraTags = list.joinToString("、")
+                                    },
+                                    label = { Text(tag) },
+                                )
+                            }
+                        }
+                        WantTextField(
+                            value = newStyleExtraTags,
+                            onValueChange = { newStyleExtraTags = it },
+                            placeholder = "附加风格关键词（可选，如：柔光暖调、水彩质感）",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        customStyleError?.let { e ->
+                            Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            WantButton(
+                                onClick = {
+                                    val name = newStyleName.trim()
+                                    val pr = newStylePrompt.trim()
+                                    if (name.isBlank()) {
+                                        customStyleError = "请填写风格名称"
+                                        return@WantButton
+                                    }
+                                    if (pr.isBlank() && newStyleExtraTags.trim().isBlank()) {
+                                        customStyleError = "请填写风格提示词或至少选择一个附加风格"
+                                        return@WantButton
+                                    }
+                                    val created = CustomIllustrationStyle(
+                                        name = name,
+                                        prompt = pr,
+                                        aspectRatio = newStyleRatio,
+                                        extraStyleTags = newStyleExtraTags.trim(),
+                                    )
+                                    val updatedCfg = config.addOrUpdateCustomStyle(created)
+                                    ImageGenSettingsStore.save(context, updatedCfg)
+                                    selectedCustomStyleId = created.id
+                                    selectedRatio = created.aspectRatio
+                                    newStyleName = ""
+                                    newStylePrompt = ""
+                                    newStyleExtraTags = ""
+                                    customStyleError = null
+                                    showAddCustomStyle = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("保存并选用")
+                            }
+                            WantButton(
+                                onClick = {
+                                    showAddCustomStyle = false
+                                    customStyleError = null
+                                },
+                            ) {
+                                Text("取消")
+                            }
+                        }
+                    }
+                }
+
+                // 5. 图片宽高比（卡片插图 & 编辑器均可随时微调）
+                Text("图片宽高比", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ImageGenAspectRatio.entries.forEach { ratio ->
+                        WantFilterChip(
+                            selected = selectedRatio == ratio,
+                            onClick = { if (!generating) selectedRatio = ratio },
+                            label = { Text(ratio.label) },
+                        )
+                    }
+                }
+
+                if (result == null && !generating && verifiedList.isNotEmpty()) {
+                    WantButton(
+                        onClick = { triggerGenerate() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("生成「${currentStyleDisplayName()}」")
                     }
                 }
 
@@ -426,7 +626,7 @@ fun AiImageGenerateDialog(
                     }
                 }
 
-                // 图片预览区
+                // 图片预览区与底部统一主题色按钮组
                 result?.let { gen ->
                     Box(
                         modifier = Modifier
@@ -465,6 +665,7 @@ fun AiImageGenerateDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    // 0.37.4：统一全部底部操作按钮为主题色 WantButton
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -491,7 +692,7 @@ fun AiImageGenerateDialog(
                             }
                         }
                         if (mode == AiImageDialogMode.CARD_ILLUSTRATION) {
-                            WantTextButton(
+                            WantButton(
                                 onClick = {
                                     savingGallery = true
                                     scope.launch {
@@ -513,19 +714,19 @@ fun AiImageGenerateDialog(
                                 Text(if (savingGallery) "保存中…" else "保存到本地")
                             }
                         }
-                        WantTextButton(
+                        WantButton(
                             onClick = { onSaveAsNewNote(gen) },
                             enabled = !generating && !savingGallery,
                         ) {
                             Text(if (mode == AiImageDialogMode.CARD_ILLUSTRATION) "保存成笔记" else "保存成新笔记")
                         }
-                        WantTextButton(
+                        WantButton(
                             onClick = { triggerGenerate() },
                             enabled = !generating && !savingGallery && verifiedList.isNotEmpty(),
                         ) {
                             Text("重新生成")
                         }
-                        WantTextButton(
+                        WantButton(
                             onClick = onDismiss,
                             enabled = !generating && !savingGallery,
                         ) {

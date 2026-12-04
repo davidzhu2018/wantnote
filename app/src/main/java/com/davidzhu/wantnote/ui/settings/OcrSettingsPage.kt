@@ -231,9 +231,9 @@ internal fun OcrSettingsPage(
             ) {
                 Text(if (ocrTesting) "测试中…" else "保存并测试连通性")
             }
-            com.davidzhu.wantnote.ui.components.WantTextButton(
+            WantButton(
                 onClick = {
-                    if (ocrTesting) return@WantTextButton
+                    if (ocrTesting) return@WantButton
                     val cfg = buildCurrentOcrCfg()
                     ocrTesting = true
                     ocrTestStatus = null

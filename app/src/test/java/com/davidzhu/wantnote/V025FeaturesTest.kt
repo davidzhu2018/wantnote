@@ -1,6 +1,7 @@
 package com.davidzhu.wantnote
 
 import com.davidzhu.wantnote.ai.CardIllustrationStyle
+import com.davidzhu.wantnote.ai.CustomIllustrationStyle
 import com.davidzhu.wantnote.ai.ImageGenAspectRatio
 import com.davidzhu.wantnote.ai.ImageGenConfig
 import com.davidzhu.wantnote.ai.ImageGenProviderPreset
@@ -131,5 +132,50 @@ class V025FeaturesTest {
         assertTrue(EditorToolId.DEFAULT_ORDER.contains(EditorToolId.AI_IMAGE))
         val restored = EditorToolId.fromStorageList("gamepad,image,ocr")
         assertTrue(restored.contains(EditorToolId.AI_IMAGE))
+    }
+
+    @Test
+    fun `siliconflow preset uses four active models and adapts Qwen-Image resolution`() {
+        val models = ImageGenProviderPreset.SILICONFLOW.suggestedModels
+        assertEquals(
+            listOf(
+                "Kwai-Kolors/Kolors",
+                "Qwen/Qwen-Image",
+                "Tongyi-MAI/Z-Image-Turbo",
+                "OpenMOSS-Team/MOSS-Image",
+            ),
+            models,
+        )
+        val qwenPayload = ImageGenService.buildRequestPayload(
+            provider = ImageGenProviderPreset.SILICONFLOW,
+            model = "Qwen/Qwen-Image",
+            prompt = "test",
+            aspectRatio = ImageGenAspectRatio.PORTRAIT_3_4,
+        )
+        assertEquals("1140x1472", qwenPayload.getString("image_size"))
+    }
+
+    @Test
+    fun `custom illustration styles persist across json round-trip and include note text`() {
+        val custom = CustomIllustrationStyle(
+            id = "style-1",
+            name = "复古胶片手账",
+            prompt = "以复古胶片感绘制温暖手账插图",
+            aspectRatio = ImageGenAspectRatio.LANDSCAPE_16_9,
+            extraStyleTags = "胶片颗粒、柔光暖调",
+        )
+        val cfg = ImageGenConfig().addOrUpdateCustomStyle(custom)
+        val restored = ImageGenConfig.fromJson(cfg.toJson())
+        assertEquals(1, restored.customStyles.size)
+        assertEquals("复古胶片手账", restored.customStyles.first().name)
+        assertEquals(ImageGenAspectRatio.LANDSCAPE_16_9, restored.customStyles.first().aspectRatio)
+
+        val composed = ImageGenService.composePromptForCustomStyle("今天去公园散步看了夕阳", restored.customStyles.first())
+        assertTrue(composed.contains("复古胶片感"))
+        assertTrue(composed.contains("胶片颗粒、柔光暖调"))
+        assertTrue(composed.contains("今天去公园散步看了夕阳"))
+
+        val removed = restored.removeCustomStyle("style-1")
+        assertTrue(removed.customStyles.isEmpty())
     }
 }

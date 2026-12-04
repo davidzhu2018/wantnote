@@ -19,6 +19,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -26,6 +27,7 @@ import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -47,14 +49,14 @@ enum class ImageGenProviderPreset(
     SILICONFLOW(
         label = "硅基流动（默认）",
         shortLabel = "硅基流动",
-        subtitle = "Kolors / FLUX / Qwen-Image，国内直连速度快",
+        subtitle = "Kolors / Qwen-Image / Z-Image-Turbo / MOSS-Image，国内直连速度快",
         defaultEndpoint = "https://api.siliconflow.cn/v1/images/generations",
         defaultModel = "Kwai-Kolors/Kolors",
         suggestedModels = listOf(
             "Kwai-Kolors/Kolors",
             "Qwen/Qwen-Image",
-            "black-forest-labs/FLUX.1-schnell",
-            "black-forest-labs/FLUX.1-dev",
+            "Tongyi-MAI/Z-Image-Turbo",
+            "OpenMOSS-Team/MOSS-Image",
         ),
         usesImageSizeField = true,
     ),
@@ -153,6 +155,17 @@ enum class CardIllustrationStyle(
     }
 }
 
+/**
+ * 0.37.4：用户自定义插图风格（可配置名称、提示词、默认宽高比与附加风格关键词）。
+ */
+data class CustomIllustrationStyle(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val prompt: String,
+    val aspectRatio: ImageGenAspectRatio = ImageGenAspectRatio.PORTRAIT_3_4,
+    val extraStyleTags: String = "",
+)
+
 enum class ImageGenStylePreset(
     val label: String,
     val styleInstruction: String,
@@ -204,6 +217,7 @@ data class ImageGenConfig(
     val defaultPrompt: String = DEFAULT_ILLUSTRATION_PROMPT,
     val defaultAspectRatio: ImageGenAspectRatio = ImageGenAspectRatio.PORTRAIT_3_4,
     val defaultCardStyle: CardIllustrationStyle = CardIllustrationStyle.JAPANESE_COMIC,
+    val customStyles: List<CustomIllustrationStyle> = emptyList(),
 ) {
     fun profileOf(provider: ImageGenProviderPreset = activeProvider): ImageGenProviderProfile =
         profiles[provider] ?: ImageGenProviderProfile()
@@ -231,6 +245,28 @@ data class ImageGenConfig(
     fun verifiedProviders(): List<ImageGenProviderPreset> =
         ImageGenProviderPreset.entries.filter { isProviderVerified(it) }
 
+    fun availableModelsFor(provider: ImageGenProviderPreset): List<String> {
+        val list = LinkedHashSet<String>()
+        provider.suggestedModels.forEach { if (it.isNotBlank()) list += it }
+        val customModel = profileOf(provider).model.trim()
+        if (customModel.isNotBlank()) list += customModel
+        if (list.isEmpty() && provider.defaultModel.isNotBlank()) list += provider.defaultModel
+        return list.toList()
+    }
+
+    fun addOrUpdateCustomStyle(style: CustomIllustrationStyle): ImageGenConfig {
+        val idx = customStyles.indexOfFirst { it.id == style.id }
+        val updated = if (idx >= 0) {
+            customStyles.toMutableList().apply { set(idx, style) }
+        } else {
+            customStyles + style
+        }
+        return copy(customStyles = updated)
+    }
+
+    fun removeCustomStyle(styleId: String): ImageGenConfig =
+        copy(customStyles = customStyles.filterNot { it.id == styleId })
+
     fun withProfile(
         provider: ImageGenProviderPreset,
         profile: ImageGenProviderProfile,
@@ -254,6 +290,19 @@ data class ImageGenConfig(
             )
         }
         put("profiles", profObj)
+        val stylesArr = JSONArray()
+        customStyles.forEach { st ->
+            stylesArr.put(
+                JSONObject().apply {
+                    put("id", st.id)
+                    put("name", st.name)
+                    put("prompt", st.prompt)
+                    put("aspectRatio", st.aspectRatio.name)
+                    put("extraStyleTags", st.extraStyleTags)
+                },
+            )
+        }
+        put("customStyles", stylesArr)
     }.toString()
 
     companion object {
@@ -376,12 +425,29 @@ rich storytelling details.
                         }
                     }
                 }
+                val stylesArr = o.optJSONArray("customStyles")
+                val parsedStyles = mutableListOf<CustomIllustrationStyle>()
+                if (stylesArr != null) {
+                    for (i in 0 until stylesArr.length()) {
+                        val sObj = stylesArr.optJSONObject(i) ?: continue
+                        val name = sObj.optString("name").trim()
+                        if (name.isBlank()) continue
+                        parsedStyles += CustomIllustrationStyle(
+                            id = sObj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            name = name,
+                            prompt = sObj.optString("prompt"),
+                            aspectRatio = ImageGenAspectRatio.fromStorage(sObj.optString("aspectRatio")),
+                            extraStyleTags = sObj.optString("extraStyleTags"),
+                        )
+                    }
+                }
                 ImageGenConfig(
                     activeProvider = active,
                     profiles = map,
                     defaultPrompt = prompt,
                     defaultAspectRatio = ratio,
                     defaultCardStyle = cardStyle,
+                    customStyles = parsedStyles,
                 )
             }.getOrDefault(ImageGenConfig())
         }
@@ -523,6 +589,30 @@ object ImageGenService {
     /**
      * 构建各厂商兼容的生图请求体（纯函数，便于单元测试）。
      */
+    /**
+     * 组合用户自定义风格提示词（始终附带笔记文字内容）。
+     */
+    fun composePromptForCustomStyle(
+        userContent: String,
+        customStyle: CustomIllustrationStyle,
+    ): String {
+        val content = userContent.trim().take(2400)
+        val header = buildString {
+            val p = customStyle.prompt.trim()
+            val tags = customStyle.extraStyleTags.trim()
+            if (p.isNotBlank()) append(p)
+            if (tags.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append("附加风格要求：").append(tags)
+            }
+        }
+        return when {
+            header.isBlank() -> content
+            content.isBlank() -> header
+            else -> "$header\n\n【笔记文字内容】：\n$content"
+        }
+    }
+
     fun buildRequestPayload(
         provider: ImageGenProviderPreset,
         model: String,
@@ -532,7 +622,18 @@ object ImageGenService {
         put("model", model)
         put("prompt", prompt)
         if (provider.usesImageSizeField) {
-            put("image_size", aspectRatio.sizeValue)
+            val sizeStr = if (model.contains("Qwen-Image", ignoreCase = true)) {
+                when (aspectRatio) {
+                    ImageGenAspectRatio.SQUARE -> "1328x1328"
+                    ImageGenAspectRatio.PORTRAIT_3_4 -> "1140x1472"
+                    ImageGenAspectRatio.LANDSCAPE_4_3 -> "1472x1140"
+                    ImageGenAspectRatio.PORTRAIT_9_16 -> "928x1664"
+                    ImageGenAspectRatio.LANDSCAPE_16_9 -> "1664x928"
+                }
+            } else {
+                aspectRatio.sizeValue
+            }
+            put("image_size", sizeStr)
             put("batch_size", 1)
         } else {
             put("size", aspectRatio.sizeValue)
@@ -601,6 +702,7 @@ object ImageGenService {
         modelOverride: String? = null,
         aspectRatio: ImageGenAspectRatio? = null,
         style: ImageGenStylePreset = ImageGenStylePreset.JAPANESE_COMIC,
+        customStyleOverride: CustomIllustrationStyle? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -622,7 +724,11 @@ object ImageGenService {
                 error("未配置生图模型名称，请检查「图像生成模型设置」")
             }
 
-            val finalPrompt = composePrompt(userContent, style, cfg.defaultPrompt)
+            val finalPrompt = if (customStyleOverride != null) {
+                composePromptForCustomStyle(userContent, customStyleOverride)
+            } else {
+                composePrompt(userContent, style, cfg.defaultPrompt)
+            }
             if (finalPrompt.isBlank()) {
                 error("提示词为空，请输入描述或选择包含内容的笔记")
             }

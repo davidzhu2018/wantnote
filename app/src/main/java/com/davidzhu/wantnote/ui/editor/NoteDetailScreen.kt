@@ -623,7 +623,7 @@ fun NoteDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        WantTextButton(
+                        com.davidzhu.wantnote.ui.components.WantButton(
                             onClick = {
                                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("OCR识别结果", editableText))
@@ -631,7 +631,7 @@ fun NoteDetailScreen(
                             },
                             modifier = Modifier.weight(1f),
                         ) { Text("复制文字") }
-                        WantTextButton(
+                        com.davidzhu.wantnote.ui.components.WantButton(
                             onClick = {
                                 val finalText = editableText.trim()
                                 ocrResultText = null
@@ -651,7 +651,7 @@ fun NoteDetailScreen(
                 }
             },
             confirmButton = {
-                WantTextButton(onClick = { ocrResultText = null }) { Text("退出") }
+                com.davidzhu.wantnote.ui.components.WantButton(onClick = { ocrResultText = null }) { Text("退出") }
             },
         )
     }

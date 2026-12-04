@@ -241,9 +241,9 @@ fun SpeechToTextSettingsPage(
                     ) {
                         Text(if (testing) "测试中…" else "保存并测试连通性")
                     }
-                    WantTextButton(
+                    WantButton(
                         onClick = {
-                            if (testing) return@WantTextButton
+                            if (testing) return@WantButton
                             testing = true
                             val cfg = currentDraft()
                             scope.launch {
@@ -318,9 +318,9 @@ fun SpeechToTextSettingsPage(
                     ) {
                         Text(if (testing) "测试中…" else "保存并测试连通性")
                     }
-                    WantTextButton(
+                    WantButton(
                         onClick = {
-                            if (testing) return@WantTextButton
+                            if (testing) return@WantButton
                             testing = true
                             val cfg = currentDraft()
                             scope.launch {
@@ -418,9 +418,9 @@ fun SpeechToTextSettingsPage(
                     ) {
                         Text(if (testing) "测试中…" else "保存并测试连通性")
                     }
-                    WantTextButton(
+                    WantButton(
                         onClick = {
-                            if (testing) return@WantTextButton
+                            if (testing) return@WantButton
                             testing = true
                             val cfg = currentDraft()
                             scope.launch {
@@ -484,9 +484,9 @@ fun SpeechToTextSettingsPage(
                     ) {
                         Text(if (testing) "测试中…" else "保存并测试连通性")
                     }
-                    WantTextButton(
+                    WantButton(
                         onClick = {
-                            if (testing) return@WantTextButton
+                            if (testing) return@WantButton
                             testing = true
                             val cfg = currentDraft()
                             scope.launch {
