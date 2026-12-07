@@ -672,4 +672,53 @@ object GetNoteSyncService {
             report
         }
     }
+
+    /**
+     * 0.37.8：卡片长按「发送到得到大脑」（支持选择目标知识库或保存到全部笔记）。
+     */
+    suspend fun sendNoteToTopic(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        tags: List<com.davidzhu.wantnote.data.Tag>,
+        topicId: String,
+        topicName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cfg = GetNoteConfigStore.load(context)
+        if (!cfg.isConfigured()) {
+            return@withContext Result.failure(
+                IllegalStateException("请先在「设置 → 生态互联 → 得到大脑（Get 笔记）」中配置 API Key 与 Client ID"),
+            )
+        }
+        val targetTopicId = topicId.trim()
+        val isReadOnly = cfg.cachedTopics.firstOrNull { it.topicId == targetTopicId }?.readOnly == true
+        if (isReadOnly) {
+            return@withContext Result.failure(IllegalStateException("订阅的知识库为只读，无法向其发送笔记"))
+        }
+        if (note.title.isBlank() && contentMarkdown.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("笔记内容为空，无法发送到得到大脑"))
+        }
+        runCatching {
+            val tagPaths = tags.mapNotNull { it.path.trim().takeIf { p -> p.isNotBlank() } }.distinct()
+            val payload = buildSaveNotePayload(
+                title = note.title,
+                contentMarkdown = contentMarkdown,
+                tags = tagPaths,
+                topicId = targetTopicId,
+            )
+            executeApi(
+                apiKey = cfg.apiKey,
+                clientId = cfg.clientId,
+                method = "POST",
+                path = "/open/api/v1/resource/note/save",
+                bodyJson = payload,
+            )
+            val label = if (targetTopicId.isBlank() || targetTopicId == GetNoteConfig.ALL_NOTES_TOPIC_ID) {
+                "全部笔记"
+            } else {
+                topicName.ifBlank { targetTopicId }
+            }
+            "已发送到得到大脑「$label」"
+        }
+    }
 }

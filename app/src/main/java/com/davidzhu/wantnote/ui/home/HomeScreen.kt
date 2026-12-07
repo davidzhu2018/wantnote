@@ -162,6 +162,8 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     var menuNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var aiIllustrationTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var yuqueSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var getNoteSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
@@ -955,6 +957,71 @@ fun HomeScreen(
         )
     }
 
+    yuqueSendTarget?.let { target ->
+        val srcTitle = SearchText.displayTitle(target.note)
+        com.davidzhu.wantnote.ui.components.YuqueSendTargetDialog(
+            noteTitle = srcTitle,
+            sending = busy,
+            onDismiss = { if (!busy) yuqueSendTarget = null },
+            onConfirmSend = { repoId, repoName ->
+                busy = true
+                busyLabel = "正在发送到语雀「$repoName」…"
+                scope.launch {
+                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.loadContent(target.note)
+                    }
+                    val res = com.davidzhu.wantnote.sync.YuqueSyncService.sendNoteToRepo(
+                        context = context,
+                        note = target.note,
+                        contentMarkdown = md,
+                        repoId = repoId,
+                        repoName = repoName,
+                    )
+                    busy = false
+                    busyLabel = ""
+                    yuqueSendTarget = null
+                    res.fold(
+                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "发送到语雀失败") },
+                    )
+                }
+            },
+        )
+    }
+
+    getNoteSendTarget?.let { target ->
+        val srcTitle = SearchText.displayTitle(target.note)
+        com.davidzhu.wantnote.ui.components.GetNoteSendTargetDialog(
+            noteTitle = srcTitle,
+            sending = busy,
+            onDismiss = { if (!busy) getNoteSendTarget = null },
+            onConfirmSend = { topicId, topicName ->
+                busy = true
+                busyLabel = "正在发送到得到大脑「$topicName」…"
+                scope.launch {
+                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.loadContent(target.note)
+                    }
+                    val res = com.davidzhu.wantnote.sync.GetNoteSyncService.sendNoteToTopic(
+                        context = context,
+                        note = target.note,
+                        contentMarkdown = md,
+                        tags = target.tags,
+                        topicId = topicId,
+                        topicName = topicName,
+                    )
+                    busy = false
+                    busyLabel = ""
+                    getNoteSendTarget = null
+                    res.fold(
+                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "发送到得到大脑失败") },
+                    )
+                }
+            },
+        )
+    }
+
     menuNote?.let { target ->
         WantAlertDialog(
             onDismissRequest = { if (!busy) menuNote = null },
@@ -1139,6 +1206,24 @@ fun HomeScreen(
                                     snackbar.showSnackbar(error.message ?: "发送到写拉松失败")
                                 },
                             )
+                        }
+                    }
+                    HomeMenuAction("发送到语雀", enabled = !busy) {
+                        menuNote = null
+                        val yqCfg = com.davidzhu.wantnote.sync.YuqueConfigStore.load(context)
+                        if (!yqCfg.isConfigured()) {
+                            scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 语雀」中配置 Token 并拉取知识库") }
+                        } else {
+                            yuqueSendTarget = target
+                        }
+                    }
+                    HomeMenuAction("发送到得到大脑", enabled = !busy) {
+                        menuNote = null
+                        val gnCfg = com.davidzhu.wantnote.sync.GetNoteConfigStore.load(context)
+                        if (!gnCfg.isConfigured()) {
+                            scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 得到大脑（Get 笔记）」中配置 API Key 与 Client ID") }
+                        } else {
+                            getNoteSendTarget = target
                         }
                     }
                     HomeMenuAction("发送到Dinox", enabled = !busy) {

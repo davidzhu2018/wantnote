@@ -771,4 +771,40 @@ object YuqueSyncService {
             report
         }
     }
+
+    /**
+     * 0.37.8：卡片长按「发送到语雀」（支持指定目标知识库）。
+     */
+    suspend fun sendNoteToRepo(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        repoId: String,
+        repoName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cfg = YuqueConfigStore.load(context)
+        if (!cfg.isConfigured()) {
+            return@withContext Result.failure(
+                IllegalStateException("请先在「设置 → 生态互联 → 语雀」中配置 Token 并完成验证"),
+            )
+        }
+        val targetRepoId = repoId.trim()
+        if (targetRepoId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("请选择目标语雀知识库"))
+        }
+        if (note.title.isBlank() && contentMarkdown.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("笔记内容为空，无法发送到语雀"))
+        }
+        runCatching {
+            val payload = buildCreateOrUpdateDocPayload(note.title, contentMarkdown)
+            executeApi(
+                apiBase = cfg.resolvedApiBase(),
+                token = cfg.token,
+                method = "POST",
+                path = "/repos/$targetRepoId/docs",
+                bodyJson = payload,
+            )
+            "已发送到语雀「${repoName.ifBlank { targetRepoId }}」"
+        }
+    }
 }

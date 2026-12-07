@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.8",
+            date = "2026-12-07",
+            items = listOf(
+                "首页卡片长按菜单新增「发送到语雀」，弹出目标知识库选择器（支持实时刷新语雀知识库列表），一键将笔记发布为对应知识库文档",
+                "首页卡片长按菜单新增「发送到得到大脑」，弹出目标知识库选择器（支持保存到全部笔记或任意自有知识库，自动过滤只读订阅知识库并附带笔记标签）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.7",
             date = "2026-12-07",
             items = listOf(
