@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.1",
+            date = "2026-12-07",
+            items = listOf(
+                "启用全新想记正式 Logo，全面替换 Android 桌面自适应图标（含全分辨率 mipmap 兼容图标）与「设置 → 关于」页面品牌图标",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.0",
             date = "2026-12-07",
             items = listOf(
