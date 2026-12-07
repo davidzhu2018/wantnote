@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.9",
+            date = "2026-12-07",
+            items = listOf(
+                "重构首页卡片操作弹窗为精简两级分类菜单（一级仅保留 7 项：编辑笔记、快捷标记…、外观与附件…、重新生成…、AI 工具…、发送到…、删除笔记），将 6 个外部发送平台、3 项重新生成、3 项 AI 工具等按功能收纳进二级子菜单，显著降低决策负担",
+                "主页笔记卡片右上角新增显性「…」更多操作按钮（全视图通用），单击即可直接唤出操作弹窗，与长按手势保持一致",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.8",
             date = "2026-12-07",
             items = listOf(

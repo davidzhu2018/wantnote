@@ -1023,9 +1023,22 @@ fun HomeScreen(
     }
 
     menuNote?.let { target ->
+        // 0.37.9：两级分类菜单（一级仅 7 项，减少决策心智负担；点击分组进入二级子菜单）
+        var activeSubMenu by remember(target.note.id) { mutableStateOf("") }
+        val attInfo = remember(target) {
+            com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+        }
+        val subMenuTitle = when (activeSubMenu) {
+            "MARK" -> "快捷标记"
+            "STYLE" -> "外观与附件"
+            "REGEN" -> "重新生成"
+            "AI" -> "AI 工具"
+            "SEND" -> "发送到"
+            else -> SearchText.displayTitle(target.note)
+        }
         WantAlertDialog(
             onDismissRequest = { if (!busy) menuNote = null },
-            title = { Text(SearchText.displayTitle(target.note), maxLines = 2) },
+            title = { Text(subMenuTitle, maxLines = 2) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1040,209 +1053,252 @@ fun HomeScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HomeMenuAction("编辑笔记") {
-                        menuNote = null
-                        onEditNote(target.note.id)
-                    }
-                    HomeMenuAction(if (target.note.pinned) "取消置顶" else "置顶", enabled = !busy) {
-                        val nextPinned = !target.note.pinned
-                        val id = target.note.id
-                        menuNote = null
-                        scope.launch {
-                            repository.setPinned(id, nextPinned)
-                            snackbar.showSnackbar(if (nextPinned) "已置顶笔记" else "已取消置顶")
+                    if (activeSubMenu.isNotEmpty()) {
+                        HomeMenuAction("← 返回上一级", enabled = !busy) {
+                            activeSubMenu = ""
                         }
                     }
-                    HomeMenuAction(if (target.note.starred) "取消星标" else "星标", enabled = !busy) {
-                        val nextStarred = !target.note.starred
-                        val id = target.note.id
-                        menuNote = null
-                        scope.launch {
-                            repository.setStarred(id, nextStarred)
-                            snackbar.showSnackbar(if (nextStarred) "已添加星标" else "已取消星标")
-                        }
-                    }
-                    HomeMenuAction("多选", enabled = !busy) {
-                        menuNote = null
-                        vm.enterMultiSelect(target.note.id)
-                    }
-                    HomeMenuAction("重新生成标题", enabled = !busy) {
-                        generateField(target, wantTitle = true)
-                    }
-                    HomeMenuAction("重新生成标签", enabled = !busy) {
-                        generateField(target, wantTitle = false)
-                    }
-                    HomeMenuAction("重新分配卡片盒", enabled = !busy) {
-                        autoAssignBox(target)
-                    }
-                    HomeMenuAction("设置底纹样式", enabled = !busy) {
-                        menuNote = null
-                        patternTargetNote = target
-                    }
-                    val attInfo = remember(target) {
-                        com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
-                    }
-                    HomeMenuAction("附件来源：${attInfo.state.label}", enabled = !busy) {
-                        menuNote = null
-                        attachmentSourceNote = target
-                    }
-                    HomeMenuAction("AI 生成插图", enabled = !busy) {
-                        menuNote = null
-                        if (!settings.aiEnableImageGen) {
-                            scope.launch { snackbar.showSnackbar("当前AI生图能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
-                        } else {
-                            aiIllustrationTarget = target
-                        }
-                    }
-                    HomeMenuAction("AI 总结", enabled = !busy) {
-                        val id = target.note.id
-                        val srcTitle = SearchText.displayTitle(target.note)
-                        menuNote = null
-                        if (!settings.aiEnableSummary) {
-                            scope.launch { snackbar.showSnackbar("AI提炼能力已关闭") }
-                        } else {
-                            busy = true
-                            busyLabel = "正在生成 AI 总结…"
-                            scope.launch {
-                                val res = ai.generateCardSummary(id)
-                                busy = false
-                                busyLabel = ""
-                                res.fold(
-                                    onSuccess = { text ->
-                                        aiCardResult = AiCardResult("AI 总结", id, srcTitle, text)
-                                    },
-                                    onFailure = { err ->
-                                        snackbar.showSnackbar(err.message ?: "AI 总结生成失败，请检查 AI 设置")
-                                    },
-                                )
+                    when (activeSubMenu) {
+                        "" -> {
+                            HomeMenuAction("编辑笔记") {
+                                menuNote = null
+                                onEditNote(target.note.id)
+                            }
+                            HomeMenuAction("快捷标记（置顶 / 星标 / 多选） ›", enabled = !busy) {
+                                activeSubMenu = "MARK"
+                            }
+                            HomeMenuAction("外观与附件（底纹 / 附件来源） ›", enabled = !busy) {
+                                activeSubMenu = "STYLE"
+                            }
+                            HomeMenuAction("重新生成…（标题 / 标签 / 卡片盒） ›", enabled = !busy) {
+                                activeSubMenu = "REGEN"
+                            }
+                            HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
+                                activeSubMenu = "AI"
+                            }
+                            HomeMenuAction("发送到…（6 个平台） ›", enabled = !busy) {
+                                activeSubMenu = "SEND"
+                            }
+                            HomeMenuAction("删除笔记", enabled = !busy) {
+                                menuNote = null
+                                deleteTarget = target
                             }
                         }
-                    }
-                    HomeMenuAction("AI 商业洞察", enabled = !busy) {
-                        val id = target.note.id
-                        val srcTitle = SearchText.displayTitle(target.note)
-                        menuNote = null
-                        if (!settings.aiEnableInsight) {
-                            scope.launch { snackbar.showSnackbar("AI洞察能力已关闭") }
-                        } else {
-                            busy = true
-                            busyLabel = "正在生成 AI 商业洞察…"
-                            scope.launch {
-                                val res = ai.generateBusinessInsight(id)
-                                busy = false
-                                busyLabel = ""
-                                res.fold(
-                                    onSuccess = { text ->
-                                        aiCardResult = AiCardResult("AI 商业洞察", id, srcTitle, text)
-                                    },
-                                    onFailure = { err ->
-                                        snackbar.showSnackbar(err.message ?: "AI 商业洞察生成失败，请检查 AI 设置")
-                                    },
-                                )
+
+                        "MARK" -> {
+                            HomeMenuAction(if (target.note.pinned) "取消置顶" else "置顶", enabled = !busy) {
+                                val nextPinned = !target.note.pinned
+                                val id = target.note.id
+                                menuNote = null
+                                scope.launch {
+                                    repository.setPinned(id, nextPinned)
+                                    snackbar.showSnackbar(if (nextPinned) "已置顶笔记" else "已取消置顶")
+                                }
+                            }
+                            HomeMenuAction(if (target.note.starred) "取消星标" else "星标", enabled = !busy) {
+                                val nextStarred = !target.note.starred
+                                val id = target.note.id
+                                menuNote = null
+                                scope.launch {
+                                    repository.setStarred(id, nextStarred)
+                                    snackbar.showSnackbar(if (nextStarred) "已添加星标" else "已取消星标")
+                                }
+                            }
+                            HomeMenuAction("多选", enabled = !busy) {
+                                menuNote = null
+                                vm.enterMultiSelect(target.note.id)
                             }
                         }
-                    }
-                    HomeMenuAction("发送到flomo", enabled = !busy) {
-                        menuNote = null
-                        busy = true
-                        scope.launch {
-                            val result = ExternalReadingSyncService.sendNoteToFlomo(
-                                webhookUrl = settings.flomoWebhookUrl,
-                                note = target.note,
-                                tags = target.tags,
-                            )
-                            busy = false
-                            result.fold(
-                                onSuccess = { snackbar.showSnackbar("已发送到 Flomo") },
-                                onFailure = { error ->
-                                    snackbar.showSnackbar(error.message ?: "发送到 Flomo 失败")
-                                },
-                            )
-                        }
-                    }
-                    HomeMenuAction("发送到 inBox 笔记", enabled = !busy) {
-                        menuNote = null
-                        busy = true
-                        busyLabel = "正在发送到 inBox 笔记…"
-                        scope.launch {
-                            val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                repository.loadContent(target.note)
+
+                        "STYLE" -> {
+                            HomeMenuAction("设置底纹样式", enabled = !busy) {
+                                menuNote = null
+                                patternTargetNote = target
                             }
-                            val result = com.davidzhu.wantnote.sync.InboxNoteService.sendNote(
-                                context = context,
-                                note = target.note,
-                                contentMarkdown = md,
-                                tags = target.tags,
-                            )
-                            busy = false
-                            busyLabel = ""
-                            result.fold(
-                                onSuccess = { msg -> snackbar.showSnackbar(msg) },
-                                onFailure = { error ->
-                                    snackbar.showSnackbar(error.message ?: "发送到 inBox 笔记失败")
-                                },
-                            )
-                        }
-                    }
-                    HomeMenuAction("发送到写拉松 Writeathon", enabled = !busy) {
-                        menuNote = null
-                        busy = true
-                        busyLabel = "正在发送到写拉松 Writeathon…"
-                        scope.launch {
-                            val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                repository.loadContent(target.note)
+                            HomeMenuAction("附件来源：${attInfo.state.label}", enabled = !busy) {
+                                menuNote = null
+                                attachmentSourceNote = target
                             }
-                            val result = com.davidzhu.wantnote.sync.WriteathonSyncService.sendNoteToWriteathon(
-                                context = context,
-                                note = target.note,
-                                contentMarkdown = md,
-                                tags = target.tags,
-                            )
-                            busy = false
-                            busyLabel = ""
-                            result.fold(
-                                onSuccess = { msg -> snackbar.showSnackbar(msg) },
-                                onFailure = { error ->
-                                    snackbar.showSnackbar(error.message ?: "发送到写拉松失败")
-                                },
-                            )
                         }
-                    }
-                    HomeMenuAction("发送到语雀", enabled = !busy) {
-                        menuNote = null
-                        val yqCfg = com.davidzhu.wantnote.sync.YuqueConfigStore.load(context)
-                        if (!yqCfg.isConfigured()) {
-                            scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 语雀」中配置 Token 并拉取知识库") }
-                        } else {
-                            yuqueSendTarget = target
+
+                        "REGEN" -> {
+                            HomeMenuAction("重新生成标题", enabled = !busy) {
+                                generateField(target, wantTitle = true)
+                            }
+                            HomeMenuAction("重新生成标签", enabled = !busy) {
+                                generateField(target, wantTitle = false)
+                            }
+                            HomeMenuAction("重新分配卡片盒", enabled = !busy) {
+                                autoAssignBox(target)
+                            }
                         }
-                    }
-                    HomeMenuAction("发送到得到大脑", enabled = !busy) {
-                        menuNote = null
-                        val gnCfg = com.davidzhu.wantnote.sync.GetNoteConfigStore.load(context)
-                        if (!gnCfg.isConfigured()) {
-                            scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 得到大脑（Get 笔记）」中配置 API Key 与 Client ID") }
-                        } else {
-                            getNoteSendTarget = target
+
+                        "AI" -> {
+                            HomeMenuAction("AI 生成插图", enabled = !busy) {
+                                menuNote = null
+                                if (!settings.aiEnableImageGen) {
+                                    scope.launch { snackbar.showSnackbar("当前AI生图能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                                } else {
+                                    aiIllustrationTarget = target
+                                }
+                            }
+                            HomeMenuAction("AI 总结", enabled = !busy) {
+                                val id = target.note.id
+                                val srcTitle = SearchText.displayTitle(target.note)
+                                menuNote = null
+                                if (!settings.aiEnableSummary) {
+                                    scope.launch { snackbar.showSnackbar("AI提炼能力已关闭") }
+                                } else {
+                                    busy = true
+                                    busyLabel = "正在生成 AI 总结…"
+                                    scope.launch {
+                                        val res = ai.generateCardSummary(id)
+                                        busy = false
+                                        busyLabel = ""
+                                        res.fold(
+                                            onSuccess = { text ->
+                                                aiCardResult = AiCardResult("AI 总结", id, srcTitle, text)
+                                            },
+                                            onFailure = { err ->
+                                                snackbar.showSnackbar(err.message ?: "AI 总结生成失败，请检查 AI 设置")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            HomeMenuAction("AI 商业洞察", enabled = !busy) {
+                                val id = target.note.id
+                                val srcTitle = SearchText.displayTitle(target.note)
+                                menuNote = null
+                                if (!settings.aiEnableInsight) {
+                                    scope.launch { snackbar.showSnackbar("AI洞察能力已关闭") }
+                                } else {
+                                    busy = true
+                                    busyLabel = "正在生成 AI 商业洞察…"
+                                    scope.launch {
+                                        val res = ai.generateBusinessInsight(id)
+                                        busy = false
+                                        busyLabel = ""
+                                        res.fold(
+                                            onSuccess = { text ->
+                                                aiCardResult = AiCardResult("AI 商业洞察", id, srcTitle, text)
+                                            },
+                                            onFailure = { err ->
+                                                snackbar.showSnackbar(err.message ?: "AI 商业洞察生成失败，请检查 AI 设置")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                    HomeMenuAction("发送到Dinox", enabled = !busy) {
-                        menuNote = null
-                        val attCheck = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
-                        if (attCheck.localPaths.isNotEmpty()) {
-                            dinoxLocalWarningTarget = target
-                        } else {
-                            sendTarget = target
+
+                        "SEND" -> {
+                            HomeMenuAction("发送到 Flomo", enabled = !busy) {
+                                menuNote = null
+                                busy = true
+                                scope.launch {
+                                    val result = ExternalReadingSyncService.sendNoteToFlomo(
+                                        webhookUrl = settings.flomoWebhookUrl,
+                                        note = target.note,
+                                        tags = target.tags,
+                                    )
+                                    busy = false
+                                    result.fold(
+                                        onSuccess = { snackbar.showSnackbar("已发送到 Flomo") },
+                                        onFailure = { error ->
+                                            snackbar.showSnackbar(error.message ?: "发送到 Flomo 失败")
+                                        },
+                                    )
+                                }
+                            }
+                            HomeMenuAction("发送到 inBox 笔记", enabled = !busy) {
+                                menuNote = null
+                                busy = true
+                                busyLabel = "正在发送到 inBox 笔记…"
+                                scope.launch {
+                                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        repository.loadContent(target.note)
+                                    }
+                                    val result = com.davidzhu.wantnote.sync.InboxNoteService.sendNote(
+                                        context = context,
+                                        note = target.note,
+                                        contentMarkdown = md,
+                                        tags = target.tags,
+                                    )
+                                    busy = false
+                                    busyLabel = ""
+                                    result.fold(
+                                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                                        onFailure = { error ->
+                                            snackbar.showSnackbar(error.message ?: "发送到 inBox 笔记失败")
+                                        },
+                                    )
+                                }
+                            }
+                            HomeMenuAction("发送到写拉松 Writeathon", enabled = !busy) {
+                                menuNote = null
+                                busy = true
+                                busyLabel = "正在发送到写拉松 Writeathon…"
+                                scope.launch {
+                                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        repository.loadContent(target.note)
+                                    }
+                                    val result = com.davidzhu.wantnote.sync.WriteathonSyncService.sendNoteToWriteathon(
+                                        context = context,
+                                        note = target.note,
+                                        contentMarkdown = md,
+                                        tags = target.tags,
+                                    )
+                                    busy = false
+                                    busyLabel = ""
+                                    result.fold(
+                                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                                        onFailure = { error ->
+                                            snackbar.showSnackbar(error.message ?: "发送到写拉松失败")
+                                        },
+                                    )
+                                }
+                            }
+                            HomeMenuAction("发送到语雀", enabled = !busy) {
+                                menuNote = null
+                                val yqCfg = com.davidzhu.wantnote.sync.YuqueConfigStore.load(context)
+                                if (!yqCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 语雀」中配置 Token 并拉取知识库") }
+                                } else {
+                                    yuqueSendTarget = target
+                                }
+                            }
+                            HomeMenuAction("发送到得到大脑", enabled = !busy) {
+                                menuNote = null
+                                val gnCfg = com.davidzhu.wantnote.sync.GetNoteConfigStore.load(context)
+                                if (!gnCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 得到大脑（Get 笔记）」中配置 API Key 与 Client ID") }
+                                } else {
+                                    getNoteSendTarget = target
+                                }
+                            }
+                            HomeMenuAction("发送到 Dinox", enabled = !busy) {
+                                menuNote = null
+                                val attCheck = com.davidzhu.wantnote.imagehost.NoteAttachmentMigrator.inspect(target.note, target.blocks)
+                                if (attCheck.localPaths.isNotEmpty()) {
+                                    dinoxLocalWarningTarget = target
+                                } else {
+                                    sendTarget = target
+                                }
+                            }
                         }
-                    }
-                    HomeMenuAction("删除笔记", enabled = !busy) {
-                        menuNote = null
-                        deleteTarget = target
                     }
                 }
             },
             confirmButton = {
-                WantTextButton(onClick = { menuNote = null }, enabled = !busy) { Text("取消") }
+                WantTextButton(
+                    onClick = {
+                        if (activeSubMenu.isNotEmpty()) activeSubMenu = "" else menuNote = null
+                    },
+                    enabled = !busy,
+                ) {
+                    Text(if (activeSubMenu.isNotEmpty()) "返回" else "取消")
+                }
             },
         )
     }
