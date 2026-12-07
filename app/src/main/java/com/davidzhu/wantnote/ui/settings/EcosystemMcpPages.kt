@@ -71,6 +71,8 @@ private enum class EcosystemPage(val title: String) {
     WEREAD("微信读书"),
     INBOX("inBox 笔记"),
     WRITEATHON("写拉松 Writeathon"),
+    YUQUE("语雀"),
+    GET_NOTE("得到大脑（Get 笔记）"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -192,6 +194,32 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.WRITEATHON },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val yqCfg by com.davidzhu.wantnote.sync.YuqueConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "语雀",
+                        subtitle = if (yqCfg.isConfigured()) {
+                            "已绑定 ${yqCfg.username} · 知识库 ${yqCfg.cachedRepos.size} 个 · 同步规则 ${yqCfg.rules.size} 条"
+                        } else {
+                            "配置语雀 Token，支持知识库单向拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.YUQUE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val gnCfg by com.davidzhu.wantnote.sync.GetNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "得到大脑（Get 笔记）",
+                        subtitle = if (gnCfg.isConfigured()) {
+                            "已配置 OpenAPI · 知识库 ${gnCfg.cachedTopics.size} 个 · 同步规则 ${gnCfg.rules.size} 条"
+                        } else {
+                            "配置得到大脑 API Key 与 Client ID，支持知识库单向拉取与双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.GET_NOTE },
+                    )
                 }
             }
         }
@@ -235,6 +263,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "写拉松 Writeathon", onBack = { page = EcosystemPage.MENU })
                 WriteathonSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.YUQUE -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "语雀", onBack = { page = EcosystemPage.MENU })
+                YuqueSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.GET_NOTE -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "得到大脑（Get 笔记）", onBack = { page = EcosystemPage.MENU })
+                GetNoteSyncSubPage(snackbar = snackbar)
             }
         }
     }

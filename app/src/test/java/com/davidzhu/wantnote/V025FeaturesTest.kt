@@ -9,7 +9,15 @@ import com.davidzhu.wantnote.ai.ImageGenProviderProfile
 import com.davidzhu.wantnote.ai.ImageGenService
 import com.davidzhu.wantnote.ai.ImageGenStylePreset
 import com.davidzhu.wantnote.data.AppSettings
+import com.davidzhu.wantnote.sync.ExternalSyncDirection
+import com.davidzhu.wantnote.sync.ExternalSyncRule
+import com.davidzhu.wantnote.sync.GetNoteConfig
+import com.davidzhu.wantnote.sync.GetNoteSyncService
+import com.davidzhu.wantnote.sync.GetNoteTopic
 import com.davidzhu.wantnote.sync.InboxConfig
+import com.davidzhu.wantnote.sync.YuqueConfig
+import com.davidzhu.wantnote.sync.YuqueRepo
+import com.davidzhu.wantnote.sync.YuqueSyncService
 import com.davidzhu.wantnote.sync.InboxNoteService
 import com.davidzhu.wantnote.sync.WriteathonCardMapping
 import com.davidzhu.wantnote.sync.WriteathonConfig
@@ -331,5 +339,80 @@ class V025FeaturesTest {
         assertEquals(2, spaces.size)
         assertEquals("default", spaces[0].id)
         assertEquals("66a1", spaces[1].id)
+    }
+
+    @Test
+    fun `yuque config round-trips repos and sync rules and parses openapi responses`() {
+        val rule = ExternalSyncRule(
+            id = "yq-r1",
+            name = "读书库双向同步",
+            direction = ExternalSyncDirection.BIDIRECTIONAL,
+            remoteSpaceId = "12345",
+            remoteSpaceName = "读书知识库",
+            localBoxName = "读书卡片",
+            tagFilter = "读书",
+        )
+        val cfg = YuqueConfig(
+            token = "yq-tok",
+            userId = "99",
+            login = "david",
+            username = "David",
+            cachedRepos = listOf(YuqueRepo("12345", "david/books", "读书知识库", 12)),
+            rules = listOf(rule),
+        )
+        val restored = YuqueConfig.fromJson(cfg.toJson())
+        assertTrue(restored.isConfigured())
+        assertEquals(1, restored.cachedRepos.size)
+        assertEquals(1, restored.rules.size)
+        assertEquals(ExternalSyncDirection.BIDIRECTIONAL, restored.rules.first().direction)
+
+        val repos = YuqueSyncService.parseReposArray(
+            org.json.JSONArray("""[{"id":12345,"namespace":"david/books","name":"读书知识库","items_count":12}]"""),
+        )
+        assertEquals("12345", repos.first().id)
+        assertEquals(12, repos.first().itemsCount)
+
+        val detail = YuqueSyncService.parseDocDetail(
+            org.json.JSONObject("""{"data":{"id":777,"slug":"doc1","title":"语雀文档","body":"<a name=\"abc\"></a>正文内容","updated_at":"2026-12-01T10:00:00.000Z"}}"""),
+        )!!
+        assertEquals("777", detail.id)
+        assertEquals("正文内容", detail.bodyMarkdown)
+    }
+
+    @Test
+    fun `getnote config round-trips topics and rules and builds compliant openapi payloads`() {
+        val rule = ExternalSyncRule(
+            id = "gn-r1",
+            name = "得到知识库同步",
+            direction = ExternalSyncDirection.PULL,
+            remoteSpaceId = "topic_01",
+            remoteSpaceName = "AI 知识库",
+            localBoxName = "得到大脑",
+        )
+        val cfg = GetNoteConfig(
+            apiKey = "gk_live_test",
+            clientId = "cli_test",
+            cachedTopics = listOf(GetNoteTopic("topic_01", "AI 知识库", noteCount = 8)),
+            rules = listOf(rule),
+        )
+        val restored = GetNoteConfig.fromJson(cfg.toJson())
+        assertTrue(restored.isConfigured())
+        assertEquals(1, restored.cachedTopics.size)
+        assertEquals(1, restored.rules.size)
+
+        val savePayload = GetNoteSyncService.buildSaveNotePayload("标题", "Markdown 正文", listOf("AI"), "topic_01")
+        assertEquals("plain_text", savePayload.getString("note_type"))
+        assertEquals("topic_01", savePayload.getString("topic_id"))
+
+        val updatePayload = GetNoteSyncService.buildUpdateNotePayload("1907975006118548200", "新标题", "新内容", listOf("标签1"))
+        assertEquals(1907975006118548200L, updatePayload.getLong("note_id"))
+
+        val (items, hasMore, cursor) = GetNoteSyncService.parseNoteListResponse(
+            org.json.JSONObject("""{"success":true,"data":{"notes":[{"note_id":"1001","title":"音频笔记","content":"摘要","audio":{"original":"语音原文"},"tags":["工作"]}],"has_more":true,"cursor":"c2"}}"""),
+        )
+        assertEquals(1, items.size)
+        assertTrue(hasMore)
+        assertEquals("c2", cursor)
+        assertTrue(items.first().content.contains("语音原文"))
     }
 }

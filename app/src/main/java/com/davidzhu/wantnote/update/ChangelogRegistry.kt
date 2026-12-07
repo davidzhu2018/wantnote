@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.37.7",
+            date = "2026-12-07",
+            items = listOf(
+                "设置 → 生态互联新增「语雀」双向同步：支持 Token 验证与知识库列表拉取、手动从指定语雀知识库单向拉取到想记卡片盒，以及参考 Dinox 同步规则创建/编辑/启停/执行多条自定义拉取/推送/双向同步规则",
+                "设置 → 生态互联新增「得到大脑（Get 笔记）」双向同步：支持 OpenAPI Key + Client ID 验证与我的/订阅知识库列表拉取、手动单向拉取到想记卡片盒，以及自定义拉取/推送/双向同步规则管理",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.6",
             date = "2026-12-04",
             items = listOf(
