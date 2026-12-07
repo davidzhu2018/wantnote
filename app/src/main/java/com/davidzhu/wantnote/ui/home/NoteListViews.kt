@@ -425,6 +425,7 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
                             modifier = Modifier.weight(1f),
                         )
                         NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
+                        if (!multiSelectMode) Spacer(modifier = Modifier.width(30.dp))
                     }
                     val preview = remember(item.note.id, item.note.updatedAt) { SearchText.previewMarkdown(item.note) }
                     PreviewText(
@@ -533,6 +534,7 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
                             modifier = Modifier.weight(1f),
                         )
                         NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
+                        if (!multiSelectMode) Spacer(modifier = Modifier.width(30.dp))
                     }
                     PreviewText(
                         text = preview,
@@ -611,6 +613,7 @@ private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: 
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
+                            if (!multiSelectMode) Spacer(modifier = Modifier.width(30.dp))
                         }
                         TagChipRow(tags = item.tags, max = 2)
                         NoteLinkFooter(
@@ -757,6 +760,7 @@ private fun TimestampNoteRow(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
+                    if (!multiSelectMode) Spacer(modifier = Modifier.width(30.dp))
                 }
                 Text(
                     text = SearchText.displayTitle(item.note),
@@ -897,6 +901,7 @@ private fun MomentsView(
                                 modifier = Modifier.weight(1f),
                             )
                             NoteStatusBadges(pinned = item.note.pinned, starred = item.note.starred)
+                            if (!multiSelectMode) Spacer(modifier = Modifier.width(30.dp))
                         }
                         if (item.note.title.isNotBlank()) {
                             Text(

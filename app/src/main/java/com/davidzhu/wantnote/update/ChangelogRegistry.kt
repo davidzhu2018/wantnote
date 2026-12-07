@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.0",
+            date = "2026-12-07",
+            items = listOf(
+                "修复卡片、瀑布流、极简、时间线与动态流视图下置顶/星标图标与右上角「…」更多操作按钮重叠的问题，将置顶与星标图标统一调整至「…」按钮左侧",
+                "新增首次启动新用户引导页（4 页滑动卡片：编辑器使用指南、AI 设置与生图/OCR、第三方云同步与图床备份、生态互联与全平台剪藏），支持右上角一键「跳过」，首次打开应用自动弹出且完成后不再重复弹出（设置 → 关于中可随时重新查看）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.37.9",
             date = "2026-12-07",
             items = listOf(

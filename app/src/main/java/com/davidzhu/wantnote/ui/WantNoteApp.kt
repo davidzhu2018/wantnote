@@ -560,6 +560,13 @@ fun WantNoteApp(
         }
     }
 
+    val showOnboarding by com.davidzhu.wantnote.ui.onboarding.OnboardingStore.observeShouldShow(context).collectAsStateWithLifecycle()
+    if (showOnboarding) {
+        com.davidzhu.wantnote.ui.onboarding.OnboardingDialog(
+            onFinish = { com.davidzhu.wantnote.ui.onboarding.OnboardingStore.markCompleted(context) },
+        )
+    }
+
     if (recorderDialogOpen) {
         AudioRecorderDialog(
             onDismiss = { recorderDialogOpen = false },
