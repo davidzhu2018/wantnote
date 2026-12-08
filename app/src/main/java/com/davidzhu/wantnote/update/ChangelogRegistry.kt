@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.6",
+            date = "2026-12-08",
+            items = listOf(
+                "笔记详情页「脑图」画布新增双指捏合缩放手势（支持 45%～250% 缩放与双指同步平移），并与顶部放大/缩小/重置按钮保持联动。",
+                "笔记详情页中的「笔记」Tab 更名为「双链」，语义更清晰直观。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.5",
             date = "2026-12-08",
             items = listOf(

@@ -4,6 +4,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -231,8 +237,8 @@ fun MermaidMindMapView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!showSource) {
-                WantButton(onClick = { scale = (scale - 0.15f).coerceAtLeast(0.65f) }) { Text("缩小") }
-                WantButton(onClick = { scale = (scale + 0.15f).coerceAtMost(1.6f) }) { Text("放大") }
+                WantButton(onClick = { scale = (scale - 0.15f).coerceAtLeast(0.45f) }) { Text("缩小") }
+                WantButton(onClick = { scale = (scale + 0.15f).coerceAtMost(2.5f) }) { Text("放大") }
                 WantButton(onClick = { scale = 1f }) { Text("${(scale * 100).toInt()}%") }
             }
             WantButton(onClick = { showSource = !showSource }) {
@@ -273,13 +279,36 @@ fun MermaidMindMapView(
             val surfaceColor = MiuixTheme.colorScheme.surface
             val onSurface = MaterialTheme.colorScheme.onSurface
 
+            val hScrollState = rememberScrollState()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
                     .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
-                    .horizontalScroll(rememberScrollState()),
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (zoomChange != 1f) {
+                                        scale = (scale * zoomChange).coerceIn(0.45f, 2.5f)
+                                    }
+                                    if (panChange.x != 0f) {
+                                        hScrollState.dispatchRawDelta(-panChange.x)
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+                    .horizontalScroll(hScrollState),
             ) {
                 Box(
                     modifier = Modifier

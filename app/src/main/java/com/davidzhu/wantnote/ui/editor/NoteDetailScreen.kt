@@ -1390,7 +1390,7 @@ private fun RelatedNoteCard(
 private enum class DetailTab(val label: String) {
     ORIGINAL("原文"),
     TRANSCRIPT("转录"),
-    NOTES("笔记"),
+    NOTES("双链"),
     SUMMARY("总结"),
     MINDMAP("脑图"),
     INSIGHT("洞察"),
