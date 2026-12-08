@@ -164,6 +164,7 @@ fun HomeScreen(
     var aiIllustrationTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var yuqueSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var getNoteSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var galleryPreview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
@@ -562,6 +563,7 @@ fun HomeScreen(
                             onExternalLoadMore = { pageLimit += 50 },
                             onOpenNote = onOpenNote,
                             onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
+                            onClickImage = { imgs, idx -> if (imgs.isNotEmpty()) galleryPreview = imgs to idx },
                             profileNickname = settings.profileNickname,
                             profileAvatarPath = settings.profileAvatarPath,
                             multiSelectMode = multiSelectMode,
@@ -954,6 +956,14 @@ fun HomeScreen(
             onSavedToGallery = { path ->
                 scope.launch { snackbar.showSnackbar("已保存到本地：$path") }
             },
+        )
+    }
+
+    galleryPreview?.let { (imgs, idx) ->
+        com.davidzhu.wantnote.ui.components.HomeImageGalleryDialog(
+            images = imgs,
+            initialIndex = idx,
+            onDismiss = { galleryPreview = null },
         )
     }
 

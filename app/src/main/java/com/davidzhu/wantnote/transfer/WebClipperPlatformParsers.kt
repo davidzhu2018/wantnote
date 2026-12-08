@@ -264,7 +264,9 @@ internal object WebClipperPlatformParsers {
 
         return PlatformExtractResult(
             contentHtml = descHtml,
-            extraImageUrls = deduplicateWeChatImages(extraImages),
+            extraImageUrls = deduplicateWeChatImages(
+                extraImages.map { upgradeWeChatHttps(it) },
+            ),
             extraAudioUrls = extraAudios.distinctBy { it.first },
             extraVideoUrls = extraVideos.distinct(),
         )
@@ -471,6 +473,18 @@ internal object WebClipperPlatformParsers {
      * 0.26.3：按大括号深度提取小绿书 picture_page_info_list 每个顶层对象的主 cdn_url（depth == 1），
      * 彻底避免 watermark_info 等嵌套子对象中的水印图被重复抓取（即使 watermark_info 内还有多层大括号）。
      */
+    /** 0.38.2：将微信明文 http:// 图片链接统一升级为 https://，避免 Android 明文流量策略拦截导致首图无法下载与上传图床。 */
+    internal fun upgradeWeChatHttps(url: String): String {
+        val trimmed = url.trim()
+        return if (trimmed.startsWith("http://", ignoreCase = true) &&
+            ("qpic.cn" in trimmed.lowercase(Locale.ROOT) || "qlogo.cn" in trimmed.lowercase(Locale.ROOT) || "wx.qq.com" in trimmed.lowercase(Locale.ROOT))
+        ) {
+            "https://" + trimmed.substring("http://".length)
+        } else {
+            trimmed
+        }
+    }
+
     internal fun extractWeChatPictureListUrls(picListBlock: String): List<String> {
         val result = mutableListOf<String>()
         var depth = 0

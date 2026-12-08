@@ -430,23 +430,38 @@ object WebClipperService {
         extGuesser: (url: String, contentType: String?) -> String,
         saver: (input: InputStream, ext: String, maxBytes: Long) -> String?,
     ): String? {
-        return runCatching {
-            val referer = WebClipperPlatformParsers.refererForMedia(mediaUrl, pageUrl)
-            val req = Request.Builder()
-                .url(mediaUrl)
-                .header("User-Agent", MOBILE_UA)
-                .header("Referer", referer)
-                .header("Accept", accept)
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val contentLength = resp.header("Content-Length")?.toLongOrNull()
-                if (contentLength != null && contentLength > maxBytes) return null
-                val bodyStream = resp.body?.byteStream() ?: return null
-                val ext = extGuesser(mediaUrl, resp.header("Content-Type"))
-                saver(bodyStream, ext, maxBytes)
+        // 0.38.2：对 http:// 媒体链接优先升级 https://（解决小绿书首图 http://mmbiz.qpic.cn 被明文策略拦截导致未上传图床的问题），并支持失败重试一次
+        val candidateUrls = buildList {
+            if (mediaUrl.startsWith("http://", ignoreCase = true)) {
+                add("https://" + mediaUrl.substring("http://".length))
             }
-        }.getOrNull()
+            add(mediaUrl)
+        }.distinct()
+
+        for (candidate in candidateUrls) {
+            repeat(2) { attempt ->
+                val saved = runCatching {
+                    val referer = WebClipperPlatformParsers.refererForMedia(candidate, pageUrl)
+                    val req = Request.Builder()
+                        .url(candidate)
+                        .header("User-Agent", MOBILE_UA)
+                        .header("Referer", referer)
+                        .header("Accept", accept)
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                        if (contentLength != null && contentLength > maxBytes) return@runCatching null
+                        val bodyStream = resp.body?.byteStream() ?: return@runCatching null
+                        val ext = extGuesser(candidate, resp.header("Content-Type"))
+                        saver(bodyStream, ext, maxBytes)
+                    }
+                }.getOrNull()
+                if (!saved.isNullOrBlank()) return saved
+                if (attempt == 0) runCatching { Thread.sleep(250L) }
+            }
+        }
+        return null
     }
 
     internal fun guessImageExtension(url: String, contentType: String?): String {

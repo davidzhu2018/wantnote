@@ -3,6 +3,7 @@ package com.davidzhu.wantnote.ui.components
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -155,6 +156,7 @@ fun NoteMediaThumb(
     modifier: Modifier = Modifier,
     corner: Dp = 8.dp,
     compact: Boolean = false,
+    onImageClick: (() -> Unit)? = null,
 ) {
     val block = media ?: return
     val isAudio = block.blockType == BlockType.FILE &&
@@ -162,10 +164,16 @@ fun NoteMediaThumb(
     if (isAudio) {
         AudioThumb(modifier = modifier, corner = corner, compact = compact)
     } else {
+        val isVideo = block.blockType == BlockType.VIDEO
+        val clickMod = if (!isVideo && onImageClick != null) {
+            modifier.clickable(onClick = onImageClick)
+        } else {
+            modifier
+        }
         MediaThumb(
             path = block.mediaPath,
-            isVideo = block.blockType == BlockType.VIDEO,
-            modifier = modifier,
+            isVideo = isVideo,
+            modifier = clickMod,
             corner = corner,
         )
     }

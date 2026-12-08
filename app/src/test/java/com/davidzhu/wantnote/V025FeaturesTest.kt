@@ -415,4 +415,18 @@ class V025FeaturesTest {
         assertEquals("c2", cursor)
         assertTrue(items.first().content.contains("语音原文"))
     }
+
+    @Test
+    fun `wechat xiaolvshu http image urls upgrade to https before download and image host upload`() {
+        assertEquals(
+            "https://mmbiz.qpic.cn/sz_mmbiz_jpg/abc/0?wx_fmt=jpeg",
+            com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.upgradeWeChatHttps(
+                "http://mmbiz.qpic.cn/sz_mmbiz_jpg/abc/0?wx_fmt=jpeg",
+            ),
+        )
+        assertEquals(
+            "https://example.com/a.jpg",
+            com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.upgradeWeChatHttps("https://example.com/a.jpg"),
+        )
+    }
 }

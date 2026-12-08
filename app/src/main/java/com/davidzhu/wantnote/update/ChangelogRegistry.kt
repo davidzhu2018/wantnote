@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.2",
+            date = "2026-12-08",
+            items = listOf(
+                "修复剪藏微信小绿书时首张图片因原始链接为明文 http://mmbiz.qpic.cn 被拦截而未上传图床、导致首图无法渲染的问题：自动升级微信图片链接为 https:// 并增加下载失败重试",
+                "主页卡片、瀑布流、极简、时间线与动态流全视图支持点击任意缩略图直接全屏查看大图，支持左右滑动切换同篇笔记全部图片与双击缩放",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.1",
             date = "2026-12-07",
             items = listOf(

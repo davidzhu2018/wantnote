@@ -68,6 +68,8 @@ import com.davidzhu.wantnote.ui.theme.LocalUiStyle
 import com.davidzhu.wantnote.ui.components.liquidGlassSurface
 import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -233,6 +235,42 @@ private fun NoteStatusBadges(
     }
 }
 
+internal val LocalOnHomeImageClick = compositionLocalOf<(List<String>, Int) -> Unit> { { _, _ -> } }
+
+@Composable
+private fun HomeClickableMediaThumb(
+    item: NoteWithDetails,
+    media: com.davidzhu.wantnote.data.NoteBlock?,
+    modifier: Modifier = Modifier,
+    corner: androidx.compose.ui.unit.Dp = 8.dp,
+    compact: Boolean = false,
+) {
+    val onClickImage = LocalOnHomeImageClick.current
+    NoteMediaThumb(
+        media = media,
+        modifier = modifier,
+        corner = corner,
+        compact = compact,
+        onImageClick = {
+            val imgs = collectNoteImages(item)
+            if (imgs.isNotEmpty()) {
+                val idx = media?.mediaPath?.let { p -> imgs.indexOf(p).takeIf { it >= 0 } } ?: 0
+                onClickImage(imgs, idx)
+            }
+        },
+    )
+}
+
+private fun collectNoteImages(item: NoteWithDetails): List<String> {
+    val out = LinkedHashSet<String>()
+    item.galleryImagePaths
+        .forEach { if (it.isNotBlank()) out += it }
+    item.blocks
+        .filter { it.blockType == com.davidzhu.wantnote.data.BlockType.IMAGE && it.mediaPath.isNotBlank() }
+        .forEach { out += it.mediaPath }
+    return out.toList()
+}
+
 @Composable
 fun NoteCollection(
     items: List<NoteWithDetails>,
@@ -250,6 +288,7 @@ fun NoteCollection(
     externalHasMore: Boolean? = null,
     externalTotalCount: Int? = null,
     onExternalLoadMore: (() -> Unit)? = null,
+    onClickImage: (List<String>, Int) -> Unit = { _, _ -> },
 ) {
     if (items.isEmpty()) {
         if (emptyText != null) {
@@ -284,26 +323,30 @@ fun NoteCollection(
             loadedCount = (loadedCount + pageSize).coerceAtMost(ordered.size)
         }
     }
-    when (viewMode) {
-        HomeViewMode.CARD -> CardView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.WATERFALL -> WaterfallView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.MINIMAL -> MinimalView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.TIMESTAMP -> TimestampView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
-        HomeViewMode.MOMENTS -> MomentsView(
-            items = visibleItems,
-            totalCount = effectiveTotal,
-            hasMore = hasMore,
-            onLoadMore = loadMore,
-            onOpenNote = onOpenNote,
-            onLongPressNote = onLongPressNote,
-            links = links,
-            profileNickname = profileNickname,
-            profileAvatarPath = profileAvatarPath,
-            multiSelectMode = multiSelectMode,
-            selectedIds = selectedIds,
-            onToggleSelect = onToggleSelect,
-            modifier = modifier,
-        )
+    CompositionLocalProvider(
+        LocalOnHomeImageClick provides if (multiSelectMode) ({ _, _ -> }) else onClickImage,
+    ) {
+        when (viewMode) {
+            HomeViewMode.CARD -> CardView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+            HomeViewMode.WATERFALL -> WaterfallView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+            HomeViewMode.MINIMAL -> MinimalView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+            HomeViewMode.TIMESTAMP -> TimestampView(visibleItems, effectiveTotal, hasMore, loadMore, onOpenNote, onLongPressNote, links, multiSelectMode, selectedIds, onToggleSelect, modifier)
+            HomeViewMode.MOMENTS -> MomentsView(
+                items = visibleItems,
+                totalCount = effectiveTotal,
+                hasMore = hasMore,
+                onLoadMore = loadMore,
+                onOpenNote = onOpenNote,
+                onLongPressNote = onLongPressNote,
+                links = links,
+                profileNickname = profileNickname,
+                profileAvatarPath = profileAvatarPath,
+                multiSelectMode = multiSelectMode,
+                selectedIds = selectedIds,
+                onToggleSelect = onToggleSelect,
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -402,7 +445,8 @@ private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boo
                 } else {
                     val media = item.firstMedia
                     if (media != null) {
-                        NoteMediaThumb(
+                        HomeClickableMediaThumb(
+                            item = item,
                             media = media,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -510,7 +554,8 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
                     val media = item.firstMedia
                     if (media != null) {
                         val ratio = if (media.blockType.name == "VIDEO") 16f / 9f else 1f
-                        NoteMediaThumb(
+                        HomeClickableMediaThumb(
+                            item = item,
                             media = media,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -591,7 +636,8 @@ private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: 
                 ) {
                     val media = item.firstMedia
                     if (media != null) {
-                        NoteMediaThumb(
+                        HomeClickableMediaThumb(
+                            item = item,
                             media = media,
                             modifier = Modifier
                                 .padding(end = 12.dp)
@@ -740,7 +786,8 @@ private fun TimestampNoteRow(
             val galleryImages = item.galleryImagePaths.take(9)
             val media = item.firstMedia
             if (galleryImages.isEmpty() && media != null) {
-                NoteMediaThumb(
+                HomeClickableMediaThumb(
+                            item = item,
                     media = media,
                     modifier = Modifier
                         .padding(end = 12.dp, top = 4.dp)
@@ -930,7 +977,8 @@ private fun MomentsView(
                         val videoBlock = item.firstVideoBlock
                         if (videoBlock != null) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            NoteMediaThumb(
+                            HomeClickableMediaThumb(
+                            item = item,
                                 media = videoBlock,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -941,7 +989,8 @@ private fun MomentsView(
                         val audioBlock = item.firstAudioBlock
                         if (audioBlock != null) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            NoteMediaThumb(
+                            HomeClickableMediaThumb(
+                            item = item,
                                 media = audioBlock,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1040,9 +1089,11 @@ internal fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
 
 @Composable
 internal fun MomentsNineGrid(images: List<String>) {
+    val onClickImage = LocalOnHomeImageClick.current
     if (images.size == 1) {
         MomentImageTile(
             path = images.first(),
+            onClick = { onClickImage(images, 0) },
             modifier = Modifier
                 .fillMaxWidth(0.72f)
                 .aspectRatio(4f / 3f),
@@ -1052,14 +1103,16 @@ internal fun MomentsNineGrid(images: List<String>) {
     val cols = if (images.size == 4) 2 else 3
     val rows = images.chunked(cols)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        rows.forEach { row ->
+        rows.forEachIndexed { rowIdx, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                row.forEach { path ->
+                row.forEachIndexed { colIdx, path ->
+                    val globalIdx = rowIdx * cols + colIdx
                     MomentImageTile(
                         path = path,
+                        onClick = { onClickImage(images, globalIdx) },
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(1f),
@@ -1074,7 +1127,7 @@ internal fun MomentsNineGrid(images: List<String>) {
 }
 
 @Composable
-private fun MomentImageTile(path: String, modifier: Modifier = Modifier) {
+private fun MomentImageTile(path: String, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, path) {
         value = withContext(Dispatchers.IO) { media.loadPreview(path, maxSide = 720) }
@@ -1084,7 +1137,7 @@ private fun MomentImageTile(path: String, modifier: Modifier = Modifier) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "笔记图片",
-            modifier = modifier.clip(RoundedCornerShape(6.dp)),
+            modifier = modifier.clip(RoundedCornerShape(6.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
             contentScale = ContentScale.Crop,
         )
     } else {
