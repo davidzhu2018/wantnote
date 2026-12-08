@@ -322,11 +322,14 @@ class NoteRepository(
      */
     suspend fun deleteNote(id: String, recordTombstone: Boolean = true): Boolean {
         val existing = notes.getById(id) ?: return false
-        val existingBlocks = blocks.getByNoteId(id)
+        // 0.38.3：查找所有归属于该原文的伴生 Tab MD 笔记（转录 / 总结 / 脑图），一并级联删除其 MD 文件与附件
+        val companionNotes = findCompanionNotes(id)
+        val targets = (listOf(existing) + companionNotes).distinctBy { it.id }
+        val targetBlocks = targets.flatMap { blocks.getByNoteId(it.id) }
         val candidateMedia = if (mediaStorage != null) {
             MediaReferenceScanner.collectAll(
-                notes = listOf(existing),
-                blocks = existingBlocks,
+                notes = targets,
+                blocks = targetBlocks,
                 boxes = emptyList(),
                 settings = AppSettings.DEFAULT,
                 fileExists = { rel -> mediaStorage.safeFileFor(rel)?.exists() == true },
@@ -336,22 +339,46 @@ class NoteRepository(
         }
         val deletedAt = System.currentTimeMillis()
         db.withTransaction {
-            links.deleteOutgoing(id)
-            db.tagDao().clearNoteTags(id)
-            blocks.deleteByNoteId(id)
-            notes.delete(id)
-            runCatching { noteFts.deleteByNoteId(id) }
-            if (recordTombstone) {
-                deletedNotes.upsert(DeletedNote(noteId = id, deletedAt = deletedAt))
+            for (t in targets) {
+                links.deleteOutgoing(t.id)
+                db.tagDao().clearNoteTags(t.id)
+                blocks.deleteByNoteId(t.id)
+                notes.delete(t.id)
+                runCatching { noteFts.deleteByNoteId(t.id) }
+                if (recordTombstone) {
+                    deletedNotes.upsert(DeletedNote(noteId = t.id, deletedAt = deletedAt))
+                }
             }
         }
-        markdownStore.deleteDocument(existing.mdPath)
+        for (t in targets) {
+            markdownStore.deleteDocument(t.mdPath)
+        }
         if (mediaStorage != null && candidateMedia.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 cleanupUnreferencedMedia(candidateMedia)
             }
         }
         return true
+    }
+
+    /**
+     * 0.38.3：查找归属于指定原文 ID 的全部伴生 Tab MD 笔记（转录 / 总结 / 脑图）。
+     */
+    suspend fun findCompanionNotes(parentNoteId: String): List<Note> {
+        val allNotes = notes.getAll()
+        val matched = mutableListOf<Note>()
+        for (n in allNotes) {
+            if (n.id == parentNoteId) continue
+            if (NoteTabCompanions.isCompanionOf(n.body, parentNoteId)) {
+                matched += n
+            } else {
+                val md = runCatching { loadContent(n) }.getOrDefault("")
+                if (NoteTabCompanions.isCompanionOf(md, parentNoteId)) {
+                    matched += n
+                }
+            }
+        }
+        return matched
     }
 
     private suspend fun cleanupUnreferencedMedia(candidates: Set<String>) {

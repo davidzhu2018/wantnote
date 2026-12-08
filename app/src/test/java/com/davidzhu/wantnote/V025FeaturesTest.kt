@@ -429,4 +429,24 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.transfer.WebClipperPlatformParsers.upgradeWeChatHttps("https://example.com/a.jpg"),
         )
     }
+
+    @Test
+    fun `note tab companions build markers, strip headers, and parse mermaid mindmaps`() {
+        val md = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+            kind = com.davidzhu.wantnote.data.CompanionTabKind.MINDMAP,
+            parentNoteId = "note_parent_1",
+            parentTitle = "成都街拍",
+            bodyMarkdown = com.davidzhu.wantnote.data.NoteTabCompanions.wrapMermaidBlock(
+                "mindmap\n  root((成都街拍))\n    地点\n      春熙路\n      宽窄巷子\n    构图\n      自然光",
+            ),
+        )
+        val detected = com.davidzhu.wantnote.data.NoteTabCompanions.detectCompanionParent(md)
+        assertEquals(com.davidzhu.wantnote.data.CompanionTabKind.MINDMAP to "note_parent_1", detected)
+        val mermaid = com.davidzhu.wantnote.data.NoteTabCompanions.extractMermaidCode(md)
+        val root = com.davidzhu.wantnote.ui.components.MermaidMindMapParser.parse(mermaid)!!
+        assertEquals("成都街拍", root.text)
+        assertEquals(2, root.children.size)
+        assertEquals("地点", root.children[0].text)
+        assertEquals(2, root.children[0].children.size)
+    }
 }

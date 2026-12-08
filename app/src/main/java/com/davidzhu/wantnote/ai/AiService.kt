@@ -177,6 +177,47 @@ class AiService(
         )
     }
 
+    /**
+     * 0.38.3：为笔记详情「脑图」Tab 调用 AI 梳理原文逻辑并生成 Mermaid mindmap 格式代码。
+     */
+    suspend fun generateMindMapMermaid(noteId: String): Result<String> {
+        val settings = settingsRepository.get()
+        val note = notes.getById(noteId)
+            ?: return Result.failure(IllegalStateException("笔记不存在"))
+        val content = notes.loadContent(note)
+        val input = buildString {
+            if (note.title.isNotBlank()) appendLine("标题：${note.title.trim()}")
+            if (content.isNotBlank()) append(content.trim())
+        }.trim()
+        if (input.isBlank()) {
+            return Result.failure(IllegalStateException("笔记内容为空，无法生成脑图"))
+        }
+        val providerId = settings.aiSummaryProviderId.ifBlank { settings.aiTitleTagProviderId }
+        val modelId = settings.aiSummaryModelId.ifBlank { settings.aiTitleTagModelId }
+        if (providerId.isBlank() || modelId.isBlank()) {
+            return Result.failure(IllegalStateException("请先在「设置 → AI 设置」里配置默认模型"))
+        }
+        val system = """你是专业的信息架构师。请根据用户提供的笔记原文，梳理其核心逻辑结构，并严格输出 Mermaid mindmap 语法。
+要求：
+1. 第一行必须是 mindmap
+2. 第二行必须是 2 个空格缩进的根节点：  root((简洁主题))
+3. 其下展开 3~6 个一级分支（4 空格缩进），每个一级分支下展开 2~4 个二级要点（6 空格缩进），必要时可有三级要点（8 空格缩进）。
+4. 节点文字简洁精炼（每个节点尽量不超过 18 个汉字），不要包含括号 () [] {} 以外的特殊符号，不要输出任何解释或前言。"""
+        return complete(
+            providerId = providerId,
+            modelId = modelId,
+            system = system,
+            user = input.take(12_000),
+        ).map { raw ->
+            val cleaned = raw.trim()
+                .replace(Regex("""(?is)^```mermaid\s*"""), "")
+                .replace(Regex("""(?is)^```\s*"""), "")
+                .replace(Regex("""(?is)```\s*$"""), "")
+                .trim()
+            if (cleaned.startsWith("mindmap", ignoreCase = true)) cleaned else "mindmap\n$cleaned"
+        }
+    }
+
     suspend fun generateSummary(corpus: String): Result<String> {
         val settings = settingsRepository.get()
         if (!settings.aiEnableSummary) {
