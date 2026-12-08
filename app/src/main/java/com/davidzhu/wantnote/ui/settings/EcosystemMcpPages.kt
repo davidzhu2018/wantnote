@@ -73,6 +73,7 @@ private enum class EcosystemPage(val title: String) {
     WRITEATHON("写拉松 Writeathon"),
     YUQUE("语雀"),
     GET_NOTE("得到大脑（Get 笔记）"),
+    XINZHI("新枝"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -220,6 +221,19 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.GET_NOTE },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val xzCfg by com.davidzhu.wantnote.sync.XinzhiConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "新枝",
+                        subtitle = if (xzCfg.isConfigured()) {
+                            "已连上 ${xzCfg.username.ifBlank { "新枝账号" }} · 专辑 ${xzCfg.cachedContainers.size} 个"
+                        } else {
+                            "粘贴 CLI AccessToken，支持单向同步笔记到指定新枝专辑"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.XINZHI },
+                    )
                 }
             }
         }
@@ -277,6 +291,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "得到大脑（Get 笔记）", onBack = { page = EcosystemPage.MENU })
                 GetNoteSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.XINZHI -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "新枝", onBack = { page = EcosystemPage.MENU })
+                XinzhiSyncSubPage(snackbar = snackbar)
             }
         }
     }

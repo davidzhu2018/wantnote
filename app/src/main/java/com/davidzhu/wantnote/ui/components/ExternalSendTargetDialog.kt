@@ -335,3 +335,143 @@ fun GetNoteSendTargetDialog(
         }
     }
 }
+
+
+/**
+ * 0.38.7：卡片长按「发送到新枝」目标专辑选择弹窗（支持默认暂存箱或任意新枝专辑，支持实时刷新）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun XinzhiSendTargetDialog(
+    noteTitle: String,
+    sending: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmSend: (containerId: String, containerTitle: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cfg by com.davidzhu.wantnote.sync.XinzhiConfigStore.observe(context).collectAsStateWithLifecycle()
+    var refreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var selectedContainerId by remember(cfg.defaultContainerId, cfg.cachedContainers) {
+        mutableStateOf(cfg.defaultContainerId)
+    }
+
+    fun refreshContainers() {
+        if (refreshing || !cfg.isConfigured()) return
+        refreshing = true
+        errorMsg = null
+        scope.launch {
+            val res = com.davidzhu.wantnote.sync.XinzhiSyncService.fetchContainers(cfg.cliToken)
+            refreshing = false
+            res.fold(
+                onSuccess = { list ->
+                    com.davidzhu.wantnote.sync.XinzhiConfigStore.save(context, cfg.copy(cachedContainers = list))
+                },
+                onFailure = { e -> errorMsg = e.message ?: "拉取新枝专辑失败" },
+            )
+        }
+    }
+
+    LaunchedEffect(cfg.isConfigured(), cfg.cachedContainers.size) {
+        if (cfg.isConfigured() && cfg.cachedContainers.isEmpty()) {
+            refreshContainers()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!sending && !refreshing) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .heightIn(max = 560.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MiuixTheme.colorScheme.surface)
+                .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("发送到新枝", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "笔记：「$noteTitle」",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WantButton(
+                    onClick = { refreshContainers() },
+                    enabled = !refreshing && !sending && cfg.isConfigured(),
+                ) {
+                    Text(if (refreshing) "刷新中…" else "刷新专辑")
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!cfg.isConfigured()) {
+                    Text(
+                        text = "尚未连接新枝，请先前往「设置 → 生态互联 → 新枝」粘贴 CLI AccessToken。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    Text("选择目标新枝专辑", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WantFilterChip(
+                            selected = selectedContainerId.isBlank(),
+                            onClick = { if (!sending) selectedContainerId = "" },
+                            label = { Text("默认（暂存箱）") },
+                        )
+                        cfg.cachedContainers.forEach { c ->
+                            WantFilterChip(
+                                selected = selectedContainerId == c.id,
+                                onClick = { if (!sending) selectedContainerId = c.id },
+                                label = { Text(c.title) },
+                            )
+                        }
+                    }
+                }
+                errorMsg?.let { e ->
+                    Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WantTextButton(onClick = { if (!sending) onDismiss() }, enabled = !sending) {
+                    Text("取消")
+                }
+                WantButton(
+                    onClick = {
+                        val pickedTitle = cfg.cachedContainers.firstOrNull { it.id == selectedContainerId }?.title
+                            ?: "默认（暂存箱）"
+                        onConfirmSend(selectedContainerId, pickedTitle)
+                    },
+                    enabled = !sending && cfg.isConfigured(),
+                ) {
+                    Text(if (sending) "发送中…" else "发送")
+                }
+            }
+        }
+    }
+}

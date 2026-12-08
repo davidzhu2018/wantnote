@@ -548,4 +548,56 @@ class V025FeaturesTest {
         assertTrue(withoutTranscriptMat.contains("播客简介"))
     }
 
+
+    @Test
+    fun v0387_xinzhiEnvelopeAndContainerParsingAndPayloadBuild() {
+        val rawResp = """
+            {"success":true,"data":{"list":[
+              {"id":"c1","title":"产品调研","description":"调研资料","custom":true},
+              {"id":"c2","title":"暂存箱","custom":false}
+            ]}}
+        """.trimIndent()
+        val data = com.davidzhu.wantnote.sync.XinzhiSyncService.parseEnvelopeData(rawResp).getOrThrow() as org.json.JSONObject
+        val containers = com.davidzhu.wantnote.sync.XinzhiSyncService.parseContainerList(data)
+        assertEquals(2, containers.size)
+        assertEquals("c1", containers[0].id)
+        assertEquals("产品调研", containers[0].title)
+        assertFalse(containers[1].custom)
+
+        val errResp = """{"success":false,"code":"UNAUTHORIZED","msg":"令牌无效"}"""
+        val errRes = com.davidzhu.wantnote.sync.XinzhiSyncService.parseEnvelopeData(errResp)
+        assertTrue(errRes.isFailure)
+        assertTrue(errRes.exceptionOrNull()?.message?.contains("令牌无效") == true)
+
+        val payload = com.davidzhu.wantnote.sync.XinzhiSyncService.buildCreateDocumentPayload(
+            title = "测试笔记",
+            contentMarkdown = "正文内容",
+            containerId = "c1",
+            tagNames = listOf("想记", "阅读", "想记"),
+        )
+        assertEquals("测试笔记", payload.getString("title"))
+        assertEquals("正文内容", payload.getString("content"))
+        assertEquals("c1", payload.getString("containerId"))
+        assertEquals(2, payload.getJSONArray("tagNames").length())
+
+        val cfg = com.davidzhu.wantnote.sync.XinzhiConfig(
+            cliToken = "tok-123",
+            userId = "u1",
+            username = "朱旋风",
+            defaultContainerId = "c1",
+            defaultContainerTitle = "产品调研",
+            lastSyncAt = 1700000000000L,
+            syncedNoteIds = setOf("n1", "n2"),
+            cachedContainers = containers,
+        )
+        val roundTrip = com.davidzhu.wantnote.sync.XinzhiConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.XinzhiConfigStore.toMetaJson(cfg),
+            "tok-123",
+        )
+        assertEquals("朱旋风", roundTrip.username)
+        assertEquals("c1", roundTrip.defaultContainerId)
+        assertEquals(2, roundTrip.syncedNoteIds.size)
+        assertEquals(2, roundTrip.cachedContainers.size)
+    }
+
 }

@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.7",
+            date = "2026-12-08",
+            items = listOf(
+                "生态互联新增「新枝」单向同步：支持粘贴 CLI AccessToken（Android Keystore 加密保存），校验账号并拉取新枝专辑列表，支持选择笔记范围与目标专辑单向同步到新枝（支持增量去重，再发一次只发新的）及样张预览。",
+                "主页卡片菜单「发送到…」子菜单新增「发送到新枝」，支持弹出目标专辑选择器并将单篇笔记连同标签直接发送到指定新枝专辑。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.6",
             date = "2026-12-08",
             items = listOf(

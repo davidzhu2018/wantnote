@@ -164,6 +164,7 @@ fun HomeScreen(
     var aiIllustrationTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var yuqueSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var getNoteSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var xinzhiSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var galleryPreview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
@@ -1032,6 +1033,39 @@ fun HomeScreen(
         )
     }
 
+    xinzhiSendTarget?.let { target ->
+        val srcTitle = SearchText.displayTitle(target.note)
+        com.davidzhu.wantnote.ui.components.XinzhiSendTargetDialog(
+            noteTitle = srcTitle,
+            sending = busy,
+            onDismiss = { if (!busy) xinzhiSendTarget = null },
+            onConfirmSend = { containerId, containerTitle ->
+                busy = true
+                busyLabel = "正在发送到新枝「$containerTitle」…"
+                scope.launch {
+                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.loadContent(target.note)
+                    }
+                    val res = com.davidzhu.wantnote.sync.XinzhiSyncService.sendNoteToContainer(
+                        context = context,
+                        note = target.note,
+                        contentMarkdown = md,
+                        tags = target.tags,
+                        containerId = containerId,
+                        containerTitle = containerTitle,
+                    )
+                    busy = false
+                    busyLabel = ""
+                    xinzhiSendTarget = null
+                    res.fold(
+                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "发送到新枝失败") },
+                    )
+                }
+            },
+        )
+    }
+
     menuNote?.let { target ->
         // 0.37.9：两级分类菜单（一级仅 7 项，减少决策心智负担；点击分组进入二级子菜单）
         var activeSubMenu by remember(target.note.id) { mutableStateOf("") }
@@ -1261,6 +1295,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 得到大脑（Get 笔记）」中配置 API Key 与 Client ID") }
                                 } else {
                                     getNoteSendTarget = target
+                                }
+                            }
+                            HomeMenuAction("发送到新枝", enabled = !busy) {
+                                menuNote = null
+                                val xzCfg = com.davidzhu.wantnote.sync.XinzhiConfigStore.load(context)
+                                if (!xzCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 新枝」中连接 CLI AccessToken") }
+                                } else {
+                                    xinzhiSendTarget = target
                                 }
                             }
                             HomeMenuAction("发送到 Dinox", enabled = !busy) {
