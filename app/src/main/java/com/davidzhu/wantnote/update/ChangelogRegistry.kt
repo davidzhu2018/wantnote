@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.4",
+            date = "2026-12-08",
+            items = listOf(
+                "修复开启图床后剪藏小宇宙音频、小红书视频时自动与手动语音转录提示「音频文件不存在或为空」的问题：自动转录复用刚上传的本地临时副本，手动转录支持自动拉取图床远程音视频文件并转录后自动清理缓存；同时自动转录结果直接保存为「转录&笔记」伴生双链 MD 笔记。",
+                "新增冷启动按需后台迁移历史音视频笔记转录内容能力：仅在检测到历史笔记原文仍内嵌语音转录段落时触发，前台顶部展示实时迁移进度条，自动将转录段落剥离并迁移为「转录&笔记」Tab 下的双链 MD 笔记。",
+                "笔记详情页升级为五 Tab 结构（原文 / 转录&笔记 / 总结 / 脑图 / 洞察），新增「洞察」Tab 沿用 AI 商业洞察提示词，支持居中「生成洞察」、多次编辑与底部「重新生成洞察」替换，并同步移除主页卡片长按菜单中的「AI 商业洞察」入口。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.3",
             date = "2026-12-08",
             items = listOf(

@@ -1176,30 +1176,6 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            HomeMenuAction("AI 商业洞察", enabled = !busy) {
-                                val id = target.note.id
-                                val srcTitle = SearchText.displayTitle(target.note)
-                                menuNote = null
-                                if (!settings.aiEnableInsight) {
-                                    scope.launch { snackbar.showSnackbar("AI洞察能力已关闭") }
-                                } else {
-                                    busy = true
-                                    busyLabel = "正在生成 AI 商业洞察…"
-                                    scope.launch {
-                                        val res = ai.generateBusinessInsight(id)
-                                        busy = false
-                                        busyLabel = ""
-                                        res.fold(
-                                            onSuccess = { text ->
-                                                aiCardResult = AiCardResult("AI 商业洞察", id, srcTitle, text)
-                                            },
-                                            onFailure = { err ->
-                                                snackbar.showSnackbar(err.message ?: "AI 商业洞察生成失败，请检查 AI 设置")
-                                            },
-                                        )
-                                    }
-                                }
-                            }
                         }
 
                         "SEND" -> {

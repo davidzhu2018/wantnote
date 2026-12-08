@@ -209,7 +209,12 @@ object WebClipperTaskQueue {
 
                     val hostCfg = com.davidzhu.wantnote.imagehost.ImageHostConfigStore.load(appContext)
                     val hostService = (appContext.applicationContext as? com.davidzhu.wantnote.WantNoteApplication)?.imageHost
-                    fun makeClipSaver(target: com.davidzhu.wantnote.imagehost.AttachmentStorageTarget): (java.io.InputStream, String, Long) -> String? =
+                    // 0.38.4：开启图床且开启自动转录时，暂存刚上传的本地音视频副本供本次自动转录复用，转录完成后再清理
+                    val deferredDeleteUploadedFiles = mutableMapOf<String, java.io.File>()
+                    fun makeClipSaver(
+                        target: com.davidzhu.wantnote.imagehost.AttachmentStorageTarget,
+                        retainForAutoTranscribe: Boolean = false,
+                    ): (java.io.InputStream, String, Long) -> String? =
                         { input, ext, maxBytes ->
                             val localRel = media.saveStream(input, ext, maxBytes)
                             if (localRel != null && target == com.davidzhu.wantnote.imagehost.AttachmentStorageTarget.IMAGE_HOST && hostService != null) {
@@ -220,7 +225,11 @@ object WebClipperTaskQueue {
                                     null
                                 }
                                 if (uploaded != null) {
-                                    runCatching { file?.delete() }
+                                    if (retainForAutoTranscribe && file != null && file.exists()) {
+                                        deferredDeleteUploadedFiles[uploaded] = file
+                                    } else {
+                                        runCatching { file?.delete() }
+                                    }
                                     uploaded
                                 } else {
                                     localRel
@@ -232,9 +241,9 @@ object WebClipperTaskQueue {
                     val clipResult = WebClipperService.clipUrl(
                         rawUrl = job.url,
                         saveLocalStream = { input, ext, maxBytes -> media.saveStream(input, ext, maxBytes) },
-                        saveImageStream = makeClipSaver(hostCfg.clipperImageTarget),
-                        saveAudioStream = makeClipSaver(hostCfg.clipperAudioTarget),
-                        saveVideoStream = makeClipSaver(hostCfg.clipperVideoTarget),
+                        saveImageStream = makeClipSaver(hostCfg.clipperImageTarget, retainForAutoTranscribe = false),
+                        saveAudioStream = makeClipSaver(hostCfg.clipperAudioTarget, retainForAutoTranscribe = cfg.autoTranscribeAudio),
+                        saveVideoStream = makeClipSaver(hostCfg.clipperVideoTarget, retainForAutoTranscribe = cfg.autoTranscribeVideo),
                         clipImages = cfg.clipImages,
                         clipVideos = cfg.clipVideos,
                         clipAudios = cfg.clipAudios,
@@ -262,33 +271,58 @@ object WebClipperTaskQueue {
                                 article.localVideoPaths.forEach { add(it to "视频") }
                             }
                         }
-                        if (transcribeTargets.isNotEmpty()) {
-                            val sttConfig = sttVault.load()
-                            for ((relPath, kindLabel) in transcribeTargets) {
-                                _state.value = _state.value.copy(
-                                    currentTitle = article.title,
-                                    stageLabel = "正在自动转录${kindLabel}（$indexNow/$totalNow）…",
-                                )
-                                val targetFile = media.fileFor(relPath)
-                                if (!targetFile.exists()) continue
-                                val durationMs = readMediaDurationMs(targetFile.absolutePath)
-                                val (allowed, _) = SpeechToTextService.checkDurationPolicy(
-                                    sttConfig.provider,
-                                    durationMs,
-                                )
-                                if (!allowed) continue
-                                when (val res = SpeechToTextService.transcribe(targetFile, sttConfig)) {
-                                    is TranscriptionResult.Success -> {
-                                        finalMarkdown = LocalFileImportService.appendTranscription(
-                                            existingMarkdown = finalMarkdown,
-                                            transcriptionText = res.text,
-                                            providerLabel = res.providerLabel,
+                        try {
+                            if (transcribeTargets.isNotEmpty()) {
+                                val sttConfig = sttVault.load()
+                                for ((relPath, kindLabel) in transcribeTargets) {
+                                    _state.value = _state.value.copy(
+                                        currentTitle = article.title,
+                                        stageLabel = "正在自动转录${kindLabel}（$indexNow/$totalNow）…",
+                                    )
+                                    val cachedLocal = deferredDeleteUploadedFiles[relPath]?.takeIf { it.exists() && it.length() > 0L }
+                                    val resolved = if (cachedLocal != null) {
+                                        cachedLocal to false
+                                    } else {
+                                        SpeechToTextService.resolveMediaFileForTranscribe(
+                                            cacheDir = appContext.cacheDir,
+                                            resolveLocal = { media.fileFor(it) },
+                                            pathOrUrl = relPath,
                                         )
-                                        notes.saveMarkdown(note.id, article.title, finalMarkdown)
+                                    } ?: continue
+                                    val (targetFile, isTempFile) = resolved
+                                    try {
+                                        val durationMs = readMediaDurationMs(targetFile.absolutePath)
+                                        val (allowed, _) = SpeechToTextService.checkDurationPolicy(
+                                            sttConfig.provider,
+                                            durationMs,
+                                        )
+                                        if (!allowed) continue
+                                        when (val res = SpeechToTextService.transcribe(targetFile, sttConfig)) {
+                                            is TranscriptionResult.Success -> {
+                                                // 0.38.4：自动转录直接保存为伴生双链 MD 笔记，归入「转录&笔记」Tab
+                                                val parentTitle = article.title.ifBlank { "原文" }
+                                                val trNote = notes.createBlank()
+                                                if (!resolvedBoxId.isNullOrBlank()) {
+                                                    notes.assignNoteToBox(trNote.id, resolvedBoxId)
+                                                }
+                                                val trMd = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+                                                    kind = com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT,
+                                                    parentNoteId = note.id,
+                                                    parentTitle = parentTitle,
+                                                    bodyMarkdown = "## 语音转录（${res.providerLabel}）\n\n${res.text.trim()}",
+                                                )
+                                                notes.saveMarkdown(trNote.id, "${parentTitle} · 语音转录", trMd)
+                                            }
+                                            is TranscriptionResult.Error -> Unit
+                                        }
+                                    } finally {
+                                        if (isTempFile) runCatching { targetFile.delete() }
                                     }
-                                    is TranscriptionResult.Error -> Unit
                                 }
                             }
+                        } finally {
+                            deferredDeleteUploadedFiles.values.forEach { runCatching { it.delete() } }
+                            deferredDeleteUploadedFiles.clear()
                         }
 
                         batchSuccessCount += 1
@@ -299,6 +333,8 @@ object WebClipperTaskQueue {
                             currentTitle = article.title,
                         )
                     }.onFailure {
+                        deferredDeleteUploadedFiles.values.forEach { runCatching { it.delete() } }
+                        deferredDeleteUploadedFiles.clear()
                         batchFailedCount += 1
                         _state.value = _state.value.copy(
                             completedCount = batchSuccessCount + batchFailedCount,

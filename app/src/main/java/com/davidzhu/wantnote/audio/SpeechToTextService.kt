@@ -64,14 +64,76 @@ object SpeechToTextService {
 
     val AUDIO_EXTENSIONS: Set<String> = setOf("aac", "mp3", "wav", "m4a", "ogg", "amr", "flac", "opus", "pcm")
 
-    fun isAudioPath(path: String): Boolean {
-        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        return ext in AUDIO_EXTENSIONS
+    fun isRemoteUrl(path: String): Boolean {
+        val trimmed = path.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
     }
 
-    fun isVideoPath(path: String): Boolean {
-        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        return ext in VIDEO_EXTENSIONS
+    internal fun cleanExtension(path: String): String {
+        val stripped = path.trim().substringBefore('#').substringBefore('?')
+        val lastSegment = stripped.substringAfterLast('/')
+        return lastSegment.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    }
+
+    fun isAudioPath(path: String): Boolean = cleanExtension(path) in AUDIO_EXTENSIONS
+
+    fun isVideoPath(path: String): Boolean = cleanExtension(path) in VIDEO_EXTENSIONS
+
+    /**
+     * 0.38.4：统一解析本地相对路径或图床远程 URL（如开启图床后的小宇宙音频、小红书视频）。
+     * 返回 `(可用本地文件, 是否为需要调用方清理的临时文件)`。
+     */
+    suspend fun resolveMediaFileForTranscribe(
+        cacheDir: File,
+        resolveLocal: (String) -> File,
+        pathOrUrl: String,
+    ): Pair<File, Boolean>? = withContext(Dispatchers.IO) {
+        val trimmed = pathOrUrl.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        if (!isRemoteUrl(trimmed)) {
+            val local = resolveLocal(trimmed)
+            return@withContext if (local.exists() && local.length() > 0L) local to false else null
+        }
+        runCatching {
+            val dlClient = http.newBuilder()
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(180, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+            val req = Request.Builder()
+                .url(trimmed)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .get()
+                .build()
+            dlClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body ?: return@runCatching null
+                val urlExt = cleanExtension(trimmed).takeIf { it in AUDIO_EXTENSIONS || it in VIDEO_EXTENSIONS }
+                val mime = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                val ext = urlExt ?: when {
+                    "mp4" in mime || "video" in mime -> "mp4"
+                    "webm" in mime -> "webm"
+                    "mpeg" in mime || "mp3" in mime -> "mp3"
+                    "wav" in mime -> "wav"
+                    "ogg" in mime -> "ogg"
+                    "aac" in mime || "m4a" in mime || "mp4a" in mime -> "m4a"
+                    else -> "m4a"
+                }
+                val tempFile = File.createTempFile("wantnote_stt_remote_", ".$ext", cacheDir)
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    tempFile to true
+                } else {
+                    runCatching { tempFile.delete() }
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     /**

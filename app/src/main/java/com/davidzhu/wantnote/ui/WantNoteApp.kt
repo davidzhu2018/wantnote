@@ -154,6 +154,7 @@ fun WantNoteApp(
     // 0.17.0：每次冷启动自动检查一次更新（仅当「自动检查更新」勾选开启时），
     // 有新版本时不弹窗，仅在主页左上角显示蓝色向上箭头圆圈图标。
     LaunchedEffect(Unit) {
+        com.davidzhu.wantnote.data.LegacyTranscriptMigrationCoordinator.runIfNeeded(notes)
         if (!coldStartChecked) {
             coldStartChecked = true
             val currentSettings = runCatching { settingsRepo.get() }.getOrNull()
@@ -175,6 +176,15 @@ fun WantNoteApp(
     }
 
     val context = LocalContext.current
+    // 0.38.4：冷启动后按需后台迁移历史音视频笔记内嵌转录内容到「转录&笔记」Tab
+    val legacyTranscriptState by com.davidzhu.wantnote.data.LegacyTranscriptMigrationCoordinator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(legacyTranscriptState.lastResultId) {
+        val msg = legacyTranscriptState.lastResultMessage
+        if (legacyTranscriptState.lastResultId > 0L && !msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
     val sync = LocalSync.current
     val allNotesForAutoSync by notes.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val latestDeletedAtForAutoSync by notes.observeLatestDeletedAt().collectAsStateWithLifecycle(initialValue = 0L)
@@ -545,17 +555,28 @@ fun WantNoteApp(
             )
         }
 
-        // 0.29.0：前台全局后台剪藏进度悬浮条
-        AnimatedVisibility(
-            visible = clipperQueueState.isRunning,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
+        // 0.29.0 & 0.38.4：前台全局后台任务进度悬浮条（后台剪藏 / 历史转录迁移）
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ClipperQueueProgressBanner(state = clipperQueueState)
+            AnimatedVisibility(
+                visible = legacyTranscriptState.isRunning,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+            ) {
+                LegacyTranscriptMigrationBanner(state = legacyTranscriptState)
+            }
+            AnimatedVisibility(
+                visible = clipperQueueState.isRunning,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+            ) {
+                ClipperQueueProgressBanner(state = clipperQueueState)
+            }
         }
         }
     }
@@ -837,5 +858,57 @@ private fun WantNoteBottomBar(
             label = MainTab.Settings.label,
         )
     }
+    }
+}
+
+
+@Composable
+private fun LegacyTranscriptMigrationBanner(
+    state: com.davidzhu.wantnote.data.LegacyTranscriptMigrationState,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                role = LiquidGlassSurfaceRole.CARD,
+                baseColor = MaterialTheme.colorScheme.surface,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "正在迁移历史语音转录到「转录&笔记」",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${state.processed}/${state.total}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (state.currentTitle.isNotBlank()) {
+            Text(
+                text = state.currentTitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        WantLinearProgressIndicator(
+            progress = { state.progress },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

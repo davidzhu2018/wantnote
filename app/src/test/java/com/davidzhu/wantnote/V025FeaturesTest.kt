@@ -449,4 +449,61 @@ class V025FeaturesTest {
         assertEquals("地点", root.children[0].text)
         assertEquals(2, root.children[0].children.size)
     }
+
+    @Test
+    fun v0384_remoteUrlAudioAndVideoDetectionHandlesQueryParams() {
+        assertTrue(com.davidzhu.wantnote.audio.SpeechToTextService.isRemoteUrl("https://s3.bitiful.net/bucket/pod.m4a?X-Amz-Signature=abc"))
+        assertTrue(com.davidzhu.wantnote.audio.SpeechToTextService.isAudioPath("https://s3.bitiful.net/bucket/pod.m4a?X-Amz-Signature=abc"))
+        assertTrue(com.davidzhu.wantnote.audio.SpeechToTextService.isVideoPath("https://s3.bitiful.net/bucket/xhs.mp4?token=123#t=1"))
+        assertFalse(com.davidzhu.wantnote.audio.SpeechToTextService.isRemoteUrl("media/local_clip.mp4"))
+    }
+
+    @Test
+    fun v0384_legacyTranscriptExtractorSplitsAndIgnoresCleanOrCompanionNotes() {
+        val legacyMd = """
+            # 小宇宙播客测试
+
+            [[file:https://s3.bitiful.net/bucket/pod.m4a]]
+
+            ### 语音转录（硅基流动）
+
+            这是第一段语音转录内容。
+            包含多行文本。
+
+            ## 后续个人备注
+            保留这段内容。
+        """.trimIndent()
+        val extracted = com.davidzhu.wantnote.data.LegacyTranscriptExtractor.extract(legacyMd)
+        org.junit.Assert.assertNotNull(extracted)
+        assertEquals(1, extracted!!.sectionCount)
+        assertTrue(extracted.transcriptBodyMarkdown.contains("这是第一段语音转录内容"))
+        assertFalse(extracted.cleanedOriginalMarkdown.contains("这是第一段语音转录内容"))
+        assertTrue(extracted.cleanedOriginalMarkdown.contains("保留这段内容"))
+
+        assertNull(com.davidzhu.wantnote.data.LegacyTranscriptExtractor.extract("# 普通笔记\n正文内容"))
+
+        val companionMd = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+            kind = com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT,
+            parentNoteId = "note-1",
+            parentTitle = "原文",
+            bodyMarkdown = "## 语音转录（硅基流动）\n\n内容",
+        )
+        assertNull(com.davidzhu.wantnote.data.LegacyTranscriptExtractor.extract(companionMd))
+    }
+
+    @Test
+    fun v0384_insightTabCompanionMarkerRoundTrip() {
+        val md = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+            kind = com.davidzhu.wantnote.data.CompanionTabKind.INSIGHT,
+            parentNoteId = "note-abc",
+            parentTitle = "商业文章",
+            bodyMarkdown = "## 核心商业洞察\n- 要点一",
+        )
+        val detected = com.davidzhu.wantnote.data.NoteTabCompanions.detectCompanionParent(md)
+        assertEquals(com.davidzhu.wantnote.data.CompanionTabKind.INSIGHT to "note-abc", detected)
+        assertTrue(md.contains("[[note:note-abc]]"))
+        val stripped = com.davidzhu.wantnote.data.NoteTabCompanions.stripCompanionHeader(md)
+        assertEquals("## 核心商业洞察\n- 要点一", stripped)
+    }
+
 }

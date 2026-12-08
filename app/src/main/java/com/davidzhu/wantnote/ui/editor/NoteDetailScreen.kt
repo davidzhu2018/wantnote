@@ -138,15 +138,18 @@ fun NoteDetailScreen(
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = com.davidzhu.wantnote.data.AppSettings.DEFAULT)
     val ai = com.davidzhu.wantnote.ui.LocalAi.current
     val sttVault = remember(context) { SpeechToTextConfigVault(context) }
-    var activeTab by remember(noteId) { mutableStateOf(0) } // 0=原文, 1=转录&笔记, 2=总结, 3=脑图
+    var activeTab by remember(noteId) { mutableStateOf(0) } // 0=原文, 1=转录&笔记, 2=总结, 3=脑图, 4=洞察
     var companionVersion by remember(noteId) { mutableStateOf(0) }
     var summaryNote by remember(noteId) { mutableStateOf<Note?>(null) }
     var summaryContent by remember(noteId) { mutableStateOf("") }
     var mindmapNote by remember(noteId) { mutableStateOf<Note?>(null) }
     var mindmapContent by remember(noteId) { mutableStateOf("") }
+    var insightNote by remember(noteId) { mutableStateOf<Note?>(null) }
+    var insightContent by remember(noteId) { mutableStateOf("") }
     var transcriptNotes by remember(noteId) { mutableStateOf<List<Note>>(emptyList()) }
     var summaryGenerating by remember(noteId) { mutableStateOf(false) }
     var mindmapGenerating by remember(noteId) { mutableStateOf(false) }
+    var insightGenerating by remember(noteId) { mutableStateOf(false) }
 
     LaunchedEffect(noteId, companionVersion, allNotes.size) {
         val companions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -156,6 +159,8 @@ fun NoteDetailScreen(
         var foundSumMd = ""
         var foundMm: Note? = null
         var foundMmMd = ""
+        var foundIn: Note? = null
+        var foundInMd = ""
         val foundTr = mutableListOf<Note>()
         for (c in companions) {
             val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -172,6 +177,10 @@ fun NoteDetailScreen(
                     foundMm = c
                     foundMmMd = md
                 }
+                com.davidzhu.wantnote.data.CompanionTabKind.INSIGHT -> {
+                    foundIn = c
+                    foundInMd = md
+                }
                 com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT -> {
                     foundTr += c
                 }
@@ -182,6 +191,8 @@ fun NoteDetailScreen(
         summaryContent = foundSumMd
         mindmapNote = foundMm
         mindmapContent = foundMmMd
+        insightNote = foundIn
+        insightContent = foundInMd
         transcriptNotes = foundTr.sortedByDescending { it.updatedAt }
     }
 
@@ -347,14 +358,14 @@ fun NoteDetailScreen(
                     onClick = { tagRemoveOpen = true },
                     trailing = { TagAddButton(onClick = { tagAddOpen = true }) },
                 )
-                // 0.38.3：四 Tab 导航栏（原文 / 转录&笔记 / 总结 / 脑图）
+                // 0.38.4：五 Tab 导航栏（原文 / 转录&笔记 / 总结 / 脑图 / 洞察）
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val tabTitles = listOf("原文", "转录&笔记", "总结", "脑图")
+                    val tabTitles = listOf("原文", "转录&笔记", "总结", "脑图", "洞察")
                     tabTitles.forEachIndexed { idx, label ->
                         val selected = activeTab == idx
                         Column(
@@ -403,9 +414,23 @@ fun NoteDetailScreen(
                                 val currentNote = noteRow ?: return@MarkdownPreview
                                 transcribingPath = audioPath
                                 scope.launch {
+                                    var tempDownloaded: java.io.File? = null
                                     try {
                                         val config = sttVault.load()
-                                        val targetFile = media.fileFor(audioPath)
+                                        if (SpeechToTextService.isRemoteUrl(audioPath)) {
+                                            scope.launch { snackbar.showSnackbar("正在获取图床音视频文件用于语音转录…") }
+                                        }
+                                        val resolved = SpeechToTextService.resolveMediaFileForTranscribe(
+                                            cacheDir = context.cacheDir,
+                                            resolveLocal = { media.fileFor(it) },
+                                            pathOrUrl = audioPath,
+                                        )
+                                        if (resolved == null) {
+                                            snackbar.showSnackbar("无法获取音视频文件（可能网络异常或文件不存在）")
+                                            return@launch
+                                        }
+                                        val (targetFile, isTemp) = resolved
+                                        if (isTemp) tempDownloaded = targetFile
                                         val durationMs = runCatching {
                                             val r = android.media.MediaMetadataRetriever()
                                             try {
@@ -446,6 +471,7 @@ fun NoteDetailScreen(
                                             }
                                         }
                                     } finally {
+                                        runCatching { tempDownloaded?.delete() }
                                         transcribingPath = null
                                     }
                                 }
@@ -457,7 +483,7 @@ fun NoteDetailScreen(
 
                     1 -> {
                         // Tab 2：转录&笔记（音频/视频转录 MD + 全部双链关联笔记，列表展示，点击进入详情/编辑）
-                        val excludedIds = setOfNotNull(summaryNote?.id, mindmapNote?.id)
+                        val excludedIds = setOfNotNull(summaryNote?.id, mindmapNote?.id, insightNote?.id)
                         val linkedEntries = remember(transcriptNotes, outgoing, incoming, notesById, excludedIds) {
                             val seen = LinkedHashSet<String>()
                             val rows = mutableListOf<Triple<String, Note, String>>()
@@ -713,6 +739,107 @@ fun NoteDetailScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text("重新生成脑图")
+                                }
+                            }
+                        }
+                    }
+
+                    4 -> {
+                        // Tab 5：洞察（沿用 AI 商业洞察提示词，保存为双链 MD 文件，支持编辑与重新生成替换）
+                        fun triggerGenerateInsight() {
+                            if (insightGenerating) return
+                            if (!settings.aiEnableInsight) {
+                                scope.launch { snackbar.showSnackbar("当前AI洞察能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                                return
+                            }
+                            insightGenerating = true
+                            scope.launch {
+                                val res = ai.generateBusinessInsight(noteId)
+                                res.fold(
+                                    onSuccess = { generatedText ->
+                                        val parentTitle = SearchText.displayTitle(note)
+                                        val targetNote = insightNote ?: repository.createBlank().also { created ->
+                                            if (note.boxId.isNotBlank()) repository.assignNoteToBox(created.id, note.boxId)
+                                        }
+                                        val md = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+                                            kind = com.davidzhu.wantnote.data.CompanionTabKind.INSIGHT,
+                                            parentNoteId = noteId,
+                                            parentTitle = parentTitle,
+                                            bodyMarkdown = generatedText,
+                                        )
+                                        val saved = repository.saveMarkdown(targetNote.id, "${parentTitle} · AI洞察", md) ?: targetNote
+                                        insightNote = saved
+                                        insightContent = md
+                                        companionVersion += 1
+                                        insightGenerating = false
+                                        snackbar.showSnackbar("已生成并保存 AI 洞察")
+                                    },
+                                    onFailure = { err ->
+                                        insightGenerating = false
+                                        snackbar.showSnackbar(err.message ?: "生成洞察失败，请检查 AI 设置")
+                                    },
+                                )
+                            }
+                        }
+
+                        when {
+                            insightGenerating -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(30.dp))
+                                    Text(
+                                        text = "正在生成 AI 商业洞察…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            insightContent.isBlank() -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    com.davidzhu.wantnote.ui.components.WantButton(onClick = { triggerGenerateInsight() }) {
+                                        Text("生成洞察")
+                                    }
+                                    Text(
+                                        text = "基于原文提炼深度商业视角与行动洞察",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            else -> {
+                                val displayMd = remember(insightContent) {
+                                    com.davidzhu.wantnote.data.NoteTabCompanions.stripCompanionHeader(insightContent)
+                                }
+                                MarkdownPreview(
+                                    content = displayMd,
+                                    linkTitles = linkTitles,
+                                    onOpenAttachment = { openAttachment(it) },
+                                    onImageClick = { imgPath -> fullscreenImagePath = imgPath },
+                                    onOpenNote = onOpenNote,
+                                    scrollable = false,
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    insightNote?.let { iNote ->
+                                        com.davidzhu.wantnote.ui.components.WantButton(
+                                            onClick = { onOpenNote(iNote.id) },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("编辑洞察") }
+                                    }
+                                    com.davidzhu.wantnote.ui.components.WantButton(
+                                        onClick = { triggerGenerateInsight() },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("重新生成洞察") }
                                 }
                             }
                         }
