@@ -2,6 +2,10 @@ package com.davidzhu.wantnote.ui.editor
 
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -138,7 +142,7 @@ fun NoteDetailScreen(
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = com.davidzhu.wantnote.data.AppSettings.DEFAULT)
     val ai = com.davidzhu.wantnote.ui.LocalAi.current
     val sttVault = remember(context) { SpeechToTextConfigVault(context) }
-    var activeTab by remember(noteId) { mutableStateOf(0) } // 0=原文, 1=转录&笔记, 2=总结, 3=脑图, 4=洞察
+    var activeTab by remember(noteId) { mutableStateOf(DetailTab.ORIGINAL) }
     var companionVersion by remember(noteId) { mutableStateOf(0) }
     var summaryNote by remember(noteId) { mutableStateOf<Note?>(null) }
     var summaryContent by remember(noteId) { mutableStateOf("") }
@@ -146,7 +150,7 @@ fun NoteDetailScreen(
     var mindmapContent by remember(noteId) { mutableStateOf("") }
     var insightNote by remember(noteId) { mutableStateOf<Note?>(null) }
     var insightContent by remember(noteId) { mutableStateOf("") }
-    var transcriptNotes by remember(noteId) { mutableStateOf<List<Note>>(emptyList()) }
+    var transcriptPairs by remember(noteId) { mutableStateOf<List<Pair<Note, String>>>(emptyList()) }
     var summaryGenerating by remember(noteId) { mutableStateOf(false) }
     var mindmapGenerating by remember(noteId) { mutableStateOf(false) }
     var insightGenerating by remember(noteId) { mutableStateOf(false) }
@@ -161,7 +165,7 @@ fun NoteDetailScreen(
         var foundMmMd = ""
         var foundIn: Note? = null
         var foundInMd = ""
-        val foundTr = mutableListOf<Note>()
+        val foundTr = mutableListOf<Pair<Note, String>>()
         for (c in companions) {
             val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 repository.loadContent(c)
@@ -182,7 +186,7 @@ fun NoteDetailScreen(
                     foundInMd = md
                 }
                 com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT -> {
-                    foundTr += c
+                    foundTr += c to md
                 }
                 null -> Unit
             }
@@ -193,7 +197,7 @@ fun NoteDetailScreen(
         mindmapContent = foundMmMd
         insightNote = foundIn
         insightContent = foundInMd
-        transcriptNotes = foundTr.sortedByDescending { it.updatedAt }
+        transcriptPairs = foundTr.sortedByDescending { it.first.updatedAt }
     }
 
     val notesById = remember(allNotes) { allNotes.associateBy { it.id } }
@@ -358,147 +362,310 @@ fun NoteDetailScreen(
                     onClick = { tagRemoveOpen = true },
                     trailing = { TagAddButton(onClick = { tagAddOpen = true }) },
                 )
-                // 0.38.4：五 Tab 导航栏（原文 / 转录&笔记 / 总结 / 脑图 / 洞察）
-                Spacer(modifier = Modifier.height(10.dp))
+                // 0.38.5：高对比度立体多 Tab 导航栏（不含音视频且无历史转录时自动隐藏「转录」Tab）
+                val hasAudioOrVideo = remember(content) {
+                    com.davidzhu.wantnote.data.NoteTabCompanions.hasAudioOrVideo(content)
+                }
+                val firstMediaPath = remember(content) {
+                    com.davidzhu.wantnote.data.NoteTabCompanions.extractFirstAudioOrVideoPath(content)
+                }
+                val showTranscriptTab = hasAudioOrVideo || transcriptPairs.isNotEmpty()
+                val visibleTabs = remember(showTranscriptTab) {
+                    if (showTranscriptTab) {
+                        listOf(
+                            DetailTab.ORIGINAL,
+                            DetailTab.TRANSCRIPT,
+                            DetailTab.NOTES,
+                            DetailTab.SUMMARY,
+                            DetailTab.MINDMAP,
+                            DetailTab.INSIGHT,
+                        )
+                    } else {
+                        listOf(
+                            DetailTab.ORIGINAL,
+                            DetailTab.NOTES,
+                            DetailTab.SUMMARY,
+                            DetailTab.MINDMAP,
+                            DetailTab.INSIGHT,
+                        )
+                    }
+                }
+                LaunchedEffect(visibleTabs) {
+                    if (activeTab !in visibleTabs) {
+                        activeTab = DetailTab.ORIGINAL
+                    }
+                }
+
+                fun triggerTranscribeMedia(audioPath: String) {
+                    if (!settings.aiEnableSpeechToText) {
+                        scope.launch { snackbar.showSnackbar("当前语音转录能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
+                        return
+                    }
+                    if (transcribingPath != null) return
+                    val currentNote = noteRow ?: return
+                    transcribingPath = audioPath
+                    scope.launch {
+                        var tempDownloaded: java.io.File? = null
+                        try {
+                            val config = sttVault.load()
+                            if (SpeechToTextService.isRemoteUrl(audioPath)) {
+                                scope.launch { snackbar.showSnackbar("正在获取图床音视频文件用于语音转录…") }
+                            }
+                            val resolved = SpeechToTextService.resolveMediaFileForTranscribe(
+                                cacheDir = context.cacheDir,
+                                resolveLocal = { media.fileFor(it) },
+                                pathOrUrl = audioPath,
+                            )
+                            if (resolved == null) {
+                                snackbar.showSnackbar("无法获取音视频文件（可能网络异常或文件不存在）")
+                                return@launch
+                            }
+                            val (targetFile, isTemp) = resolved
+                            if (isTemp) tempDownloaded = targetFile
+                            val durationMs = runCatching {
+                                val r = android.media.MediaMetadataRetriever()
+                                try {
+                                    r.setDataSource(targetFile.absolutePath)
+                                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                } finally {
+                                    runCatching { r.release() }
+                                }
+                            }.getOrDefault(0L)
+                            val (allowed, policyHint) = SpeechToTextService.checkDurationPolicy(config.provider, durationMs)
+                            if (!allowed) {
+                                snackbar.showSnackbar(policyHint.orEmpty())
+                                return@launch
+                            }
+                            if (!policyHint.isNullOrBlank()) {
+                                scope.launch { snackbar.showSnackbar(policyHint) }
+                            }
+                            when (val res = SpeechToTextService.transcribe(targetFile, config)) {
+                                is TranscriptionResult.Success -> {
+                                    val parentTitle = SearchText.displayTitle(currentNote)
+                                    val created = repository.createBlank()
+                                    if (currentNote.boxId.isNotBlank()) {
+                                        repository.assignNoteToBox(created.id, currentNote.boxId)
+                                    }
+                                    val trMd = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+                                        kind = com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT,
+                                        parentNoteId = noteId,
+                                        parentTitle = parentTitle,
+                                        bodyMarkdown = "## 语音转录（${res.providerLabel}）\n\n${res.text.trim()}",
+                                    )
+                                    repository.saveMarkdown(created.id, "${parentTitle} · 语音转录", trMd)
+                                    companionVersion += 1
+                                    activeTab = DetailTab.TRANSCRIPT
+                                    snackbar.showSnackbar("语音转录完成（${res.providerLabel}），已保存到「转录」")
+                                }
+                                is TranscriptionResult.Error -> {
+                                    snackbar.showSnackbar(res.message)
+                                }
+                            }
+                        } finally {
+                            runCatching { tempDownloaded?.delete() }
+                            transcribingPath = null
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f))
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val tabTitles = listOf("原文", "转录&笔记", "总结", "脑图", "洞察")
-                    tabTitles.forEachIndexed { idx, label ->
-                        val selected = activeTab == idx
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    visibleTabs.forEach { tab ->
+                        val selected = activeTab == tab
+                        val pillShape = RoundedCornerShape(10.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clickable { activeTab = idx }
-                                .padding(vertical = 4.dp),
+                                .weight(1f)
+                                .then(
+                                    if (selected) {
+                                        Modifier
+                                            .shadow(
+                                                elevation = 6.dp,
+                                                shape = pillShape,
+                                                ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                                spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                            )
+                                            .clip(pillShape)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.86f),
+                                                    ),
+                                                ),
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = Color.White.copy(alpha = 0.32f),
+                                                shape = pillShape,
+                                            )
+                                    } else {
+                                        Modifier.clip(pillShape)
+                                    },
+                                )
+                                .clickable { activeTab = tab }
+                                .padding(vertical = 8.dp, horizontal = 2.dp),
                         ) {
                             Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .height(2.5.dp)
-                                    .width(22.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(if (selected) MaterialTheme.colorScheme.onBackground else androidx.compose.ui.graphics.Color.Transparent),
+                                text = tab.label,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                },
                             )
                         }
                     }
                 }
-                HorizontalDivider(
-                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                )
+                Spacer(modifier = Modifier.height(14.dp))
 
                 when (activeTab) {
-                    0 -> {
-                        // Tab 1：原文
+                    DetailTab.ORIGINAL -> {
+                        // Tab：原文
                         MarkdownPreview(
                             content = content,
                             linkTitles = linkTitles,
                             onOpenAttachment = { openAttachment(it) },
                             onImageClick = { imgPath -> fullscreenImagePath = imgPath },
                             onOpenNote = onOpenNote,
-                            onTranscribeAudio = { audioPath ->
-                                if (!settings.aiEnableSpeechToText) {
-                                    scope.launch { snackbar.showSnackbar("当前语音转录能力已关闭，请到 设置-AI设置-AI能力选择 中开启") }
-                                    return@MarkdownPreview
-                                }
-                                if (transcribingPath != null) return@MarkdownPreview
-                                val currentNote = noteRow ?: return@MarkdownPreview
-                                transcribingPath = audioPath
-                                scope.launch {
-                                    var tempDownloaded: java.io.File? = null
-                                    try {
-                                        val config = sttVault.load()
-                                        if (SpeechToTextService.isRemoteUrl(audioPath)) {
-                                            scope.launch { snackbar.showSnackbar("正在获取图床音视频文件用于语音转录…") }
-                                        }
-                                        val resolved = SpeechToTextService.resolveMediaFileForTranscribe(
-                                            cacheDir = context.cacheDir,
-                                            resolveLocal = { media.fileFor(it) },
-                                            pathOrUrl = audioPath,
-                                        )
-                                        if (resolved == null) {
-                                            snackbar.showSnackbar("无法获取音视频文件（可能网络异常或文件不存在）")
-                                            return@launch
-                                        }
-                                        val (targetFile, isTemp) = resolved
-                                        if (isTemp) tempDownloaded = targetFile
-                                        val durationMs = runCatching {
-                                            val r = android.media.MediaMetadataRetriever()
-                                            try {
-                                                r.setDataSource(targetFile.absolutePath)
-                                                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                                            } finally {
-                                                runCatching { r.release() }
-                                            }
-                                        }.getOrDefault(0L)
-                                        val (allowed, policyHint) = SpeechToTextService.checkDurationPolicy(config.provider, durationMs)
-                                        if (!allowed) {
-                                            snackbar.showSnackbar(policyHint.orEmpty())
-                                            return@launch
-                                        }
-                                        if (!policyHint.isNullOrBlank()) {
-                                            scope.launch { snackbar.showSnackbar(policyHint) }
-                                        }
-                                        when (val res = SpeechToTextService.transcribe(targetFile, config)) {
-                                            is TranscriptionResult.Success -> {
-                                                val parentTitle = SearchText.displayTitle(currentNote)
-                                                val created = repository.createBlank()
-                                                if (currentNote.boxId.isNotBlank()) {
-                                                    repository.assignNoteToBox(created.id, currentNote.boxId)
-                                                }
-                                                val trMd = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
-                                                    kind = com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT,
-                                                    parentNoteId = noteId,
-                                                    parentTitle = parentTitle,
-                                                    bodyMarkdown = "## 语音转录（${res.providerLabel}）\n\n${res.text.trim()}",
-                                                )
-                                                repository.saveMarkdown(created.id, "${parentTitle} · 语音转录", trMd)
-                                                companionVersion += 1
-                                                activeTab = 1
-                                                snackbar.showSnackbar("语音转录完成（${res.providerLabel}），已保存到「转录&笔记」")
-                                            }
-                                            is TranscriptionResult.Error -> {
-                                                snackbar.showSnackbar(res.message)
-                                            }
-                                        }
-                                    } finally {
-                                        runCatching { tempDownloaded?.delete() }
-                                        transcribingPath = null
-                                    }
-                                }
-                            },
+                            onTranscribeAudio = { audioPath -> triggerTranscribeMedia(audioPath) },
                             transcribingAudioPath = transcribingPath,
                             scrollable = false,
                         )
                     }
 
-                    1 -> {
-                        // Tab 2：转录&笔记（音频/视频转录 MD + 全部双链关联笔记，列表展示，点击进入详情/编辑）
-                        val excludedIds = setOfNotNull(summaryNote?.id, mindmapNote?.id, insightNote?.id)
-                        val linkedEntries = remember(transcriptNotes, outgoing, incoming, notesById, excludedIds) {
+                    DetailTab.TRANSCRIPT -> {
+                        // Tab：转录（全文格式化展示，支持手工编辑；若尚无转录支持直接发起语音转录）
+                        when {
+                            transcribingPath != null && transcriptPairs.isEmpty() -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(30.dp))
+                                    Text(
+                                        text = "正在进行语音转录，请稍候…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            transcriptPairs.isEmpty() -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (!firstMediaPath.isNullOrBlank()) {
+                                        com.davidzhu.wantnote.ui.components.WantButton(
+                                            onClick = { triggerTranscribeMedia(firstMediaPath) },
+                                        ) {
+                                            Text("立即语音转录")
+                                        }
+                                    }
+                                    Text(
+                                        text = "对原文中的音视频进行语音转录，生成格式化全文并支持手工编辑",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            else -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                                    transcriptPairs.forEachIndexed { idx, (trNote, trRawMd) ->
+                                        val displayMd = remember(trRawMd) {
+                                            com.davidzhu.wantnote.data.NoteTabCompanions.stripCompanionHeader(trRawMd)
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                )
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            if (transcriptPairs.size > 1) {
+                                                Text(
+                                                    text = "转录记录 ${idx + 1} · ${Dates.formatTime(trNote.updatedAt)}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                            MarkdownPreview(
+                                                content = displayMd,
+                                                linkTitles = linkTitles,
+                                                onOpenAttachment = { openAttachment(it) },
+                                                onImageClick = { imgPath -> fullscreenImagePath = imgPath },
+                                                onOpenNote = onOpenNote,
+                                                scrollable = false,
+                                            )
+                                            com.davidzhu.wantnote.ui.components.WantButton(
+                                                onClick = { onOpenNote(trNote.id) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text("编辑转录")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    DetailTab.NOTES -> {
+                        // Tab：笔记（仅展示原文的双链关联笔记，排除伴生 Tab 笔记，支持点击进入详情/编辑）
+                        val excludedIds = remember(transcriptPairs, summaryNote, mindmapNote, insightNote) {
+                            buildSet {
+                                transcriptPairs.forEach { add(it.first.id) }
+                                summaryNote?.id?.let { add(it) }
+                                mindmapNote?.id?.let { add(it) }
+                                insightNote?.id?.let { add(it) }
+                            }
+                        }
+                        val linkedEntries = remember(outgoing, incoming, notesById, excludedIds) {
                             val seen = LinkedHashSet<String>()
                             val rows = mutableListOf<Triple<String, Note, String>>()
-                            transcriptNotes.forEach { n ->
-                                if (seen.add(n.id)) rows += Triple("语音转录", n, relatedNoteSnippet(n))
-                            }
                             outgoing.forEach { link ->
                                 val target = notesById[link.targetNoteId] ?: return@forEach
-                                if (target.id !in excludedIds && seen.add(target.id)) {
+                                if (target.id !in excludedIds &&
+                                    !com.davidzhu.wantnote.data.NoteTabCompanions.isCompanionMarkdown(target.body) &&
+                                    seen.add(target.id)
+                                ) {
                                     rows += Triple("→ 引用笔记", target, relatedNoteSnippet(target))
                                 }
                             }
                             incoming.forEach { link ->
                                 val source = notesById[link.sourceNoteId] ?: return@forEach
-                                if (source.id !in excludedIds && seen.add(source.id)) {
+                                if (source.id !in excludedIds &&
+                                    !com.davidzhu.wantnote.data.NoteTabCompanions.isCompanionMarkdown(source.body) &&
+                                    seen.add(source.id)
+                                ) {
                                     rows += Triple("← 双链笔记", source, relatedNoteSnippet(source))
                                 }
                             }
@@ -535,7 +702,7 @@ fun NoteDetailScreen(
                                     Text("记录你的想法")
                                 }
                                 Text(
-                                    text = "你的双链笔记与音频转录将汇总在此，支持多次编辑",
+                                    text = "你的双链关联笔记将汇总在此，支持多次编辑",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -561,7 +728,7 @@ fun NoteDetailScreen(
                         }
                     }
 
-                    2 -> {
+                    DetailTab.SUMMARY -> {
                         // Tab 3：总结（AI 对原文生成总结，保存为双链 MD 文件，支持编辑与重新生成替换）
                         fun triggerGenerateSummary() {
                             if (summaryGenerating) return
@@ -662,7 +829,7 @@ fun NoteDetailScreen(
                         }
                     }
 
-                    3 -> {
+                    DetailTab.MINDMAP -> {
                         // Tab 4：脑图（AI 生成 Mermaid 脑图，保存为双链 MD 文件并渲染，支持重新生成替换）
                         fun triggerGenerateMindMap() {
                             if (mindmapGenerating) return
@@ -744,7 +911,7 @@ fun NoteDetailScreen(
                         }
                     }
 
-                    4 -> {
+                    DetailTab.INSIGHT -> {
                         // Tab 5：洞察（沿用 AI 商业洞察提示词，保存为双链 MD 文件，支持编辑与重新生成替换）
                         fun triggerGenerateInsight() {
                             if (insightGenerating) return
@@ -1218,4 +1385,13 @@ private fun RelatedNoteCard(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+private enum class DetailTab(val label: String) {
+    ORIGINAL("原文"),
+    TRANSCRIPT("转录"),
+    NOTES("笔记"),
+    SUMMARY("总结"),
+    MINDMAP("脑图"),
+    INSIGHT("洞察"),
 }

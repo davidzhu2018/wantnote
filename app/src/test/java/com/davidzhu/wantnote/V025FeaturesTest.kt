@@ -506,4 +506,46 @@ class V025FeaturesTest {
         assertEquals("## 核心商业洞察\n- 要点一", stripped)
     }
 
+
+    @Test
+    fun v0385_hasAudioOrVideoAndAiSourceMaterialRouting() {
+        val textOnlyMd = "这是一篇纯文字笔记，没有音频或视频。"
+        assertFalse(com.davidzhu.wantnote.data.NoteTabCompanions.hasAudioOrVideo(textOnlyMd))
+        val textMat = com.davidzhu.wantnote.data.NoteTabCompanions.resolveAiSourceMaterial(
+            originalTitle = "纯文笔记",
+            originalMarkdown = textOnlyMd,
+            transcriptMarkdowns = listOf("<!-- wantnote-tab:transcript:n1 -->\n> 关联原文：[[note:n1]]\n\n不应该用到"),
+        )
+        assertTrue(textMat.contains("纯文字笔记"))
+        assertFalse(textMat.contains("不应该用到"))
+
+        val podcastMd = "播客简介\n[[file:https://s3.bitiful.net/bucket/pod.m4a?sig=1|播客.m4a]]"
+        assertTrue(com.davidzhu.wantnote.data.NoteTabCompanions.hasAudioOrVideo(podcastMd))
+        assertEquals(
+            "https://s3.bitiful.net/bucket/pod.m4a?sig=1",
+            com.davidzhu.wantnote.data.NoteTabCompanions.extractFirstAudioOrVideoPath(podcastMd),
+        )
+        val trCompanion = com.davidzhu.wantnote.data.NoteTabCompanions.buildCompanionMarkdown(
+            kind = com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT,
+            parentNoteId = "n2",
+            parentTitle = "播客",
+            bodyMarkdown = "## 语音转录\n\n这是完整的播客语音转录全文。",
+        )
+        assertTrue(com.davidzhu.wantnote.data.NoteTabCompanions.isCompanionMarkdown(trCompanion))
+        val withTranscriptMat = com.davidzhu.wantnote.data.NoteTabCompanions.resolveAiSourceMaterial(
+            originalTitle = "播客节目",
+            originalMarkdown = podcastMd,
+            transcriptMarkdowns = listOf(trCompanion),
+        )
+        assertTrue(withTranscriptMat.contains("这是完整的播客语音转录全文"))
+        assertFalse(withTranscriptMat.contains("播客简介"))
+
+        val withoutTranscriptMat = com.davidzhu.wantnote.data.NoteTabCompanions.resolveAiSourceMaterial(
+            originalTitle = "播客节目",
+            originalMarkdown = podcastMd,
+            transcriptMarkdowns = emptyList(),
+        )
+        assertTrue(withoutTranscriptMat.contains("播客简介"))
+    }
+
 }

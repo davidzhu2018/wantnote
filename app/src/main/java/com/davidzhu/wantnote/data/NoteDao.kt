@@ -113,23 +113,23 @@ interface NoteDao {
     @Transaction
     @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC")
     fun observeAllWithDetails(): Flow<List<NoteWithDetails>>
-    @Query("SELECT COUNT(*) FROM notes")
+    @Query("SELECT COUNT(*) FROM notes WHERE body NOT LIKE '%<!-- wantnote-tab:%'")
     fun observeTotalCount(): Flow<Int>
 
     @Transaction
-    @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM notes WHERE body NOT LIKE '%<!-- wantnote-tab:%' ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
     fun observePagedWithDetails(limit: Int): Flow<List<NoteWithDetails>>
 
     @Transaction
-    @Query("SELECT * FROM notes WHERE pinned = 1 ORDER BY updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM notes WHERE pinned = 1 AND body NOT LIKE '%<!-- wantnote-tab:%' ORDER BY updatedAt DESC LIMIT :limit")
     fun observePinnedWithDetails(limit: Int): Flow<List<NoteWithDetails>>
 
     @Transaction
-    @Query("SELECT * FROM notes WHERE starred = 1 ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM notes WHERE starred = 1 AND body NOT LIKE '%<!-- wantnote-tab:%' ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
     fun observeStarredWithDetails(limit: Int): Flow<List<NoteWithDetails>>
 
     @Transaction
-    @Query("SELECT * FROM notes WHERE boxId = :boxId ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM notes WHERE boxId = :boxId AND body NOT LIKE '%<!-- wantnote-tab:%' ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
     fun observeByBoxWithDetails(boxId: String, limit: Int): Flow<List<NoteWithDetails>>
 
     @Transaction
@@ -137,7 +137,7 @@ interface NoteDao {
         """
         SELECT notes.* FROM notes
         INNER JOIN note_tags ON notes.id = note_tags.noteId
-        WHERE note_tags.tagId = :tagId
+        WHERE note_tags.tagId = :tagId AND notes.body NOT LIKE '%<!-- wantnote-tab:%'
         ORDER BY notes.pinned DESC, notes.updatedAt DESC
         LIMIT :limit
         """,
@@ -149,7 +149,7 @@ interface NoteDao {
         """
         SELECT DISTINCT notes.* FROM notes
         INNER JOIN note_blocks ON notes.id = note_blocks.noteId
-        WHERE note_blocks.type = 'IMAGE' AND note_blocks.mediaPath != ''
+        WHERE note_blocks.type = 'IMAGE' AND note_blocks.mediaPath != '' AND notes.body NOT LIKE '%<!-- wantnote-tab:%'
         ORDER BY notes.pinned DESC, notes.updatedAt DESC
         LIMIT :limit
         """,
@@ -161,7 +161,7 @@ interface NoteDao {
         """
         SELECT DISTINCT notes.* FROM notes
         INNER JOIN note_blocks ON notes.id = note_blocks.noteId
-        WHERE note_blocks.type = 'VIDEO' AND note_blocks.mediaPath != ''
+        WHERE note_blocks.type = 'VIDEO' AND note_blocks.mediaPath != '' AND notes.body NOT LIKE '%<!-- wantnote-tab:%'
         ORDER BY notes.pinned DESC, notes.updatedAt DESC
         LIMIT :limit
         """,
@@ -173,7 +173,7 @@ interface NoteDao {
         """
         SELECT DISTINCT notes.* FROM notes
         INNER JOIN note_blocks ON notes.id = note_blocks.noteId
-        WHERE note_blocks.type = 'FILE' AND (
+        WHERE notes.body NOT LIKE '%<!-- wantnote-tab:%' AND note_blocks.type = 'FILE' AND (
             LOWER(note_blocks.mediaPath) LIKE '%.wav' OR LOWER(note_blocks.mediaPath) LIKE '%.mp3' OR
             LOWER(note_blocks.mediaPath) LIKE '%.aac' OR LOWER(note_blocks.mediaPath) LIKE '%.m4a' OR
             LOWER(note_blocks.mediaPath) LIKE '%.ogg' OR LOWER(note_blocks.mediaPath) LIKE '%.flac' OR

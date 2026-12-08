@@ -131,14 +131,35 @@ class AiService(
         }
     }
 
+    /**
+     * 0.38.5：AI 原材料选择策略。
+     * - 不含音视频：始终以原文作为原材料；
+     * - 含音视频：优先以「转录」伴生笔记全文作为原材料；若尚无转录，则回退以原文作为原材料。
+     */
+    private suspend fun resolveAiInputMaterial(note: com.davidzhu.wantnote.data.Note): String {
+        val originalMd = notes.loadContent(note).ifBlank { note.body }
+        val transcriptMds = if (com.davidzhu.wantnote.data.NoteTabCompanions.hasAudioOrVideo(originalMd)) {
+            notes.findCompanionNotes(note.id)
+                .map { c -> c to notes.loadContent(c).ifBlank { c.body } }
+                .filter { (_, md) ->
+                    com.davidzhu.wantnote.data.NoteTabCompanions.detectCompanionParent(md)?.first ==
+                        com.davidzhu.wantnote.data.CompanionTabKind.TRANSCRIPT
+                }
+                .map { (_, md) -> md }
+        } else {
+            emptyList()
+        }
+        return com.davidzhu.wantnote.data.NoteTabCompanions.resolveAiSourceMaterial(
+            originalTitle = note.title,
+            originalMarkdown = originalMd,
+            transcriptMarkdowns = transcriptMds,
+        )
+    }
+
     suspend fun generateCardSummary(noteId: String): Result<String> {
         val note = notes.getById(noteId)
             ?: return Result.failure(IllegalStateException("笔记不存在"))
-        val content = notes.loadContent(note).ifBlank { note.body }
-        val input = buildString {
-            if (note.title.isNotBlank()) append("标题：").append(note.title.trim()).append("\n\n")
-            append(content.trim())
-        }.trim()
+        val input = resolveAiInputMaterial(note)
         if (input.isBlank()) return Result.failure(IllegalStateException("空笔记无法生成 AI 总结"))
         val settings = settingsRepository.get()
         val providerId = settings.aiSummaryProviderId.ifBlank { settings.aiTitleTagProviderId }
@@ -157,11 +178,7 @@ class AiService(
     suspend fun generateBusinessInsight(noteId: String): Result<String> {
         val note = notes.getById(noteId)
             ?: return Result.failure(IllegalStateException("笔记不存在"))
-        val content = notes.loadContent(note).ifBlank { note.body }
-        val input = buildString {
-            if (note.title.isNotBlank()) append("标题：").append(note.title.trim()).append("\n\n")
-            append(content.trim())
-        }.trim()
+        val input = resolveAiInputMaterial(note)
         if (input.isBlank()) return Result.failure(IllegalStateException("空笔记无法生成 AI 商业洞察"))
         val settings = settingsRepository.get()
         val providerId = settings.aiSummaryProviderId.ifBlank { settings.aiTitleTagProviderId }
@@ -178,17 +195,13 @@ class AiService(
     }
 
     /**
-     * 0.38.3：为笔记详情「脑图」Tab 调用 AI 梳理原文逻辑并生成 Mermaid mindmap 格式代码。
+     * 0.38.3 / 0.38.5：为笔记详情「脑图」Tab 调用 AI 梳理逻辑并生成 Mermaid mindmap 格式代码。
      */
     suspend fun generateMindMapMermaid(noteId: String): Result<String> {
         val settings = settingsRepository.get()
         val note = notes.getById(noteId)
             ?: return Result.failure(IllegalStateException("笔记不存在"))
-        val content = notes.loadContent(note)
-        val input = buildString {
-            if (note.title.isNotBlank()) appendLine("标题：${note.title.trim()}")
-            if (content.isNotBlank()) append(content.trim())
-        }.trim()
+        val input = resolveAiInputMaterial(note)
         if (input.isBlank()) {
             return Result.failure(IllegalStateException("笔记内容为空，无法生成脑图"))
         }

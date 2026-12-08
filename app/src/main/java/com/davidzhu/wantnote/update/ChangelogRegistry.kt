@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.5",
+            date = "2026-12-08",
+            items = listOf(
+                "笔记详情页将「转录&笔记」拆分为「转录」与「笔记」两个独立 Tab：不含音视频且无历史转录的笔记自动隐藏「转录」Tab；「转录」Tab 格式化全文展示全部转录内容并支持手工编辑，「笔记」Tab 专注展示双链关联笔记。",
+                "主页卡片列表自动隐藏所有伴生 Tab 笔记（转录、总结、脑图、洞察），同时完整保留数据库记录与 .md 文件，知识图谱中仍可查看原文与所有伴生笔记的双链关系。",
+                "升级 AI 生成（总结、脑图、洞察）原材料策略：不含音视频的笔记以原文为原材料；含音视频的笔记优先以「转录」全文为原材料，无转录时自动回退使用原文。",
+                "升级详情页多 Tab 导航栏为高对比度立体胶囊分段样式，选中态与未选中态层次分明。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.4",
             date = "2026-12-08",
             items = listOf(
