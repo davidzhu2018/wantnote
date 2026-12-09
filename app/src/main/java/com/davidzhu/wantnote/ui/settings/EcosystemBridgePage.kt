@@ -59,6 +59,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 0.39.3：生态互联「桥接」分组 → 「桥接互联」子页面。
  * 支持创建、编辑、启停、删除并手动执行 A 平台 ↔ / → / ← B 平台桥接规则。
  */
+private val VISIBLE_BRIDGE_PLATFORMS: List<BridgePlatform> = BridgePlatform.entries.filterNot {
+    it == BridgePlatform.SNAPNOTE || it == BridgePlatform.ORCA
+}
+
 @Composable
 internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
     val context = LocalContext.current
@@ -76,7 +80,7 @@ internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
     var showRuleEditor by remember { mutableStateOf(false) }
 
     val configuredCount = remember(settings, cfg.lastSyncAt) {
-        BridgePlatform.entries.count { BridgeSyncService.isPlatformConfigured(context, settings, it) }
+        VISIBLE_BRIDGE_PLATFORMS.count { BridgeSyncService.isPlatformConfigured(context, settings, it) }
     }
 
     fun executeRule(rule: BridgeRule) {
@@ -174,7 +178,7 @@ internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "已就绪平台：$configuredCount / ${BridgePlatform.entries.size} 个 · 桥接规则：${cfg.rules.size} 条" +
+                text = "已就绪平台：$configuredCount / ${VISIBLE_BRIDGE_PLATFORMS.size} 个 · 桥接规则：${cfg.rules.size} 条" +
                     if (cfg.lastSyncAt > 0L) " · 上次执行 ${Dates.formatTime(cfg.lastSyncAt)}" else "",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
@@ -420,7 +424,7 @@ private fun BridgeRuleEditorDialog(
     var autoCleanupHubBox by remember(initial) { mutableStateOf(initial?.autoCleanupHubBox ?: true) }
 
     val platformOptions = remember(settings) {
-        BridgePlatform.entries.map { p ->
+        VISIBLE_BRIDGE_PLATFORMS.map { p ->
             val configured = BridgeSyncService.isPlatformConfigured(context, settings, p)
             val status = if (configured) "已配置" else "未配置"
             val cap = when {

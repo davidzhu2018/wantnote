@@ -1235,7 +1235,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（17 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（15 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1512,24 +1512,6 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 闪念贝壳」中完成授权连接") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IDEASHELL to target
-                                }
-                            }
-                            HomeMenuAction("发送到闪念笔记（SnapNote）", enabled = !busy) {
-                                menuNote = null
-                                val snCfg = com.davidzhu.wantnote.sync.SnapNoteConfigStore.load(context)
-                                if (!snCfg.isConfigured()) {
-                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 闪念笔记（SnapNote）」中配置地址与 Token") }
-                                } else {
-                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.SNAPNOTE to target
-                                }
-                            }
-                            HomeMenuAction("发送到虎鲸笔记", enabled = !busy) {
-                                menuNote = null
-                                val orcaCfg = com.davidzhu.wantnote.sync.OrcaConfigStore.load(context)
-                                if (!orcaCfg.isConfigured()) {
-                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 虎鲸笔记」中完成连接配置") }
-                                } else {
-                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.ORCA to target
                                 }
                             }
                             HomeMenuAction("发送到缪斯记（Muses）", enabled = !busy) {

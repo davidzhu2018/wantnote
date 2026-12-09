@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.4",
+            date = "2026-12-09",
+            items = listOf(
+                "因闪念笔记（SnapNote）与虎鲸笔记（Orca Note）MCP 服务目前仅支持本机访问、不支持局域网跨设备调用，暂时在「生态互联」、「桥接互联」与卡片长按「发送到…（15 个平台）」中隐藏这两个平台入口（底层实现保留，待后续官方支持局域网访问后可随时重新开放）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.3",
             date = "2026-12-09",
             items = listOf(
