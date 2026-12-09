@@ -1080,4 +1080,66 @@ object IdeashellSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到闪念贝壳」——推送单篇笔记到指定文件夹或未归档收件箱。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: com.davidzhu.wantnote.data.Note,
+        contentMarkdown: String,
+        tags: List<String>,
+        folderId: String,
+        folderName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = ensureFreshConfig(context)
+            val session = McpSession(context, cfg)
+            session.initialize()
+
+            val spaceKey = folderId.trim().ifBlank { "UNFILED" }
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val lHash = contentHash(title, md)
+
+            val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == spaceKey }.associateBy { it.localNoteId }.toMutableMap()
+            val existing = spaceMappings[note.id]
+            val finalRemoteId: String
+            val actionLabel: String
+
+            if (existing != null) {
+                val updateArgs = buildNoteUpdateArgs(existing.remoteId, title, md, tags)
+                session.callTool("note_update", updateArgs)
+                finalRemoteId = existing.remoteId
+                actionLabel = "已更新"
+            } else {
+                val createArgs = buildNoteCreateArgs(title, md, spaceKey, tags)
+                val respText = session.callTool("note_create", createArgs)
+                finalRemoteId = parseSingleNoteFromToolText(respText)?.noteId.orEmpty()
+                    .ifBlank { Regex("[0-9a-f]{32}").find(respText)?.value.orEmpty() }
+                actionLabel = "已新建"
+            }
+
+            val now = System.currentTimeMillis()
+            if (finalRemoteId.isNotEmpty()) {
+                spaceMappings[note.id] = ExternalNoteMapping(
+                    localNoteId = note.id,
+                    remoteId = finalRemoteId,
+                    remoteSpaceId = spaceKey,
+                    lastSyncedRemoteUpdatedMs = now,
+                    lastSyncedLocalUpdatedMs = note.updatedAt,
+                    contentHash = lHash,
+                )
+            }
+            val latestCfg = IdeashellConfigStore.load(context)
+            val otherMappings = latestCfg.mappings.filterNot { it.remoteSpaceId == spaceKey }
+            IdeashellConfigStore.save(
+                context,
+                latestCfg.copy(mappings = otherMappings + spaceMappings.values, lastSyncAt = now),
+            )
+            val label = folderName.ifBlank { "未归档（默认）" }
+            "已发送到闪念贝壳「$label」（$actionLabel）"
+        }
+    }
+
 }

@@ -720,4 +720,57 @@ object YinxiangSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到印象笔记」——推送单篇笔记到指定印象笔记本或默认笔记本。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        tags: List<String>,
+        notebookGuid: String,
+        notebookName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = YinxiangConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 印象笔记」中配置 Skill 授权 Token" }
+
+            val spaceKey = notebookGuid.trim().ifBlank { "DEFAULT" }
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val lHash = contentHash(title, md)
+
+            val payload = buildCreateNotePayload(title, md, spaceKey, tags)
+            val rawResp = postRaw(
+                cfg.authToken,
+                "/third/third-party-note-service/restful/v1/createNoteFromMCP",
+                payload,
+            )
+            val respObj = runCatching { JSONObject(rawResp) }.getOrDefault(JSONObject())
+            checkApiStatus(respObj, allowEmptyResult = false)
+            val newGuid = respObj.optJSONObject("data")?.optString("noteGuid").orEmpty().trim()
+                .ifBlank { respObj.optJSONObject("data")?.optString("guid").orEmpty().trim() }
+                .ifBlank { "yx_local_${note.id.take(12)}" }
+
+            val now = System.currentTimeMillis()
+            val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == spaceKey }.associateBy { it.localNoteId }.toMutableMap()
+            spaceMappings[note.id] = ExternalNoteMapping(
+                localNoteId = note.id,
+                remoteId = newGuid,
+                remoteSpaceId = spaceKey,
+                lastSyncedRemoteUpdatedMs = now,
+                lastSyncedLocalUpdatedMs = note.updatedAt,
+                contentHash = lHash,
+            )
+            val otherMappings = cfg.mappings.filterNot { it.remoteSpaceId == spaceKey }
+            YinxiangConfigStore.save(
+                context,
+                cfg.copy(mappings = otherMappings + spaceMappings.values, lastSyncAt = now),
+            )
+            val label = notebookName.ifBlank { "默认笔记本" }
+            "已发送到印象笔记「$label」"
+        }
+    }
+
 }

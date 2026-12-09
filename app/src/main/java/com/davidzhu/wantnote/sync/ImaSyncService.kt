@@ -770,4 +770,86 @@ object ImaSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到腾讯 IMA」——推送单篇笔记到指定 IMA 笔记本或默认笔记本。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        tags: List<String>,
+        folderId: String,
+        folderName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = ImaConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 腾讯 IMA」中配置 Client ID 与 API Key" }
+
+            val spaceKey = folderId.trim().ifBlank { "DEFAULT" }
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val lHash = contentHash(title, md)
+
+            val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == spaceKey }.associateBy { it.localNoteId }.toMutableMap()
+            val existing = spaceMappings[note.id]
+            val finalRemoteId: String
+            val actionLabel: String
+
+            if (existing != null) {
+                val appendRes = runCatching {
+                    postApi(
+                        cfg.clientId,
+                        cfg.apiKey,
+                        "/openapi/note/v1/append_doc",
+                        buildAppendDocPayload(existing.remoteId, md.ifBlank { title }),
+                    )
+                }
+                if (appendRes.isSuccess) {
+                    finalRemoteId = existing.remoteId
+                    actionLabel = "已追加更新"
+                } else if (appendRes.exceptionOrNull()?.message == "IMA_NOTE_DELETED") {
+                    val recreated = postApi(
+                        cfg.clientId,
+                        cfg.apiKey,
+                        "/openapi/note/v1/import_doc",
+                        buildImportDocPayload(title, md, spaceKey, tags),
+                    )
+                    finalRemoteId = recreated.optString("note_id").trim().ifBlank { existing.remoteId }
+                    actionLabel = "已重新创建"
+                } else {
+                    throw appendRes.exceptionOrNull()!!
+                }
+            } else {
+                val created = postApi(
+                    cfg.clientId,
+                    cfg.apiKey,
+                    "/openapi/note/v1/import_doc",
+                    buildImportDocPayload(title, md, spaceKey, tags),
+                )
+                finalRemoteId = created.optString("note_id").trim()
+                actionLabel = "已新建"
+            }
+
+            val now = System.currentTimeMillis()
+            if (finalRemoteId.isNotEmpty()) {
+                spaceMappings[note.id] = ExternalNoteMapping(
+                    localNoteId = note.id,
+                    remoteId = finalRemoteId,
+                    remoteSpaceId = spaceKey,
+                    lastSyncedRemoteUpdatedMs = now,
+                    lastSyncedLocalUpdatedMs = note.updatedAt,
+                    contentHash = lHash,
+                )
+            }
+            val otherMappings = cfg.mappings.filterNot { it.remoteSpaceId == spaceKey }
+            ImaConfigStore.save(
+                context,
+                cfg.copy(mappings = otherMappings + spaceMappings.values, lastSyncAt = now),
+            )
+            val label = folderName.ifBlank { "默认笔记本" }
+            "已发送到腾讯 IMA「$label」（$actionLabel）"
+        }
+    }
+
 }

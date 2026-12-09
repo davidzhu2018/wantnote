@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.39.3",
+            date = "2026-12-08",
+            items = listOf(
+                "补全卡片长按「发送到…」菜单全部 14 个可写入生态平台（微信读书与 Readwise 除外）：新增发送到 Notion、Obsidian、Atomd、思源笔记、腾讯 IMA、印象笔记、闪念贝壳，支持目标目录/笔记本选择、本地图片附件随行导出与长按菜单滚动适配",
+                "生态互联新增「桥接」分组 →「桥接互联」：支持创建、编辑、启停与执行跨平台桥接规则，通过想记中转卡片盒将任意 A 平台与 B 平台打通实现单向（A → B / B → A）或双向（A ↔ B）互通，全链路自动去重防回环",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.39.2",
             date = "2026-12-08",
             items = listOf(

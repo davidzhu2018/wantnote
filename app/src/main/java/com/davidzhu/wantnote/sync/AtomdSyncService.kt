@@ -502,4 +502,119 @@ object AtomdSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到 Atomd」——导出单篇笔记及本地图片附件至指定仓库目录。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: com.davidzhu.wantnote.data.Note,
+        contentMarkdown: String,
+        boxName: String,
+        tags: List<String>,
+        folderRelPath: String,
+        folderDisplayName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = AtomdConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → Atomd」中选择本地仓库目录" }
+
+            val cr = context.applicationContext.contentResolver
+            val treeUri = Uri.parse(cfg.vaultTreeUri)
+            val spaceKey = folderRelPath.trim().ifBlank { ROOT_FOLDER_SENTINEL }
+            val relBase = if (spaceKey == ROOT_FOLDER_SENTINEL) "" else spaceKey.trim('/')
+            val folderDocId = resolveOrCreateFolderDocId(cr, treeUri, relBase, createIfMissing = true)
+                ?: error("无法访问或创建 Atomd 目标目录，请重新授权仓库目录")
+            val folderUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, folderDocId)
+
+            val existingFiles = listChildren(cr, treeUri, folderDocId, relBase).filter { !it.isDirectory }
+            val existingByRel = existingFiles.associateBy { it.relativePath }
+            val existingByLower = existingFiles.associateBy { it.name.lowercase(Locale.US) }
+
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val lHash = ObsidianSyncService.contentHash(title, md)
+
+            val attachmentSession = ObsidianLocalAttachmentExporter.VaultAttachmentSession(
+                context = context,
+                cr = cr,
+                treeUri = treeUri,
+                folderRelBase = relBase,
+                resolveOrCreateFolder = { rel -> resolveOrCreateFolderDocId(cr, treeUri, rel, createIfMissing = true) },
+                listExistingNames = { docId ->
+                    listChildren(cr, treeUri, docId, "").filter { !it.isDirectory }.map { it.name }.toSet()
+                },
+            )
+            val exportRes = attachmentSession.exportMarkdown(md)
+            val encoded = ObsidianMarkdownCodec.encode(
+                noteId = note.id,
+                title = title,
+                bodyMarkdown = exportRes.rewrittenMarkdown,
+                boxName = boxName,
+                tags = tags,
+                updatedAtMs = note.updatedAt,
+            )
+
+            val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == spaceKey }.associateBy { it.localNoteId }.toMutableMap()
+            val existingMap = spaceMappings[note.id]
+            val targetEntry = existingMap?.let { existingByRel[it.remoteId] }
+
+            val finalRelPath: String
+            val finalFileName: String
+            val actionLabel: String
+            if (targetEntry != null) {
+                writeTextFile(cr, targetEntry.uri, encoded)
+                finalRelPath = targetEntry.relativePath
+                finalFileName = targetEntry.name
+                actionLabel = "已更新"
+            } else {
+                var fileName = ObsidianMarkdownCodec.sanitizeFileName(title, note.id)
+                val sameName = existingByLower[fileName.lowercase(Locale.US)]
+                if (sameName != null) {
+                    val existingRaw = runCatching { readTextFile(cr, sameName.uri) }.getOrNull().orEmpty()
+                    val decoded = ObsidianMarkdownCodec.decode(sameName.name, existingRaw)
+                    if (decoded.wantNoteId == note.id) {
+                        writeTextFile(cr, sameName.uri, encoded)
+                        finalRelPath = sameName.relativePath
+                        finalFileName = sameName.name
+                        actionLabel = "已更新"
+                    } else {
+                        val base = fileName.removeSuffix(".md")
+                        fileName = "${base}-${note.id.take(6)}.md"
+                        val createdUri = DocumentsContract.createDocument(cr, folderUri, "text/markdown", fileName)
+                            ?: error("无法在 Atomd 仓库创建文件「$fileName」")
+                        writeTextFile(cr, createdUri, encoded)
+                        finalRelPath = if (relBase.isEmpty()) fileName else "$relBase/$fileName"
+                        finalFileName = fileName
+                        actionLabel = "已新建"
+                    }
+                } else {
+                    val createdUri = DocumentsContract.createDocument(cr, folderUri, "text/markdown", fileName)
+                        ?: error("无法在 Atomd 仓库创建文件「$fileName」")
+                    writeTextFile(cr, createdUri, encoded)
+                    finalRelPath = if (relBase.isEmpty()) fileName else "$relBase/$fileName"
+                    finalFileName = fileName
+                    actionLabel = "已新建"
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            spaceMappings[note.id] = ExternalNoteMapping(
+                localNoteId = note.id,
+                remoteId = finalRelPath,
+                remoteSpaceId = spaceKey,
+                lastSyncedRemoteUpdatedMs = now,
+                lastSyncedLocalUpdatedMs = note.updatedAt,
+                contentHash = lHash,
+            )
+            val otherMappings = cfg.mappings.filterNot { it.remoteSpaceId == spaceKey }
+            AtomdConfigStore.save(
+                context,
+                cfg.copy(mappings = otherMappings + spaceMappings.values, lastSyncAt = now),
+            )
+            val label = folderDisplayName.ifBlank { "仓库根目录" }
+            "已发送到 Atomd「$label」：$finalFileName（$actionLabel）"
+        }
+    }
+
 }

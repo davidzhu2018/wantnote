@@ -697,4 +697,90 @@ object SiyuanSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到思源笔记」——推送单篇笔记到指定思源笔记本。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        tags: List<String>,
+        notebookId: String,
+        notebookName: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = SiyuanConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 思源笔记」中配置网络地址、端口与 API token" }
+            val nbId = notebookId.trim()
+            require(nbId.isNotEmpty()) { "请选择目标思源笔记本" }
+
+            val baseUrl = buildBaseUrl(cfg.host, cfg.port)
+            val subPrefix = cfg.subNotebookPath.trim().trim('/')
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val lHash = contentHash(title, md)
+            val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }
+            val pushMd = buildString {
+                if (cleanTags.isNotEmpty()) {
+                    appendLine(cleanTags.joinToString(" ") { "#$it#" })
+                    appendLine()
+                }
+                append(md.ifBlank { title })
+            }
+
+            val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == nbId }.associateBy { it.localNoteId }.toMutableMap()
+            val existing = spaceMappings[note.id]
+            val actionLabel: String
+            if (existing != null) {
+                runCatching {
+                    postApi(baseUrl, cfg.apiToken, "/api/filetree/removeDocByID", JSONObject().put("id", existing.remoteId))
+                }
+                actionLabel = "已更新"
+            } else {
+                actionLabel = "已新建"
+            }
+
+            val docPath = buildDocPath(subPrefix, title, note.id)
+            val newDocId = postApi(
+                baseUrl,
+                cfg.apiToken,
+                "/api/filetree/createDocWithMd",
+                JSONObject()
+                    .put("notebook", nbId)
+                    .put("path", docPath)
+                    .put("markdown", pushMd),
+            )?.toString()?.trim().orEmpty().ifBlank { existing?.remoteId.orEmpty() }
+
+            if (newDocId.isNotEmpty()) {
+                runCatching {
+                    postApi(
+                        baseUrl,
+                        cfg.apiToken,
+                        "/api/attr/setBlockAttrs",
+                        JSONObject()
+                            .put("id", newDocId)
+                            .put("attrs", JSONObject().put("custom-wantnote-id", note.id)),
+                    )
+                }
+                val now = System.currentTimeMillis()
+                spaceMappings[note.id] = ExternalNoteMapping(
+                    localNoteId = note.id,
+                    remoteId = newDocId,
+                    remoteSpaceId = nbId,
+                    lastSyncedRemoteUpdatedMs = now,
+                    lastSyncedLocalUpdatedMs = note.updatedAt,
+                    contentHash = lHash,
+                )
+            }
+
+            val otherMappings = cfg.mappings.filterNot { it.remoteSpaceId == nbId }
+            SiyuanConfigStore.save(
+                context,
+                cfg.copy(mappings = otherMappings + spaceMappings.values, lastSyncAt = System.currentTimeMillis()),
+            )
+            "已发送到思源笔记「${notebookName.ifBlank { nbId }}」（$actionLabel）"
+        }
+    }
+
 }

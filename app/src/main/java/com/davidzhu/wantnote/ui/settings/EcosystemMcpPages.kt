@@ -81,6 +81,7 @@ private enum class EcosystemPage(val title: String) {
     IMA("腾讯 IMA"),
     YINXIANG("印象笔记"),
     IDEASHELL("闪念贝壳"),
+    BRIDGE("桥接互联"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -126,6 +127,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val bridgeCfg by com.davidzhu.wantnote.sync.BridgeConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
 
             Column(
                 modifier = Modifier
@@ -134,7 +136,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "连接第三方笔记与阅读生态，按双向同步与单向同步分组管理。",
+                    text = "连接第三方笔记与阅读生态，按双向同步、单向同步与桥接分组管理。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 12.dp),
@@ -361,6 +363,36 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.INBOX },
                     )
                 }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // ================= 分组三：桥接 =================
+                Text(
+                    text = "桥接",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                ) {
+                    EcosystemMenuRow(
+                        title = "桥接互联",
+                        subtitle = if (bridgeCfg.rules.isNotEmpty()) {
+                            "已创建 ${bridgeCfg.rules.size} 条跨平台桥接规则（启用 ${bridgeCfg.rules.count { it.enabled }} 条）· 支持 A ↔ B 双向或单向互通"
+                        } else {
+                            "将任意 A 平台与 B 平台通过想记桥接实现双向或单向互通，支持自定义桥接规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.BRIDGE },
+                    )
+                }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
@@ -474,6 +506,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "闪念贝壳", onBack = { page = EcosystemPage.MENU })
                 IdeashellSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.BRIDGE -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "桥接互联", onBack = { page = EcosystemPage.MENU })
+                BridgeSyncSubPage(snackbar = snackbar)
             }
         }
     }

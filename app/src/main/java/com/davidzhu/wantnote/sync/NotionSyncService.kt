@@ -937,4 +937,119 @@ object NotionSyncService {
             report
         }
     }
+
+    /**
+     * 0.39.3：卡片长按「发送到 Notion」——推送单篇笔记到所属卡片盒对应的 Notion 子页面与数据库。
+     */
+    suspend fun sendSingleNote(
+        context: Context,
+        note: Note,
+        contentMarkdown: String,
+        boxName: String,
+        tags: List<String>,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = NotionConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → Notion」中配置 Integration Token 和目标总页面" }
+
+            val safeBoxName = boxName.trim().ifBlank { "默认卡片盒" }
+            val boxKey = note.boxId?.trim().orEmpty().ifBlank { "default" }
+            val rootChildren = runCatching { listChildBlocks(cfg.token, cfg.rootPageId) }.getOrDefault(emptyList())
+            val boxPageMap = cfg.boxPageIds.toMutableMap()
+            val boxDbMap = cfg.boxDatabaseIds.toMutableMap()
+            val mappingByLocal = cfg.mappings.associateBy { it.localNoteId }.toMutableMap()
+
+            val boxPageId = ensureBoxSubpage(
+                token = cfg.token,
+                rootPageId = cfg.rootPageId,
+                boxName = safeBoxName,
+                cachedPageId = boxPageMap[boxKey],
+                existingRootChildren = rootChildren,
+            )
+            boxPageMap[boxKey] = boxPageId
+
+            val dbId = ensureBoxDatabase(
+                token = cfg.token,
+                boxPageId = boxPageId,
+                boxName = safeBoxName,
+                cachedDbId = boxDbMap[boxKey],
+            )
+            boxDbMap[boxKey] = dbId
+
+            val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
+            val md = contentMarkdown.ifBlank { note.body }.trim()
+            val hash = contentHash(title, md, tags)
+            var existing = mappingByLocal[note.id]
+            if (existing == null || existing.remoteSpaceId != dbId) {
+                val (remoteByWantNoteId, remoteByNormTitle) = fetchExistingDatabasePages(cfg.token, dbId)
+                val normTitle = SyncDeduplicator.normalizeTitle(title)
+                val matchedPageId = remoteByWantNoteId[note.id]
+                    ?: if (!SyncDeduplicator.isGenericTitle(normTitle)) remoteByNormTitle[normTitle] else null
+                if (!matchedPageId.isNullOrBlank()) {
+                    existing = ExternalNoteMapping(
+                        localNoteId = note.id,
+                        remoteId = matchedPageId,
+                        remoteSpaceId = dbId,
+                        lastSyncedRemoteUpdatedMs = 0L,
+                        lastSyncedLocalUpdatedMs = 0L,
+                        contentHash = "",
+                    )
+                }
+            }
+
+            val blocks = markdownToNotionBlocks(md)
+            val props = buildNoteProperties(note, title, safeBoxName, tags)
+            val actionLabel: String
+            if (existing != null && existing.remoteSpaceId == dbId) {
+                executeApi(cfg.token, "PATCH", "/pages/${existing.remoteId}", JSONObject().put("properties", props))
+                replacePageBodyBlocks(cfg.token, existing.remoteId, blocks)
+                mappingByLocal[note.id] = existing.copy(
+                    lastSyncedRemoteUpdatedMs = System.currentTimeMillis(),
+                    lastSyncedLocalUpdatedMs = note.updatedAt,
+                    contentHash = hash,
+                )
+                actionLabel = "已更新"
+            } else {
+                val firstBatch = blocks.take(90)
+                val restBlocks = blocks.drop(90)
+                val createPayload = JSONObject().apply {
+                    put("parent", JSONObject().put("database_id", dbId))
+                    put("properties", props)
+                    if (firstBatch.isNotEmpty()) {
+                        val arr = JSONArray()
+                        firstBatch.forEach { arr.put(it) }
+                        put("children", arr)
+                    }
+                }
+                val created = executeApi(cfg.token, "POST", "/pages", createPayload)
+                val newPageId = created.optString("id").trim()
+                if (newPageId.isNotEmpty() && restBlocks.isNotEmpty()) {
+                    appendBlocksInBatches(cfg.token, newPageId, restBlocks)
+                }
+                if (newPageId.isNotEmpty()) {
+                    mappingByLocal[note.id] = ExternalNoteMapping(
+                        localNoteId = note.id,
+                        remoteId = newPageId,
+                        remoteSpaceId = dbId,
+                        lastSyncedRemoteUpdatedMs = System.currentTimeMillis(),
+                        lastSyncedLocalUpdatedMs = note.updatedAt,
+                        contentHash = hash,
+                    )
+                }
+                actionLabel = "已新建"
+            }
+
+            NotionConfigStore.save(
+                context,
+                cfg.copy(
+                    boxPageIds = boxPageMap,
+                    boxDatabaseIds = boxDbMap,
+                    mappings = mappingByLocal.values.toList(),
+                    lastSyncAt = System.currentTimeMillis(),
+                ),
+            )
+            "已发送到 Notion「$safeBoxName」（$actionLabel）"
+        }
+    }
+
 }

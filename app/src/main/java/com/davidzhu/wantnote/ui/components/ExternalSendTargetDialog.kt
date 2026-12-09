@@ -475,3 +475,276 @@ fun XinzhiSendTargetDialog(
         }
     }
 }
+
+
+/**
+ * 0.39.3：通用单篇发送目标选择平台（补齐 Obsidian / Atomd / 思源笔记 / 腾讯 IMA / 印象笔记 / 闪念贝壳）。
+ */
+enum class EcosystemSendPlatform(
+    val displayName: String,
+    val spaceLabel: String,
+    val refreshLabel: String,
+    val unconfiguredHint: String,
+) {
+    OBSIDIAN(
+        displayName = "Obsidian",
+        spaceLabel = "目标目录",
+        refreshLabel = "扫描目录",
+        unconfiguredHint = "尚未关联本地 Obsidian 仓库，请先前往「设置 → 生态互联 → Obsidian」选择仓库目录。",
+    ),
+    ATOMD(
+        displayName = "Atomd",
+        spaceLabel = "目标目录",
+        refreshLabel = "扫描目录",
+        unconfiguredHint = "尚未关联本地 Atomd 仓库，请先前往「设置 → 生态互联 → Atomd」选择仓库目录。",
+    ),
+    SIYUAN(
+        displayName = "思源笔记",
+        spaceLabel = "目标笔记本",
+        refreshLabel = "刷新笔记本",
+        unconfiguredHint = "尚未配置思源笔记连接，请先前往「设置 → 生态互联 → 思源笔记」配置地址与 API token。",
+    ),
+    IMA(
+        displayName = "腾讯 IMA",
+        spaceLabel = "目标笔记本",
+        refreshLabel = "刷新笔记本",
+        unconfiguredHint = "尚未配置腾讯 IMA，请先前往「设置 → 生态互联 → 腾讯 IMA」填写 Client ID 与 API Key。",
+    ),
+    YINXIANG(
+        displayName = "印象笔记",
+        spaceLabel = "目标笔记本",
+        refreshLabel = "刷新笔记本",
+        unconfiguredHint = "尚未授权印象笔记，请先前往「设置 → 生态互联 → 印象笔记」粘贴 Skill 授权 Token。",
+    ),
+    IDEASHELL(
+        displayName = "闪念贝壳",
+        spaceLabel = "目标文件夹",
+        refreshLabel = "刷新文件夹",
+        unconfiguredHint = "尚未授权闪念贝壳，请先前往「设置 → 生态互联 → 闪念贝壳」完成授权连接。",
+    ),
+}
+
+/**
+ * 0.39.3：通用外部平台目标空间选择弹窗（用于卡片长按「发送到…」）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GenericEcosystemSendTargetDialog(
+    platform: EcosystemSendPlatform,
+    noteTitle: String,
+    sending: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmSend: (spaceId: String, spaceName: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val obCfg by com.davidzhu.wantnote.sync.ObsidianConfigStore.observe(context).collectAsStateWithLifecycle()
+    val atCfg by com.davidzhu.wantnote.sync.AtomdConfigStore.observe(context).collectAsStateWithLifecycle()
+    val syCfg by com.davidzhu.wantnote.sync.SiyuanConfigStore.observe(context).collectAsStateWithLifecycle()
+    val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(context).collectAsStateWithLifecycle()
+    val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(context).collectAsStateWithLifecycle()
+    val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(context).collectAsStateWithLifecycle()
+
+    val isConfigured = when (platform) {
+        EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
+        EcosystemSendPlatform.ATOMD -> atCfg.isConfigured()
+        EcosystemSendPlatform.SIYUAN -> syCfg.isConfigured()
+        EcosystemSendPlatform.IMA -> imaCfg.isConfigured()
+        EcosystemSendPlatform.YINXIANG -> yxCfg.isConfigured()
+        EcosystemSendPlatform.IDEASHELL -> isCfg.isConfigured()
+    }
+
+    val options: List<Pair<String, String>> = when (platform) {
+        EcosystemSendPlatform.OBSIDIAN -> {
+            val base = obCfg.cachedFolders.map { it.relativePath to it.displayName }
+            if (base.any { it.first == com.davidzhu.wantnote.sync.ObsidianSyncService.ROOT_FOLDER_SENTINEL }) base
+            else listOf(com.davidzhu.wantnote.sync.ObsidianSyncService.ROOT_FOLDER_SENTINEL to "仓库根目录") + base
+        }
+        EcosystemSendPlatform.ATOMD -> {
+            val base = atCfg.cachedFolders.map { it.relativePath to it.displayName }
+            if (base.any { it.first == com.davidzhu.wantnote.sync.AtomdSyncService.ROOT_FOLDER_SENTINEL }) base
+            else listOf(com.davidzhu.wantnote.sync.AtomdSyncService.ROOT_FOLDER_SENTINEL to "仓库根目录") + base
+        }
+        EcosystemSendPlatform.SIYUAN -> syCfg.cachedNotebooks.filterNot { it.closed }.map { it.id to it.name }
+        EcosystemSendPlatform.IMA -> listOf("DEFAULT" to "默认笔记本") + imaCfg.cachedNotebooks.map { it.folderId to it.name }
+        EcosystemSendPlatform.YINXIANG -> listOf("DEFAULT" to "默认笔记本") + yxCfg.cachedNotebooks.map { it.guid to it.name }
+        EcosystemSendPlatform.IDEASHELL -> listOf("UNFILED" to "未归档（默认）") + isCfg.cachedFolders.map { it.folderId to it.name }
+    }
+
+    var refreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var selectedId by remember(platform, options) {
+        mutableStateOf(options.firstOrNull()?.first.orEmpty())
+    }
+
+    fun refreshSpaces() {
+        if (refreshing || !isConfigured) return
+        refreshing = true
+        errorMsg = null
+        scope.launch {
+            val err: String? = when (platform) {
+                EcosystemSendPlatform.OBSIDIAN -> {
+                    com.davidzhu.wantnote.sync.ObsidianSyncService.scanFolders(context, obCfg.vaultTreeUri).fold(
+                        onSuccess = { list ->
+                            com.davidzhu.wantnote.sync.ObsidianConfigStore.save(context, obCfg.copy(cachedFolders = list))
+                            null
+                        },
+                        onFailure = { it.message ?: "扫描 Obsidian 目录失败" },
+                    )
+                }
+                EcosystemSendPlatform.ATOMD -> {
+                    com.davidzhu.wantnote.sync.AtomdSyncService.scanFolders(context, atCfg.vaultTreeUri).fold(
+                        onSuccess = { list ->
+                            com.davidzhu.wantnote.sync.AtomdConfigStore.save(context, atCfg.copy(cachedFolders = list))
+                            null
+                        },
+                        onFailure = { it.message ?: "扫描 Atomd 目录失败" },
+                    )
+                }
+                EcosystemSendPlatform.SIYUAN -> {
+                    com.davidzhu.wantnote.sync.SiyuanSyncService.verifyAndFetchNotebooks(syCfg.host, syCfg.port, syCfg.apiToken).fold(
+                        onSuccess = { list ->
+                            com.davidzhu.wantnote.sync.SiyuanConfigStore.save(context, syCfg.copy(cachedNotebooks = list))
+                            null
+                        },
+                        onFailure = { it.message ?: "拉取思源笔记本失败" },
+                    )
+                }
+                EcosystemSendPlatform.IMA -> {
+                    com.davidzhu.wantnote.sync.ImaSyncService.verifyAndFetchNotebooks(imaCfg.clientId, imaCfg.apiKey).fold(
+                        onSuccess = { list ->
+                            com.davidzhu.wantnote.sync.ImaConfigStore.save(context, imaCfg.copy(cachedNotebooks = list))
+                            null
+                        },
+                        onFailure = { it.message ?: "拉取 IMA 笔记本失败" },
+                    )
+                }
+                EcosystemSendPlatform.YINXIANG -> {
+                    com.davidzhu.wantnote.sync.YinxiangSyncService.verifyAndFetchNotebooks(context, yxCfg.authToken).fold(
+                        onSuccess = { list ->
+                            com.davidzhu.wantnote.sync.YinxiangConfigStore.save(context, yxCfg.copy(cachedNotebooks = list))
+                            null
+                        },
+                        onFailure = { it.message ?: "拉取印象笔记笔记本失败" },
+                    )
+                }
+                EcosystemSendPlatform.IDEASHELL -> {
+                    com.davidzhu.wantnote.sync.IdeashellSyncService.verifyAndFetchFolders(context).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取闪念贝壳文件夹失败" },
+                    )
+                }
+            }
+            refreshing = false
+            if (err != null) errorMsg = err
+        }
+    }
+
+    LaunchedEffect(platform, isConfigured, options.size) {
+        if (isConfigured && platform == EcosystemSendPlatform.SIYUAN && options.isEmpty()) {
+            refreshSpaces()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!sending && !refreshing) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .heightIn(max = 560.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MiuixTheme.colorScheme.surface)
+                .border(1.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "发送到 ${platform.displayName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "笔记：「$noteTitle」",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WantButton(
+                    onClick = { refreshSpaces() },
+                    enabled = !refreshing && !sending && isConfigured,
+                ) {
+                    Text(if (refreshing) "刷新中…" else platform.refreshLabel)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!isConfigured) {
+                    Text(
+                        text = platform.unconfiguredHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (options.isEmpty()) {
+                    Text(
+                        text = "尚未拉取到可用的${platform.spaceLabel}，请点击右上角「${platform.refreshLabel}」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text("选择${platform.spaceLabel}", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        options.forEach { (id, label) ->
+                            WantFilterChip(
+                                selected = selectedId == id,
+                                onClick = { if (!sending) selectedId = id },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+                errorMsg?.let { e ->
+                    Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WantTextButton(onClick = { if (!sending) onDismiss() }, enabled = !sending) {
+                    Text("取消")
+                }
+                WantButton(
+                    onClick = {
+                        val picked = options.firstOrNull { it.first == selectedId } ?: options.firstOrNull()
+                        if (picked != null) {
+                            onConfirmSend(picked.first, picked.second)
+                        }
+                    },
+                    enabled = !sending && isConfigured && options.isNotEmpty() && selectedId.isNotBlank(),
+                ) {
+                    Text(if (sending) "发送中…" else "确认发送")
+                }
+            }
+        }
+    }
+}

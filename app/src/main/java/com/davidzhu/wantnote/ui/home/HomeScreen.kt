@@ -165,6 +165,7 @@ fun HomeScreen(
     var yuqueSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var getNoteSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var xinzhiSendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
+    var genericSendTarget by remember { mutableStateOf<Pair<com.davidzhu.wantnote.ui.components.EcosystemSendPlatform, NoteWithDetails>?>(null) }
     var galleryPreview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var patternTargetNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
@@ -1066,6 +1067,92 @@ fun HomeScreen(
         )
     }
 
+    genericSendTarget?.let { (platform, target) ->
+        val srcTitle = SearchText.displayTitle(target.note)
+        val boxName = boxes.firstOrNull { it.id == target.note.boxId }?.name.orEmpty()
+        val tagPaths = target.tags.map { it.path }
+        com.davidzhu.wantnote.ui.components.GenericEcosystemSendTargetDialog(
+            platform = platform,
+            noteTitle = srcTitle,
+            sending = busy,
+            onDismiss = { if (!busy) genericSendTarget = null },
+            onConfirmSend = { spaceId, spaceName ->
+                busy = true
+                busyLabel = "正在发送到 ${platform.displayName}「$spaceName」…"
+                scope.launch {
+                    val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.loadContent(target.note)
+                    }
+                    val res: Result<String> = when (platform) {
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.OBSIDIAN ->
+                            com.davidzhu.wantnote.sync.ObsidianSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                boxName = boxName,
+                                tags = tagPaths,
+                                folderRelPath = spaceId,
+                                folderDisplayName = spaceName,
+                            )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.ATOMD ->
+                            com.davidzhu.wantnote.sync.AtomdSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                boxName = boxName,
+                                tags = tagPaths,
+                                folderRelPath = spaceId,
+                                folderDisplayName = spaceName,
+                            )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.SIYUAN ->
+                            com.davidzhu.wantnote.sync.SiyuanSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = tagPaths,
+                                notebookId = spaceId,
+                                notebookName = spaceName,
+                            )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IMA ->
+                            com.davidzhu.wantnote.sync.ImaSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = tagPaths,
+                                folderId = spaceId,
+                                folderName = spaceName,
+                            )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YINXIANG ->
+                            com.davidzhu.wantnote.sync.YinxiangSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = tagPaths,
+                                notebookGuid = spaceId,
+                                notebookName = spaceName,
+                            )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IDEASHELL ->
+                            com.davidzhu.wantnote.sync.IdeashellSyncService.sendSingleNote(
+                                context = context,
+                                note = target.note,
+                                contentMarkdown = md,
+                                tags = tagPaths,
+                                folderId = spaceId,
+                                folderName = spaceName,
+                            )
+                    }
+                    busy = false
+                    busyLabel = ""
+                    genericSendTarget = null
+                    res.fold(
+                        onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                        onFailure = { err -> snackbar.showSnackbar(err.message ?: "发送到 ${platform.displayName} 失败") },
+                    )
+                }
+            },
+        )
+    }
+
     menuNote?.let { target ->
         // 0.37.9：两级分类菜单（一级仅 7 项，减少决策心智负担；点击分组进入二级子菜单）
         var activeSubMenu by remember(target.note.id) { mutableStateOf("") }
@@ -1087,6 +1174,7 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 460.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
                         .border(
@@ -1094,6 +1182,7 @@ fun HomeScreen(
                             color = MiuixTheme.colorScheme.outline.copy(alpha = 0.45f),
                             shape = RoundedCornerShape(18.dp),
                         )
+                        .verticalScroll(rememberScrollState())
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1120,7 +1209,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（6 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（14 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1313,6 +1402,90 @@ fun HomeScreen(
                                     dinoxLocalWarningTarget = target
                                 } else {
                                     sendTarget = target
+                                }
+                            }
+                            HomeMenuAction("发送到 Notion", enabled = !busy) {
+                                menuNote = null
+                                val ntCfg = com.davidzhu.wantnote.sync.NotionConfigStore.load(context)
+                                if (!ntCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Notion」中配置 Integration Token 与总页面") }
+                                } else {
+                                    busy = true
+                                    busyLabel = "正在发送到 Notion…"
+                                    val boxName = boxes.firstOrNull { it.id == target.note.boxId }?.name.orEmpty()
+                                    val tagPaths = target.tags.map { it.path }
+                                    scope.launch {
+                                        val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            repository.loadContent(target.note)
+                                        }
+                                        val result = com.davidzhu.wantnote.sync.NotionSyncService.sendSingleNote(
+                                            context = context,
+                                            note = target.note,
+                                            contentMarkdown = md,
+                                            boxName = boxName,
+                                            tags = tagPaths,
+                                        )
+                                        busy = false
+                                        busyLabel = ""
+                                        result.fold(
+                                            onSuccess = { msg -> snackbar.showSnackbar(msg) },
+                                            onFailure = { error -> snackbar.showSnackbar(error.message ?: "发送到 Notion 失败") },
+                                        )
+                                    }
+                                }
+                            }
+                            HomeMenuAction("发送到 Obsidian", enabled = !busy) {
+                                menuNote = null
+                                val obCfg = com.davidzhu.wantnote.sync.ObsidianConfigStore.load(context)
+                                if (!obCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Obsidian」中选择本地仓库目录") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.OBSIDIAN to target
+                                }
+                            }
+                            HomeMenuAction("发送到 Atomd", enabled = !busy) {
+                                menuNote = null
+                                val atCfg = com.davidzhu.wantnote.sync.AtomdConfigStore.load(context)
+                                if (!atCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Atomd」中选择本地仓库目录") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.ATOMD to target
+                                }
+                            }
+                            HomeMenuAction("发送到思源笔记", enabled = !busy) {
+                                menuNote = null
+                                val syCfg = com.davidzhu.wantnote.sync.SiyuanConfigStore.load(context)
+                                if (!syCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 思源笔记」中配置地址与 API token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.SIYUAN to target
+                                }
+                            }
+                            HomeMenuAction("发送到腾讯 IMA", enabled = !busy) {
+                                menuNote = null
+                                val imaCfg = com.davidzhu.wantnote.sync.ImaConfigStore.load(context)
+                                if (!imaCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 腾讯 IMA」中配置 Client ID 与 API Key") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IMA to target
+                                }
+                            }
+                            HomeMenuAction("发送到印象笔记", enabled = !busy) {
+                                menuNote = null
+                                val yxCfg = com.davidzhu.wantnote.sync.YinxiangConfigStore.load(context)
+                                if (!yxCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 印象笔记」中配置 Skill 授权 Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YINXIANG to target
+                                }
+                            }
+                            HomeMenuAction("发送到闪念贝壳", enabled = !busy) {
+                                menuNote = null
+                                val isCfg = com.davidzhu.wantnote.sync.IdeashellConfigStore.load(context)
+                                if (!isCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 闪念贝壳」中完成授权连接") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IDEASHELL to target
                                 }
                             }
                         }

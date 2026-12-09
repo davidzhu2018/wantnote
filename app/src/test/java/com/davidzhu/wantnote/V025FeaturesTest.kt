@@ -809,4 +809,61 @@ class V025FeaturesTest {
         assertEquals("书摘批量导出", restored.subNotebookPath)
         assertEquals(1, restored.cachedNotebooks.size)
     }
+
+    @Test
+    fun v0393_bridgeRuleConfigValidationAndPlatformCapabilities() {
+        val validBidi = com.davidzhu.wantnote.sync.BridgeRule(
+            name = "Obsidian 双向 思源",
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN,
+            spaceAId = "__ROOT__",
+            spaceAName = "仓库根目录",
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.SIYUAN,
+            spaceBId = "nb1",
+            spaceBName = "日常",
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL,
+            bridgeBoxName = "桥接盒",
+        )
+        assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(validBidi))
+
+        val validOneWay = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.WEREAD,
+            spaceAId = "WEREAD_ALL",
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.NOTION,
+            spaceBId = "NOTION_ROOT",
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.A_TO_B,
+        )
+        assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(validOneWay))
+
+        val invalidBidiWithReadOnly = validOneWay.copy(direction = com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL)
+        assertTrue(com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(invalidBidiWithReadOnly) != null)
+
+        val invalidPushOnlyAsSource = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.NOTION,
+            spaceAId = "NOTION_ROOT",
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN,
+            spaceBId = "__ROOT__",
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.A_TO_B,
+        )
+        assertTrue(com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(invalidPushOnlyAsSource) != null)
+
+        val invalidSameSpace = validBidi.copy(
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN,
+            spaceBId = "__ROOT__",
+        )
+        assertTrue(com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(invalidSameSpace) != null)
+
+        val cfg = com.davidzhu.wantnote.sync.BridgeConfig(
+            rules = listOf(validBidi, validOneWay),
+            pushedExternalKeys = setOf("flomo:n1:1000"),
+            lastSyncAt = 123456L,
+        )
+        val restored = com.davidzhu.wantnote.sync.BridgeConfig.fromJson(cfg.toJson())
+        assertEquals(2, restored.rules.size)
+        assertEquals("Obsidian 双向 思源", restored.rules[0].name)
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN, restored.rules[0].platformA)
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.SIYUAN, restored.rules[0].platformB)
+        assertEquals(com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL, restored.rules[0].direction)
+        assertTrue("flomo:n1:1000" in restored.pushedExternalKeys)
+        assertEquals(123456L, restored.lastSyncAt)
+    }
 }
