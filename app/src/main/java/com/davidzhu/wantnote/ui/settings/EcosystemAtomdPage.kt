@@ -226,31 +226,21 @@ internal fun AtomdSyncSubPage(snackbar: SnackbarHostState) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("手动单向拉取（Atomd 文件夹 → 想记卡片盒）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    folderOptions.forEach { (path, label) ->
-                        WantFilterChip(
-                            selected = manualFolderPath == path,
-                            onClick = { manualFolderPath = path },
-                            label = { Text(label) },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "选择 Atomd 目录",
+                    options = folderOptions,
+                    selectedKey = manualFolderPath,
+                    onSelect = { path, _ -> manualFolderPath = path },
+                    placeholder = "仓库根目录",
+                )
                 if (localBoxes.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        localBoxes.forEach { b ->
-                            WantFilterChip(
-                                selected = manualBoxName == b,
-                                onClick = { manualBoxName = b },
-                                label = { Text(b) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "目标想记卡片盒",
+                        options = localBoxes.map { it to it },
+                        selectedKey = manualBoxName,
+                        onSelect = { b, _ -> manualBoxName = b },
+                        placeholder = "选择已有卡片盒或下方自定义输入",
+                    )
                 }
                 WantTextField(
                     value = manualBoxName,

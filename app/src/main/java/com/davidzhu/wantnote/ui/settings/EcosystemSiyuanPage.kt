@@ -270,32 +270,22 @@ internal fun SiyuanSyncSubPage(snackbar: SnackbarHostState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        cfg.cachedNotebooks.forEach { nb ->
-                            WantFilterChip(
-                                selected = manualNotebookId == nb.id,
-                                onClick = { manualNotebookId = nb.id },
-                                label = { Text(nb.name) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "选择思源笔记本",
+                        options = cfg.cachedNotebooks.map { it.id to it.name },
+                        selectedKey = manualNotebookId,
+                        onSelect = { id, _ -> manualNotebookId = id },
+                        placeholder = "请选择思源笔记本",
+                    )
                 }
                 if (localBoxes.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        localBoxes.forEach { b ->
-                            WantFilterChip(
-                                selected = manualBoxName == b,
-                                onClick = { manualBoxName = b },
-                                label = { Text(b) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "目标想记卡片盒",
+                        options = localBoxes.map { it to it },
+                        selectedKey = manualBoxName,
+                        onSelect = { b, _ -> manualBoxName = b },
+                        placeholder = "选择已有卡片盒或下方自定义输入",
+                    )
                 }
                 WantTextField(
                     value = manualBoxName,

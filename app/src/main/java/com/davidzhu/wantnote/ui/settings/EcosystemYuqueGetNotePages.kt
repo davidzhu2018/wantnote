@@ -6,6 +6,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import com.davidzhu.wantnote.ui.components.WantTextButton
+import androidx.compose.ui.text.style.TextOverflow
+import top.yukonga.miuix.kmp.basic.Icon
+import com.davidzhu.wantnote.ui.components.WantDropdownMenuItem
+import com.davidzhu.wantnote.ui.components.WantDropdownMenu
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -226,34 +235,24 @@ internal fun YuqueSyncSubPage(snackbar: SnackbarHostState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                Text("选择语雀知识库", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    saved.cachedRepos.forEach { r ->
-                        WantFilterChip(
-                            selected = manualRepoId == r.id,
-                            onClick = { manualRepoId = r.id },
-                            label = { Text("${r.name} (${r.itemsCount})") },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "选择语雀知识库",
+                    options = saved.cachedRepos.map { it.id to "${it.name} (${it.itemsCount})" },
+                    selectedKey = manualRepoId,
+                    onSelect = { id, _ -> manualRepoId = id },
+                    placeholder = "请选择语雀知识库",
+                )
             }
-            Text("目标想记卡片盒", style = MaterialTheme.typography.labelLarge)
             if (localBoxes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    localBoxes.forEach { boxName ->
-                        WantFilterChip(
-                            selected = manualBoxName == boxName,
-                            onClick = { manualBoxName = boxName },
-                            label = { Text(boxName) },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "目标想记卡片盒",
+                    options = localBoxes.map { it to it },
+                    selectedKey = manualBoxName,
+                    onSelect = { name, _ -> manualBoxName = name },
+                    placeholder = "选择已有卡片盒或下方自定义输入",
+                )
+            } else {
+                Text("目标想记卡片盒", style = MaterialTheme.typography.labelLarge)
             }
             WantTextField(
                 value = manualBoxName,
@@ -618,35 +617,27 @@ internal fun GetNoteSyncSubPage(snackbar: SnackbarHostState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                Text("选择得到大脑知识库", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    saved.cachedTopics.forEach { t ->
+                EcosystemOptionDropdown(
+                    label = "选择得到大脑知识库",
+                    options = saved.cachedTopics.map { t ->
                         val suffix = if (t.readOnly) " [订阅]" else if (t.noteCount > 0) " (${t.noteCount})" else ""
-                        WantFilterChip(
-                            selected = manualTopicId == t.topicId,
-                            onClick = { manualTopicId = t.topicId },
-                            label = { Text("${t.name}$suffix") },
-                        )
-                    }
-                }
+                        t.topicId to "${t.name}$suffix"
+                    },
+                    selectedKey = manualTopicId,
+                    onSelect = { id, _ -> manualTopicId = id },
+                    placeholder = "请选择得到大脑知识库",
+                )
             }
-            Text("目标想记卡片盒", style = MaterialTheme.typography.labelLarge)
             if (localBoxes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    localBoxes.forEach { boxName ->
-                        WantFilterChip(
-                            selected = manualBoxName == boxName,
-                            onClick = { manualBoxName = boxName },
-                            label = { Text(boxName) },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "目标想记卡片盒",
+                    options = localBoxes.map { it to it },
+                    selectedKey = manualBoxName,
+                    onSelect = { name, _ -> manualBoxName = name },
+                    placeholder = "选择已有卡片盒或下方自定义输入",
+                )
+            } else {
+                Text("目标想记卡片盒", style = MaterialTheme.typography.labelLarge)
             }
             WantTextField(
                 value = manualBoxName,
@@ -981,26 +972,20 @@ internal fun ExternalSyncRuleEditorDialog(
                     }
                 }
 
-                Text("选择$platformLabel", style = MaterialTheme.typography.labelLarge)
                 if (remoteSpaces.isNotEmpty()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        remoteSpaces.forEach { (id, label) ->
-                            WantFilterChip(
-                                selected = remoteId == id,
-                                onClick = {
-                                    remoteId = id
-                                    remoteName = label
-                                    errMsg = null
-                                },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "选择$platformLabel",
+                        options = remoteSpaces,
+                        selectedKey = remoteId,
+                        onSelect = { id, label ->
+                            remoteId = id
+                            remoteName = label
+                            errMsg = null
+                        },
+                        placeholder = "请选择$platformLabel",
+                    )
                 } else {
+                    Text("选择$platformLabel", style = MaterialTheme.typography.labelLarge)
                     Text(
                         text = "未获取到远端知识库列表，请先在上一页验证连接并拉取知识库，或手动填入知识库 ID。",
                         style = MaterialTheme.typography.bodySmall,
@@ -1015,20 +1000,16 @@ internal fun ExternalSyncRuleEditorDialog(
                     )
                 }
 
-                Text("对应想记卡片盒", style = MaterialTheme.typography.labelLarge)
                 if (localBoxes.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        localBoxes.forEach { b ->
-                            WantFilterChip(
-                                selected = localBox == b,
-                                onClick = { localBox = b },
-                                label = { Text(b) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "对应想记卡片盒",
+                        options = localBoxes.map { it to it },
+                        selectedKey = localBox,
+                        onSelect = { b, _ -> localBox = b },
+                        placeholder = "选择已有卡片盒或下方自定义输入",
+                    )
+                } else {
+                    Text("对应想记卡片盒", style = MaterialTheme.typography.labelLarge)
                 }
                 WantTextField(
                     value = localBox,
@@ -1084,6 +1065,79 @@ internal fun ExternalSyncRuleEditorDialog(
                     modifier = Modifier.weight(1f),
                 ) { Text("保存规则") }
                 WantButton(onClick = onDismiss) { Text("取消") }
+            }
+        }
+    }
+}
+
+
+/**
+ * 0.39.1：生态互联通用紧凑下拉选择器（用于选择卡片盒、知识库、笔记本、专辑、空间或仓库目录）。
+ */
+@Composable
+internal fun EcosystemOptionDropdown(
+    label: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (id: String, displayLabel: String) -> Unit,
+    placeholder: String = "请选择",
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selectedKey }?.second
+        ?: selectedKey.takeIf { it.isNotBlank() && options.none { opt -> opt.first == it } }
+        ?: placeholder
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        WantTextButton(
+            onClick = { if (options.isNotEmpty()) expanded = !expanded },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = selectedLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(Icons.Outlined.ArrowDropDown, contentDescription = null)
+            }
+        }
+        WantDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(0.86f),
+        ) {
+            options.forEach { (id, display) ->
+                val isSelected = id == selectedKey
+                WantDropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isSelected) "✓ $display" else display,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(id, display)
+                    },
+                )
             }
         }
     }

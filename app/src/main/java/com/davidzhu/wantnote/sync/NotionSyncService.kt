@@ -621,6 +621,54 @@ object NotionSyncService {
         return created.optString("id").trim().ifBlank { error("创建卡片盒 Notion 子页面失败") }
     }
 
+    private suspend fun fetchExistingDatabasePages(
+        token: String,
+        dbId: String,
+    ): Pair<MutableMap<String, String>, MutableMap<String, String>> {
+        val byWantNoteId = LinkedHashMap<String, String>()
+        val byNormTitle = LinkedHashMap<String, String>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val payload = JSONObject().put("page_size", 100)
+            if (!cursor.isNullOrBlank()) payload.put("start_cursor", cursor)
+            val resp = runCatching {
+                executeApi(token, "POST", "/databases/$dbId/query", payload)
+            }.getOrNull() ?: break
+            val results = resp.optJSONArray("results") ?: break
+            for (i in 0 until results.length()) {
+                val pageObj = results.optJSONObject(i) ?: continue
+                if (pageObj.optBoolean("archived", false)) continue
+                val pageId = pageObj.optString("id").trim()
+                if (pageId.isEmpty()) continue
+                val props = pageObj.optJSONObject("properties") ?: continue
+                val wnId = extractPlainTextFromRichArray(props.optJSONObject("想记ID")?.optJSONArray("rich_text"))
+                if (wnId.isNotEmpty() && wnId !in byWantNoteId) {
+                    byWantNoteId[wnId] = pageId
+                }
+                val titleText = extractPlainTextFromRichArray(props.optJSONObject("标题")?.optJSONArray("title"))
+                val normTitle = SyncDeduplicator.normalizeTitle(titleText)
+                if (!SyncDeduplicator.isGenericTitle(normTitle) && normTitle !in byNormTitle) {
+                    byNormTitle[normTitle] = pageId
+                }
+            }
+            val hasMore = resp.optBoolean("has_more", false)
+            cursor = if (hasMore) resp.optString("next_cursor").trim().takeIf { it.isNotEmpty() } else null
+            pages += 1
+        } while (cursor != null && pages < 10)
+        return byWantNoteId to byNormTitle
+    }
+
+    private fun extractPlainTextFromRichArray(arr: JSONArray?): String {
+        if (arr == null) return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            sb.append(item.optString("plain_text"))
+        }
+        return sb.toString().trim()
+    }
+
     private suspend fun ensureBoxDatabase(
         token: String,
         boxPageId: String,
@@ -770,6 +818,8 @@ object NotionSyncService {
                 )
                 boxDbMap[box.id] = dbId
                 boxesSynced += 1
+                val (remoteByWantNoteId, remoteByNormTitle) = fetchExistingDatabasePages(cfg.token, dbId)
+                val seenLocalFingerprintsInBox = HashSet<String>()
 
                 for (note in boxNotes) {
                     processedNotes += 1
@@ -782,9 +832,30 @@ object NotionSyncService {
                         skippedNotes += 1
                         continue
                     }
+                    val dedupFp = SyncDeduplicator.fingerprint(title, md)
+                    if (!seenLocalFingerprintsInBox.add(dedupFp)) {
+                        skippedNotes += 1
+                        continue
+                    }
                     val tags = tagsByNoteId[note.id].orEmpty()
                     val hash = contentHash(title, md, tags)
-                    val existing = mappingByLocal[note.id]
+                    var existing = mappingByLocal[note.id]
+                    if (existing == null || existing.remoteSpaceId != dbId) {
+                        val normTitle = SyncDeduplicator.normalizeTitle(title)
+                        val matchedPageId = remoteByWantNoteId[note.id]
+                            ?: if (!SyncDeduplicator.isGenericTitle(normTitle)) remoteByNormTitle[normTitle] else null
+                        if (!matchedPageId.isNullOrBlank()) {
+                            existing = ExternalNoteMapping(
+                                localNoteId = note.id,
+                                remoteId = matchedPageId,
+                                remoteSpaceId = dbId,
+                                lastSyncedRemoteUpdatedMs = 0L,
+                                lastSyncedLocalUpdatedMs = 0L,
+                                contentHash = "",
+                            )
+                            mappingByLocal[note.id] = existing
+                        }
+                    }
                     if (skipUnchanged && existing != null && existing.remoteSpaceId == dbId && existing.contentHash == hash) {
                         skippedNotes += 1
                         continue
@@ -823,6 +894,9 @@ object NotionSyncService {
                             }
                             val now = System.currentTimeMillis()
                             if (newPageId.isNotEmpty()) {
+                                remoteByWantNoteId[note.id] = newPageId
+                                val normT = SyncDeduplicator.normalizeTitle(title)
+                                if (!SyncDeduplicator.isGenericTitle(normT)) remoteByNormTitle[normT] = newPageId
                                 mappingByLocal[note.id] = ExternalNoteMapping(
                                     localNoteId = note.id,
                                     remoteId = newPageId,

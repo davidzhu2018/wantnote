@@ -521,13 +521,9 @@ object WriteathonSyncService {
             val mappingByRemote = cfg.mappings.associateBy { it.remoteCardId }.toMutableMap()
             val mappingByLocal = cfg.mappings.associateBy { it.localNoteId }.toMutableMap()
 
-            // 构建本地目标盒内笔记的内容哈希索引，避免首次同步产生重复笔记
+            // 0.39.1：使用全局去重索引（优先目标卡片盒，兼顾跨盒与标准化标题/正文指纹）
             val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                val md = repository.loadContent(n)
-                boxHashToNote[contentHash(n.title, md)] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -567,8 +563,13 @@ object WriteathonSyncService {
                 }
 
                 // 未映射：检查本地目标盒是否已有相同内容的笔记
-                val dupNote = boxHashToNote[rHash]
-                if (dupNote != null && dupNote.id !in mappingByLocal) {
+                val dupNote = localIndex.findDuplicate(
+                    title = card.title,
+                    body = card.content,
+                    preferredBoxId = box.id,
+                    excludeNoteIds = mappingByLocal.keys,
+                )
+                if (dupNote != null) {
                     val newMap = WriteathonCardMapping(
                         localNoteId = dupNote.id,
                         remoteCardId = card.id,
@@ -596,6 +597,7 @@ object WriteathonSyncService {
                 mappingByRemote[card.id] = newMap
                 mappingByLocal[saved.id] = newMap
                 localById[saved.id] = saved
+                localIndex.register(saved, card.content)
                 pulledNew += 1
             }
 

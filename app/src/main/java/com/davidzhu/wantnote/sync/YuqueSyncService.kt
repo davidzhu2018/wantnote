@@ -595,11 +595,9 @@ object YuqueSyncService {
             val byLocal = mappings.filter { it.remoteSpaceId == rule.remoteSpaceId }
                 .associateBy { it.localNoteId }.toMutableMap()
 
-            val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                boxHashToNote[contentHash(n.title, repository.loadContent(n))] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
+            val remoteCandidates = ArrayList<SyncDeduplicator.RemoteDocCandidate>()
+            var remoteCandidatesLoaded = false
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -611,6 +609,8 @@ object YuqueSyncService {
             if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
                 onProgress(0.12f, "正在获取语雀知识库「${rule.remoteSpaceName}」文档列表…")
                 val summaries = listRepoDocs(apiBase, cfg.token, rule.remoteSpaceId)
+                summaries.forEach { s -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(s.id, s.title) }
+                remoteCandidatesLoaded = true
                 summaries.forEachIndexed { idx, sum ->
                     val ratio = 0.15f + 0.45f * ((idx + 1).toFloat() / summaries.size.coerceAtLeast(1))
                     onProgress(ratio, "正在拉取语雀文档 (${idx + 1}/${summaries.size})：${sum.title.take(18)}")
@@ -651,8 +651,13 @@ object YuqueSyncService {
                         }
                     }
 
-                    val dup = boxHashToNote[rHash]
-                    if (dup != null && dup.id !in byLocal) {
+                    val dup = localIndex.findDuplicate(
+                        title = doc.title,
+                        body = doc.bodyMarkdown,
+                        preferredBoxId = box.id,
+                        excludeNoteIds = byLocal.keys,
+                    )
+                    if (dup != null) {
                         val newMap = ExternalNoteMapping(
                             localNoteId = dup.id,
                             remoteId = doc.id,
@@ -685,6 +690,7 @@ object YuqueSyncService {
                     byRemote[doc.id] = newMap
                     byLocal[saved.id] = newMap
                     localById[saved.id] = saved
+                    localIndex.register(saved, doc.bodyMarkdown)
                     pulledNew += 1
                     delay(60L)
                 }
@@ -701,11 +707,46 @@ object YuqueSyncService {
                     }
                 }
                 onProgress(0.68f, "正在检查本地卡片盒「${box.name}」变更（共 ${filteredLocals.size} 条）…")
+                if (!remoteCandidatesLoaded) {
+                    runCatching { listRepoDocs(apiBase, cfg.token, rule.remoteSpaceId) }
+                        .getOrDefault(emptyList())
+                        .forEach { s -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(s.id, s.title) }
+                    remoteCandidatesLoaded = true
+                }
+                val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
                     val md = repository.loadContent(localNote)
                     if (localNote.title.isBlank() && md.isBlank()) return@forEachIndexed
+                    val pushTitle = localNote.title.ifBlank { "想记笔记" }
+                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(pushTitle, md))) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
                     val lHash = contentHash(localNote.title, md)
                     val existing = byLocal[localNote.id]
+                    if (existing == null) {
+                        val remoteDup = SyncDeduplicator.findRemoteDuplicate(
+                            title = pushTitle,
+                            body = md,
+                            candidates = remoteCandidates,
+                            excludeRemoteIds = byRemote.keys,
+                        )
+                        if (remoteDup != null) {
+                            val now = System.currentTimeMillis()
+                            val bound = ExternalNoteMapping(
+                                localNoteId = localNote.id,
+                                remoteId = remoteDup.remoteId,
+                                remoteSpaceId = rule.remoteSpaceId,
+                                lastSyncedRemoteUpdatedMs = now,
+                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                contentHash = lHash,
+                            )
+                            byRemote[remoteDup.remoteId] = bound
+                            byLocal[localNote.id] = bound
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+                    }
                     val payload = buildCreateOrUpdateDocPayload(localNote.title, md)
 
                     if (existing != null) {
@@ -739,6 +780,7 @@ object YuqueSyncService {
                             )
                             byRemote[remoteId] = newMap
                             byLocal[localNote.id] = newMap
+                            remoteCandidates += SyncDeduplicator.RemoteDocCandidate(remoteId, pushTitle, md)
                         }
                         pushedNew += 1
                         delay(80L)

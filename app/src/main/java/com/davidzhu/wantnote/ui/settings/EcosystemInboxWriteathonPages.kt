@@ -157,6 +157,8 @@ internal fun InboxApiSubPage(snackbar: SnackbarHostState) {
 internal fun WriteathonSyncSubPage(snackbar: SnackbarHostState) {
     val context = LocalContext.current
     val repository = LocalNotes.current
+    val allBoxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
+    val localBoxNames = remember(allBoxes) { allBoxes.map { it.name }.distinct() }
     val scope = rememberCoroutineScope()
     val saved by WriteathonConfigStore.observe(context).collectAsStateWithLifecycle()
 
@@ -302,33 +304,38 @@ internal fun WriteathonSyncSubPage(snackbar: SnackbarHostState) {
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("写拉松同步空间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                spaces.forEach { sp ->
+            EcosystemOptionDropdown(
+                label = "写拉松同步空间",
+                options = spaces.map { sp ->
                     val label = if (sp.emojiIcon.isNotBlank()) "${sp.emojiIcon} ${sp.title}" else sp.title
-                    WantFilterChip(
-                        selected = selectedSpaceId == sp.id,
-                        onClick = {
-                            selectedSpaceId = sp.id
-                            selectedSpaceTitle = sp.title
-                            if (saved.isConfigured()) {
-                                WriteathonConfigStore.save(
-                                    context,
-                                    saved.copy(spaceId = sp.id, spaceTitle = sp.title),
-                                )
-                            }
-                        },
-                        label = { Text(label) },
-                    )
-                }
-            }
+                    sp.id to label
+                },
+                selectedKey = selectedSpaceId,
+                onSelect = { id, _ ->
+                    val sp = spaces.firstOrNull { it.id == id } ?: return@EcosystemOptionDropdown
+                    selectedSpaceId = sp.id
+                    selectedSpaceTitle = sp.title
+                    if (saved.isConfigured()) {
+                        WriteathonConfigStore.save(
+                            context,
+                            saved.copy(spaceId = sp.id, spaceTitle = sp.title),
+                        )
+                    }
+                },
+                placeholder = "请选择写拉松空间",
+            )
 
-            Text("本地目标卡片盒名称（双向同步此卡片盒）", style = MaterialTheme.typography.labelLarge)
+            if (localBoxNames.isNotEmpty()) {
+                EcosystemOptionDropdown(
+                    label = "本地目标卡片盒（双向同步）",
+                    options = localBoxNames.map { it to it },
+                    selectedKey = targetBoxName,
+                    onSelect = { name, _ -> targetBoxName = name },
+                    placeholder = "选择已有卡片盒或下方自定义输入",
+                )
+            } else {
+                Text("本地目标卡片盒名称（双向同步此卡片盒）", style = MaterialTheme.typography.labelLarge)
+            }
             WantTextField(
                 value = targetBoxName,
                 onValueChange = { targetBoxName = it },

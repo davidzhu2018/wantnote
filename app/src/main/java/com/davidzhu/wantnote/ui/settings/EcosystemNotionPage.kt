@@ -275,24 +275,13 @@ internal fun NotionSyncSubPage(snackbar: SnackbarHostState) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("单向同步（想记 → Notion）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("选择同步卡片盒范围", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    WantFilterChip(
-                        selected = selectedBoxId.isBlank(),
-                        onClick = { selectedBoxId = "" },
-                        label = { Text("全部卡片盒 (${boxes.size})") },
-                    )
-                    boxes.forEach { box ->
-                        WantFilterChip(
-                            selected = selectedBoxId == box.id,
-                            onClick = { selectedBoxId = box.id },
-                            label = { Text(box.name) },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "选择同步卡片盒范围",
+                    options = listOf("" to "全部卡片盒 (${boxes.size})") + boxes.map { it.id to it.name },
+                    selectedKey = selectedBoxId,
+                    onSelect = { id, _ -> selectedBoxId = id },
+                    placeholder = "全部卡片盒",
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

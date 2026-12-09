@@ -190,9 +190,9 @@ object ExternalReadingSyncService {
             val boxMap = parseCategoryBoxMap(categoryBoxesJson)
             val tagMap = parseCategoryTagMap(categoryTagsJson)
             val updatedAfter = if (!fullSync && lastSyncAt > 0L) isoUtc(lastSyncAt) else null
-            val existingFingerprints = repository.observeAll().first()
-                .map { fingerprint(it.title, it.body) }
-                .toMutableSet()
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(repository.getAllNotes()) {
+                repository.loadContent(it)
+            }
 
             onProgress(0, 0, "正在连接 Readwise 拉取摘录列表…")
             val allDocs = ArrayList<ReadwiseDoc>()
@@ -228,9 +228,24 @@ object ExternalReadingSyncService {
 
             allDocs.forEachIndexed { index, doc ->
                 onProgress(index + 1, total, "正在写入 (${index + 1}/$total)：${doc.title}")
-                val fp = fingerprint(doc.title, doc.markdown)
-                if (fp in existingFingerprints) {
+                val cleanTitle = doc.title.take(120)
+                if (localIndex.findDuplicate(cleanTitle, doc.markdown) != null) {
                     skipped += 1
+                    return@forEachIndexed
+                }
+                val sameTitleNote = localIndex.findDuplicate(
+                    title = cleanTitle,
+                    body = doc.markdown,
+                    matchByTitleGlobally = true,
+                )
+                if (sameTitleNote != null) {
+                    val updated = repository.saveMarkdown(sameTitleNote.id, cleanTitle, doc.markdown) ?: sameTitleNote
+                    val tagPath = resolveReadwiseTagForCategory(tagMap, doc.category)
+                    if (tagPath.isNotBlank()) {
+                        repository.addTagToNote(updated.id, tagPath)
+                    }
+                    localIndex.register(updated, doc.markdown)
+                    imported += 1
                     return@forEachIndexed
                 }
                 val catKey = doc.category.lowercase()
@@ -246,7 +261,7 @@ object ExternalReadingSyncService {
                 }
                 val note = Note(
                     id = UUID.randomUUID().toString(),
-                    title = doc.title.take(120),
+                    title = cleanTitle,
                     body = doc.markdown,
                     createdAt = now,
                     updatedAt = now,
@@ -257,7 +272,7 @@ object ExternalReadingSyncService {
                 if (tagPath.isNotBlank()) {
                     repository.addTagToNote(note.id, tagPath)
                 }
-                existingFingerprints += fp
+                localIndex.register(note, doc.markdown)
                 imported += 1
             }
 
@@ -391,9 +406,9 @@ object ExternalReadingSyncService {
             }
             val skippedByIncremental = allBooks.size - targetBooks.size
 
-            val existingFingerprints = repository.observeAll().first()
-                .map { fingerprint(it.title, it.body) }
-                .toMutableSet()
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(repository.getAllNotes()) {
+                repository.loadContent(it)
+            }
 
             var imported = 0
             var skipped = skippedByIncremental
@@ -422,22 +437,33 @@ object ExternalReadingSyncService {
                 val reviews = if (!reviewRaw.isNullOrBlank()) parseWeReadReviews(reviewRaw) else emptyList()
 
                 val body = formatWeReadBookMarkdown(book, highlights, reviews)
-                val title = "《${book.title}》微信读书划线"
-                val fp = fingerprint(title, body)
-                if (fp in existingFingerprints) {
+                val title = "《${book.title}》微信读书划线".take(120)
+                if (localIndex.findDuplicate(title, body, preferredBoxId = targetBoxId) != null) {
                     skipped += 1
+                    return@forEachIndexed
+                }
+                val sameTitleNote = localIndex.findDuplicate(
+                    title = title,
+                    body = body,
+                    preferredBoxId = targetBoxId,
+                    matchByTitleGlobally = true,
+                )
+                if (sameTitleNote != null) {
+                    val updated = repository.saveMarkdown(sameTitleNote.id, title, body) ?: sameTitleNote
+                    localIndex.register(updated, body)
+                    imported += 1
                     return@forEachIndexed
                 }
                 val note = Note(
                     id = UUID.randomUUID().toString(),
-                    title = title.take(120),
+                    title = title,
                     body = body,
                     createdAt = now,
                     updatedAt = now,
                     boxId = targetBoxId,
                 )
                 repository.insertImportedMarkdown(note, body)
-                existingFingerprints += fp
+                localIndex.register(note, body)
                 imported += 1
             }
 

@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.39.1",
+            date = "2026-12-08",
+            items = listOf(
+                "生态互联全面优化卡片盒与知识库/笔记本/专辑/目录选择体验：所有手动拉取页与同步规则弹窗统一改为紧凑下拉列表，告别平铺占屏",
+                "所有单向与双向同步（Readwise、微信读书、Notion、写拉松、语雀、得到大脑、新枝、Obsidian、Atomd、思源笔记、腾讯 IMA）全面接入统一去重引擎，拉取与推送均自动识别重复内容或同名文档并避免重复创建",
+                "Obsidian 与 Atomd 推送同步新增本地图片附件导出：自动将笔记引用的本地图片复制到目标仓库 attachments/ 目录（按文件名去重）并改写 Markdown 图片路径，双向拉取时自动还原本地引用",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.39.0",
             date = "2026-12-08",
             items = listOf(

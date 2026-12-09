@@ -494,31 +494,21 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    remoteSpaceOptions.forEach { (id, label) ->
-                        WantFilterChip(
-                            selected = pullContainerId == id,
-                            onClick = { pullContainerId = id },
-                            label = { Text(label) },
-                        )
-                    }
-                }
+                EcosystemOptionDropdown(
+                    label = "选择新枝专辑",
+                    options = remoteSpaceOptions,
+                    selectedKey = pullContainerId,
+                    onSelect = { id, _ -> pullContainerId = id },
+                    placeholder = "请选择新枝专辑",
+                )
                 if (localBoxNames.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        localBoxNames.forEach { boxName ->
-                            WantFilterChip(
-                                selected = pullBoxName == boxName,
-                                onClick = { pullBoxName = boxName },
-                                label = { Text(boxName) },
-                            )
-                        }
-                    }
+                    EcosystemOptionDropdown(
+                        label = "目标想记卡片盒",
+                        options = localBoxNames.map { it to it },
+                        selectedKey = pullBoxName,
+                        onSelect = { name, _ -> pullBoxName = name },
+                        placeholder = "选择已有卡片盒或下方自定义输入",
+                    )
                 }
                 WantTextField(
                     value = pullBoxName,

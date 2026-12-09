@@ -516,11 +516,9 @@ object ImaSyncService {
             val byLocal = cfg.mappings.filter { it.remoteSpaceId == spaceKey }
                 .associateBy { it.localNoteId }.toMutableMap()
 
-            val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                boxHashToNote[contentHash(SearchText.displayTitle(n), repository.loadContent(n))] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
+            val remoteCandidates = ArrayList<SyncDeduplicator.RemoteDocCandidate>()
+            var remoteCandidatesLoaded = false
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -532,6 +530,8 @@ object ImaSyncService {
             if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
                 onProgress(0.10f, "正在获取 IMA「${rule.remoteSpaceName.ifBlank { "全部笔记" }}」列表…")
                 val remoteNotes = listRemoteNotes(cfg.clientId, cfg.apiKey, spaceKey)
+                remoteNotes.forEach { n -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(n.noteId, n.title, n.summary) }
+                remoteCandidatesLoaded = true
                 remoteNotes.forEachIndexed { idx, info ->
                     val ratio = 0.14f + 0.44f * ((idx + 1).toFloat() / remoteNotes.size.coerceAtLeast(1))
                     onProgress(ratio, "正在拉取 IMA 笔记 (${idx + 1}/${remoteNotes.size})：${info.title.ifBlank { "笔记" }.take(18)}")
@@ -578,8 +578,13 @@ object ImaSyncService {
                         }
                     }
 
-                    val dup = boxHashToNote[rHash]
-                    if (dup != null && dup.id !in byLocal) {
+                    val dup = localIndex.findDuplicate(
+                        title = remoteTitle,
+                        body = remoteText,
+                        preferredBoxId = box.id,
+                        excludeNoteIds = byLocal.keys,
+                    )
+                    if (dup != null) {
                         val newMap = ExternalNoteMapping(
                             localNoteId = dup.id,
                             remoteId = info.noteId,
@@ -612,6 +617,7 @@ object ImaSyncService {
                     byRemote[info.noteId] = newMap
                     byLocal[saved.id] = newMap
                     localById[saved.id] = saved
+                    localIndex.register(saved, remoteText)
                     pulledNew += 1
                     delay(70L)
                 }
@@ -631,12 +637,46 @@ object ImaSyncService {
                 }
                 onProgress(0.65f, "正在将卡片盒「${box.name}」推送至 IMA（共 ${filteredLocals.size} 条）…")
 
+                if (!remoteCandidatesLoaded) {
+                    runCatching { listRemoteNotes(cfg.clientId, cfg.apiKey, spaceKey) }
+                        .getOrDefault(emptyList())
+                        .forEach { n -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(n.noteId, n.title, n.summary) }
+                    remoteCandidatesLoaded = true
+                }
+                val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
                     val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
                     if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
+                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
                     val lHash = contentHash(title, md)
                     val existing = byLocal[localNote.id]
+                    if (existing == null) {
+                        val remoteDup = SyncDeduplicator.findRemoteDuplicate(
+                            title = title,
+                            body = md,
+                            candidates = remoteCandidates,
+                            excludeRemoteIds = byRemote.keys,
+                        )
+                        if (remoteDup != null) {
+                            val now = System.currentTimeMillis()
+                            val bound = ExternalNoteMapping(
+                                localNoteId = localNote.id,
+                                remoteId = remoteDup.remoteId,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedRemoteUpdatedMs = now,
+                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                contentHash = lHash,
+                            )
+                            byRemote[remoteDup.remoteId] = bound
+                            byLocal[localNote.id] = bound
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+                    }
                     val tags = repository.getTagsForNote(localNote.id).map { it.path }
 
                     if (existing != null) {
@@ -697,6 +737,7 @@ object ImaSyncService {
                             )
                             byRemote[newNoteId] = newMap
                             byLocal[localNote.id] = newMap
+                            remoteCandidates += SyncDeduplicator.RemoteDocCandidate(newNoteId, title, md)
                         }
                         pushedNew += 1
                         delay(90L)

@@ -407,11 +407,9 @@ object SiyuanSyncService {
             val byLocal = cfg.mappings.filter { it.remoteSpaceId == notebookId }
                 .associateBy { it.localNoteId }.toMutableMap()
 
-            val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                boxHashToNote[contentHash(SearchText.displayTitle(n), repository.loadContent(n))] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
+            val remoteCandidates = ArrayList<SyncDeduplicator.RemoteDocCandidate>()
+            var remoteCandidatesLoaded = false
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -430,6 +428,8 @@ object SiyuanSyncService {
                     else row.hpath.startsWith("/$subPrefix/", ignoreCase = true) || row.hpath.equals("/$subPrefix", ignoreCase = true)
                 }
 
+                docs.forEach { d -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(d.id, d.title) }
+                remoteCandidatesLoaded = true
                 docs.forEachIndexed { idx, doc ->
                     val ratio = 0.14f + 0.44f * ((idx + 1).toFloat() / docs.size.coerceAtLeast(1))
                     onProgress(ratio, "正在拉取思源文档 (${idx + 1}/${docs.size})：${doc.title.take(18)}")
@@ -476,8 +476,13 @@ object SiyuanSyncService {
                         }
                     }
 
-                    val dup = boxHashToNote[rHash]
-                    if (dup != null && dup.id !in byLocal) {
+                    val dup = localIndex.findDuplicate(
+                        title = doc.title,
+                        body = remoteMd,
+                        preferredBoxId = box.id,
+                        excludeNoteIds = byLocal.keys,
+                    )
+                    if (dup != null) {
                         val newMap = ExternalNoteMapping(
                             localNoteId = dup.id,
                             remoteId = doc.id,
@@ -511,6 +516,7 @@ object SiyuanSyncService {
                     byRemote[doc.id] = newMap
                     byLocal[saved.id] = newMap
                     localById[saved.id] = saved
+                    localIndex.register(saved, remoteMd)
                     pulledNew += 1
                     delay(50L)
                 }
@@ -530,12 +536,52 @@ object SiyuanSyncService {
                 }
                 onProgress(0.65f, "正在将卡片盒「${box.name}」推送至思源（共 ${filteredLocals.size} 条）…")
 
+                if (!remoteCandidatesLoaded) {
+                    val safeNbId = notebookId.replace("'", "''")
+                    val sql = "SELECT id, box, hpath, content, updated, tag FROM blocks WHERE type = 'd' AND box = '$safeNbId' ORDER BY updated DESC LIMIT 500"
+                    val rowsArr = runCatching {
+                        postApi(baseUrl, cfg.apiToken, "/api/query/sql", JSONObject().put("stmt", sql)) as? JSONArray
+                    }.getOrNull()
+                    parseSqlDocRows(rowsArr).filter { row ->
+                        if (subPrefix.isEmpty()) true
+                        else row.hpath.startsWith("/$subPrefix/", ignoreCase = true) || row.hpath.equals("/$subPrefix", ignoreCase = true)
+                    }.forEach { d -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(d.id, d.title) }
+                    remoteCandidatesLoaded = true
+                }
+                val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
                     val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
                     if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
+                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
                     val lHash = contentHash(title, md)
                     val existing = byLocal[localNote.id]
+                    if (existing == null) {
+                        val remoteDup = SyncDeduplicator.findRemoteDuplicate(
+                            title = title,
+                            body = md,
+                            candidates = remoteCandidates,
+                            excludeRemoteIds = byRemote.keys,
+                        )
+                        if (remoteDup != null) {
+                            val now = System.currentTimeMillis()
+                            val bound = ExternalNoteMapping(
+                                localNoteId = localNote.id,
+                                remoteId = remoteDup.remoteId,
+                                remoteSpaceId = notebookId,
+                                lastSyncedRemoteUpdatedMs = now,
+                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                contentHash = lHash,
+                            )
+                            byRemote[remoteDup.remoteId] = bound
+                            byLocal[localNote.id] = bound
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+                    }
                     val tags = repository.getTagsForNote(localNote.id).map { it.path }.filter { it.isNotBlank() }
                     val pushMd = buildString {
                         if (tags.isNotEmpty()) {
@@ -618,6 +664,7 @@ object SiyuanSyncService {
                             )
                             byRemote[newDocId] = newMap
                             byLocal[localNote.id] = newMap
+                            remoteCandidates += SyncDeduplicator.RemoteDocCandidate(newDocId, title, md)
                         }
                         pushedNew += 1
                         delay(60L)

@@ -689,11 +689,9 @@ object XinzhiSyncService {
             val byLocal = cfg.mappings.filter { it.remoteSpaceId == spaceKey }
                 .associateBy { it.localNoteId }.toMutableMap()
 
-            val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                boxHashToNote[contentHash(SearchText.displayTitle(n), repository.loadContent(n))] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
+            val remoteCandidates = ArrayList<SyncDeduplicator.RemoteDocCandidate>()
+            var remoteCandidatesLoaded = false
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -706,6 +704,8 @@ object XinzhiSyncService {
             if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
                 onProgress(0.10f, "正在获取新枝「${rule.remoteSpaceName.ifBlank { "默认暂存箱" }}」笔记列表…")
                 val summaries = listRemoteNotes(cfg.cliToken, spaceKey)
+                summaries.forEach { s -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(s.id, s.title, s.contentPreview) }
+                remoteCandidatesLoaded = true
                 summaries.forEachIndexed { idx, sum ->
                     val ratio = 0.14f + 0.44f * ((idx + 1).toFloat() / summaries.size.coerceAtLeast(1))
                     onProgress(ratio, "正在拉取新枝笔记 (${idx + 1}/${summaries.size})：${sum.title.ifBlank { "笔记" }.take(18)}")
@@ -753,8 +753,13 @@ object XinzhiSyncService {
                         }
                     }
 
-                    val dup = boxHashToNote[rHash]
-                    if (dup != null && dup.id !in byLocal) {
+                    val dup = localIndex.findDuplicate(
+                        title = remoteTitle,
+                        body = remoteMd,
+                        preferredBoxId = box.id,
+                        excludeNoteIds = byLocal.keys,
+                    )
+                    if (dup != null) {
                         val newMap = ExternalNoteMapping(
                             localNoteId = dup.id,
                             remoteId = sum.id,
@@ -791,6 +796,7 @@ object XinzhiSyncService {
                     byRemote[sum.id] = newMap
                     byLocal[saved.id] = newMap
                     localById[saved.id] = saved
+                    localIndex.register(saved, remoteMd)
                     syncedSet += saved.id
                     pulledNew += 1
                     delay(60L)
@@ -810,12 +816,47 @@ object XinzhiSyncService {
                     }
                 }
                 onProgress(0.65f, "正在检查本地卡片盒「${box.name}」变更（共 ${filteredLocals.size} 条）…")
+                if (!remoteCandidatesLoaded) {
+                    runCatching { listRemoteNotes(cfg.cliToken, spaceKey) }
+                        .getOrDefault(emptyList())
+                        .forEach { s -> remoteCandidates += SyncDeduplicator.RemoteDocCandidate(s.id, s.title, s.contentPreview) }
+                    remoteCandidatesLoaded = true
+                }
+                val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
                     val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
                     if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
+                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
                     val lHash = contentHash(title, md)
                     val existing = byLocal[localNote.id]
+                    if (existing == null) {
+                        val remoteDup = SyncDeduplicator.findRemoteDuplicate(
+                            title = title,
+                            body = md,
+                            candidates = remoteCandidates,
+                            excludeRemoteIds = byRemote.keys,
+                        )
+                        if (remoteDup != null) {
+                            val now = System.currentTimeMillis()
+                            val bound = ExternalNoteMapping(
+                                localNoteId = localNote.id,
+                                remoteId = remoteDup.remoteId,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedRemoteUpdatedMs = now,
+                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                contentHash = lHash,
+                            )
+                            byRemote[remoteDup.remoteId] = bound
+                            byLocal[localNote.id] = bound
+                            syncedSet += localNote.id
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+                    }
                     val tagNames = repository.getTagsForNote(localNote.id).map { it.path }
 
                     if (existing != null) {
@@ -876,6 +917,7 @@ object XinzhiSyncService {
                             )
                             byRemote[createdId] = newMap
                             byLocal[localNote.id] = newMap
+                            remoteCandidates += SyncDeduplicator.RemoteDocCandidate(createdId, title, md)
                         }
                         syncedSet += localNote.id
                         pushedNew += 1

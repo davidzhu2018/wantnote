@@ -461,11 +461,7 @@ object ObsidianSyncService {
             val byLocal = cfg.mappings.filter { it.remoteSpaceId == spaceKey }
                 .associateBy { it.localNoteId }.toMutableMap()
 
-            val boxNotes = allLocalNotes.filter { it.boxId == box.id }
-            val boxHashToNote = HashMap<String, Note>()
-            for (n in boxNotes) {
-                boxHashToNote[contentHash(SearchText.displayTitle(n), repository.loadContent(n))] = n
-            }
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
 
             var pulledNew = 0
             var pulledUpdated = 0
@@ -494,7 +490,10 @@ object ObsidianSyncService {
                     }
 
                     val rawMd = readTextFile(cr, file.uri)
-                    val parsed = ObsidianMarkdownCodec.decode(file.name, rawMd)
+                    val decoded = ObsidianMarkdownCodec.decode(file.name, rawMd)
+                    val parsed = decoded.copy(
+                        body = ObsidianLocalAttachmentExporter.restoreLocalAttachmentRefsOnPull(context, decoded.body),
+                    )
                     val rHash = contentHash(parsed.title, parsed.body)
 
                     val matchedLocalId = existing?.localNoteId
@@ -541,8 +540,13 @@ object ObsidianSyncService {
                         }
                     }
 
-                    val dup = boxHashToNote[rHash]
-                    if (dup != null && dup.id !in byLocal) {
+                    val dup = localIndex.findDuplicate(
+                        title = parsed.title,
+                        body = parsed.body,
+                        preferredBoxId = box.id,
+                        excludeNoteIds = byLocal.keys,
+                    )
+                    if (dup != null) {
                         val newMap = ExternalNoteMapping(
                             localNoteId = dup.id,
                             remoteId = file.relativePath,
@@ -575,6 +579,7 @@ object ObsidianSyncService {
                     byRemote[file.relativePath] = newMap
                     byLocal[saved.id] = newMap
                     localById[saved.id] = saved
+                    localIndex.register(saved, parsed.body)
                     pulledNew += 1
                 }
             }
@@ -604,27 +609,47 @@ object ObsidianSyncService {
                 }
                 onProgress(0.65f, "正在将卡片盒「${box.name}」写入 Obsidian（共 ${filteredLocals.size} 条）…")
 
+                val attachmentSession = ObsidianLocalAttachmentExporter.VaultAttachmentSession(
+                    context = context,
+                    cr = cr,
+                    treeUri = treeUri,
+                    folderRelBase = relBase,
+                    resolveOrCreateFolder = { rel -> resolveOrCreateFolderDocId(cr, treeUri, rel, createIfMissing = true) },
+                    listExistingNames = { docId ->
+                        listChildren(cr, treeUri, docId, "").filter { !it.isDirectory }.map { it.name }.toSet()
+                    },
+                )
+                val seenLocalPushFps = HashSet<String>()
+
                 filteredLocals.forEachIndexed { idx, localNote ->
                     val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
                     if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
+                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
                     val lHash = contentHash(title, md)
                     val existing = byLocal[localNote.id]
                     val tags = repository.getTagsForNote(localNote.id).map { it.path }
-                    val encoded = ObsidianMarkdownCodec.encode(
-                        noteId = localNote.id,
-                        title = title,
-                        bodyMarkdown = md,
-                        boxName = box.name,
-                        tags = tags,
-                        updatedAtMs = localNote.updatedAt,
-                    )
+
+                    fun buildEncodedWithAttachments(): String {
+                        val exportRes = attachmentSession.exportMarkdown(md)
+                        return ObsidianMarkdownCodec.encode(
+                            noteId = localNote.id,
+                            title = title,
+                            bodyMarkdown = exportRes.rewrittenMarkdown,
+                            boxName = box.name,
+                            tags = tags,
+                            updatedAtMs = localNote.updatedAt,
+                        )
+                    }
 
                     if (existing != null) {
                         val targetEntry = existingFilesByRel[existing.remoteId]
                         if (targetEntry != null) {
                             if (lHash != existing.contentHash && localNote.updatedAt > existing.lastSyncedLocalUpdatedMs) {
-                                writeTextFile(cr, targetEntry.uri, encoded)
+                                writeTextFile(cr, targetEntry.uri, buildEncodedWithAttachments())
                                 val now = System.currentTimeMillis()
                                 val newMap = existing.copy(
                                     lastSyncedRemoteUpdatedMs = now,
@@ -635,6 +660,8 @@ object ObsidianSyncService {
                                 byLocal[localNote.id] = newMap
                                 pushedUpdated += 1
                             } else {
+                                // 若本地仍有未导出的图片附件，确保附件目录已补齐
+                                attachmentSession.exportMarkdown(md)
                                 skipped += 1
                             }
                             val ratio = 0.68f + 0.30f * ((idx + 1).toFloat() / filteredLocals.size.coerceAtLeast(1))
@@ -643,15 +670,49 @@ object ObsidianSyncService {
                         }
                     }
 
-                    // 新建文件（若同名文件已存在且未映射到其他笔记，自动追加短 ID 避免误覆盖）
+                    // 推送去重：若目标目录已存在未映射的同名文件且标题/内容匹配，直接绑定映射而非重复新建
                     var fileName = ObsidianMarkdownCodec.sanitizeFileName(title, localNote.id)
+                    val sameNameEntry = existingFilesByLowerName[fileName.lowercase(Locale.US)]
+                    if (sameNameEntry != null && sameNameEntry.relativePath !in byRemote) {
+                        val existingRaw = runCatching { readTextFile(cr, sameNameEntry.uri) }.getOrNull().orEmpty()
+                        val existingDecoded = ObsidianMarkdownCodec.decode(sameNameEntry.name, existingRaw)
+                        val existingRestoredBody = ObsidianLocalAttachmentExporter.restoreLocalAttachmentRefsOnPull(
+                            context,
+                            existingDecoded.body,
+                        )
+                        val normLocalTitle = SyncDeduplicator.normalizeTitle(title)
+                        val isDupRemote = existingDecoded.wantNoteId == localNote.id ||
+                            SyncDeduplicator.fingerprint(existingDecoded.title, existingRestoredBody) == SyncDeduplicator.fingerprint(title, md) ||
+                            (!SyncDeduplicator.isGenericTitle(normLocalTitle) &&
+                                SyncDeduplicator.normalizeTitle(existingDecoded.title) == normLocalTitle)
+                        if (isDupRemote) {
+                            val now = System.currentTimeMillis()
+                            val boundMap = ExternalNoteMapping(
+                                localNoteId = localNote.id,
+                                remoteId = sameNameEntry.relativePath,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedRemoteUpdatedMs = sameNameEntry.lastModified.takeIf { it > 0L } ?: now,
+                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                contentHash = lHash,
+                            )
+                            byRemote[sameNameEntry.relativePath] = boundMap
+                            byLocal[localNote.id] = boundMap
+                            attachmentSession.exportMarkdown(md)
+                            skipped += 1
+                            val ratio = 0.68f + 0.30f * ((idx + 1).toFloat() / filteredLocals.size.coerceAtLeast(1))
+                            onProgress(ratio, "正在同步至 Obsidian (${idx + 1}/${filteredLocals.size})")
+                            return@forEachIndexed
+                        }
+                    }
+
+                    // 新建文件（若同名文件已映射到其他笔记或内容不同，自动追加短 ID 避免误覆盖）
                     if (fileName.lowercase(Locale.US) in existingFilesByLowerName) {
                         val base = fileName.removeSuffix(".md")
                         fileName = "${base}-${localNote.id.take(6)}.md"
                     }
                     val createdUri = DocumentsContract.createDocument(cr, folderUri, "text/markdown", fileName)
                         ?: error("无法在 Obsidian 仓库创建文件「$fileName」")
-                    writeTextFile(cr, createdUri, encoded)
+                    writeTextFile(cr, createdUri, buildEncodedWithAttachments())
                     val relPath = if (relBase.isEmpty()) fileName else "$relBase/$fileName"
                     val now = System.currentTimeMillis()
                     val newEntry = SafDocEntry(

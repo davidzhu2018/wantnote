@@ -1565,4 +1565,66 @@ class V025FeaturesTest {
         assertEquals(1, roundTripped.mappings.size)
         assertEquals("n99", roundTripped.mappings[0].remoteId)
     }
+
+    @Test
+    fun v0391_syncDeduplicatorAndObsidianLocalAttachmentRewriting() {
+        // 1. 换行/空白与首行标题规范化指纹一致
+        val fp1 = com.davidzhu.wantnote.sync.SyncDeduplicator.fingerprint(
+            "产品复盘",
+            "# 产品复盘\n\n核心结论如下：\r\n第一点：去重引擎。  ",
+        )
+        val fp2 = com.davidzhu.wantnote.sync.SyncDeduplicator.fingerprint(
+            "  产品复盘 ",
+            "核心结论如下：\n第一点：去重引擎。",
+        )
+        assertEquals(fp1, fp2)
+
+        // 2. LocalNoteIndex 跨盒与同盒去重
+        val n1 = com.davidzhu.wantnote.data.Note(
+            id = "note_a",
+            title = "产品复盘",
+            body = "核心结论如下：\n第一点：去重引擎。",
+            boxId = "box_work",
+            createdAt = 100L,
+            updatedAt = 200L,
+        )
+        val idx = com.davidzhu.wantnote.sync.SyncDeduplicator.LocalNoteIndex()
+        idx.register(n1, n1.body)
+        val matched = idx.findDuplicate(
+            title = "产品复盘",
+            body = "# 产品复盘\r\n\r\n核心结论如下：\r\n第一点：去重引擎。",
+            preferredBoxId = "box_other",
+        )
+        assertEquals("note_a", matched?.id)
+
+        // 3. 远端候选文档去重（按标题与指纹）
+        val remoteCand = listOf(
+            com.davidzhu.wantnote.sync.SyncDeduplicator.RemoteDocCandidate("r_1", "产品复盘"),
+            com.davidzhu.wantnote.sync.SyncDeduplicator.RemoteDocCandidate("r_2", "其他文档", "其他内容"),
+        )
+        val remoteMatch = com.davidzhu.wantnote.sync.SyncDeduplicator.findRemoteDuplicate(
+            title = "产品复盘",
+            body = "任意正文",
+            candidates = remoteCand,
+            excludeRemoteIds = emptySet(),
+        )
+        assertEquals("r_1", remoteMatch?.remoteId)
+
+        // 4. Obsidian/Atomd 本地图片识别与路径改写（跳过远程图床链接）
+        assertTrue(com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.isLocalImageRef("media/abc.jpg"))
+        assertTrue(com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.isLocalImageRef("./media/pic.png"))
+        assertEquals(false, com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.isLocalImageRef("https://cdn.example.com/a.jpg"))
+        assertEquals(false, com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.isLocalImageRef("data:image/png;base64,AAA"))
+        assertEquals("image/png", com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.mimeTypeForImageFileName("photo.PNG"))
+
+        val rawMd = "文字\n![图1](media/a.jpg)\n![远端](https://img.example.com/b.png)\n<img src=\"media/c.webp\" width=\"100\"/>"
+        val rewritten = com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.rewriteImageReferences(rawMd) { ref ->
+            if (com.davidzhu.wantnote.sync.ObsidianLocalAttachmentExporter.isLocalImageRef(ref)) {
+                "attachments/${ref.substringAfterLast('/')}"
+            } else null
+        }
+        assertTrue(rewritten.contains("![图1](attachments/a.jpg)"))
+        assertTrue(rewritten.contains("![远端](https://img.example.com/b.png)"))
+        assertTrue(rewritten.contains("""<img src="attachments/c.webp" width="100"/>"""))
+    }
 }
