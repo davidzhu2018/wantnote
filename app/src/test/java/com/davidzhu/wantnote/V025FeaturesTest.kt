@@ -1090,7 +1090,62 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.OrcaSyncService.cleanBearerToken("Bearer hdsufyd9sfsdhjfudyf"),
         )
     }
+
+    @Test
+    fun v0405_wpsNoteYoudaoAndWorkflowy_helpersAndRegistration() {
+        // 1. WPS笔记：JSON 配置与裸 Key 解析 + XML/Markdown 往返
+        val jsonCfg = """{"mcpServers":{"wpsnote":{"url":"https://ainote.kdocs.cn/mcp-svc/mcp","headers":{"X-API-Key":"wps_secret_123"}}}}"""
+        val (ep, key) = com.davidzhu.wantnote.sync.WpsNoteSyncService.parseEndpointAndKey("", jsonCfg)
+        assertEquals("https://ainote.kdocs.cn/mcp-svc/mcp", ep)
+        assertEquals("wps_secret_123", key)
+
+        val xml = com.davidzhu.wantnote.sync.WpsNoteSyncService.markdownToWpsXml("# 标题\n\n正文内容", "读书")
+        assertTrue(xml.contains("<h1>标题</h1>"))
+        assertTrue(xml.contains("<tag>#读书</tag>"))
+        val mdBack = com.davidzhu.wantnote.sync.WpsNoteSyncService.wpsXmlToMarkdown(xml)
+        assertTrue(mdBack.contains("# 标题"))
+        assertTrue(mdBack.contains("正文内容"))
+
+        val wpsCfg = com.davidzhu.wantnote.sync.WpsNoteConfig(
+            apiKey = "k",
+            cachedTags = listOf(com.davidzhu.wantnote.sync.WpsTagItem("t1", "灵感")),
+        )
+        val wpsRestored = com.davidzhu.wantnote.sync.WpsNoteConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.WpsNoteConfigStore.toMetaJson(wpsCfg),
+            "k",
+        )
+        assertEquals(1, wpsRestored.cachedTags.size)
+        assertEquals("灵感", wpsRestored.cachedTags.first().name)
+
+        // 2. 有道云笔记：后缀清理、SSE Endpoint 解析与配置往返
+        assertEquals("周报", com.davidzhu.wantnote.sync.YoudaoSyncService.stripNoteSuffix("周报.note"))
+        assertEquals("周报", com.davidzhu.wantnote.sync.YoudaoSyncService.stripNoteSuffix("周报.md"))
+        assertEquals(
+            "https://open.mail.163.com/api/ynote/mcp/message?sessionId=abc",
+            com.davidzhu.wantnote.sync.YoudaoSyncService.resolvePostEndpoint(
+                "https://open.mail.163.com/api/ynote/mcp/sse",
+                "/api/ynote/mcp/message?sessionId=abc",
+            ),
+        )
+
+        // 3. Workflowy：节点标题单行化、正文与标签拼接
+        assertEquals(
+            "第一行 第二行",
+            com.davidzhu.wantnote.sync.WorkflowySyncService.formatNodeTitle("第一行\n第二行"),
+        )
+        val wfNote = com.davidzhu.wantnote.sync.WorkflowySyncService.formatNodeNote("正文", listOf("AI", "#思考"))
+        assertTrue(wfNote.contains("正文"))
+        assertTrue(wfNote.contains("#AI #思考"))
+
+        // 4. 桥接平台池 & 发送菜单注册校验
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.WPS_NOTE.canPull && com.davidzhu.wantnote.sync.BridgePlatform.WPS_NOTE.canPush)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.YOUDAO.canPull && com.davidzhu.wantnote.sync.BridgePlatform.YOUDAO.canPush)
+        assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.WORKFLOWY.canPull)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.WORKFLOWY.canPush)
+
+        val sendPlatforms = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.entries
+        assertTrue(com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WPS_NOTE in sendPlatforms)
+        assertTrue(com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO in sendPlatforms)
+        assertTrue(com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WORKFLOWY in sendPlatforms)
+    }
 }
-
-
-

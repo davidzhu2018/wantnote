@@ -83,7 +83,10 @@ private enum class EcosystemPage(val title: String) {
     IDEASHELL("闪念贝壳"),
     SNAPNOTE("闪念笔记（SnapNote）"),
     ORCA("虎鲸笔记"),
+    WPS_NOTE("WPS笔记"),
+    YOUDAO("有道云笔记"),
     MUSES("缪斯记（Muses）"),
+    WORKFLOWY("Workflowy"),
     BRIDGE("桥接互联"),
 }
 
@@ -145,6 +148,9 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -305,6 +311,30 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.IDEASHELL },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "WPS笔记",
+                        subtitle = if (wpsCfg.isConfigured()) {
+                            "已连接云端 MCP · 标签 ${wpsCfg.cachedTags.size} 个 · 同步规则 ${wpsCfg.rules.size} 条"
+                        } else {
+                            "通过云端 MCP 连接 WPS笔记，支持标签拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.WPS_NOTE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "有道云笔记",
+                        subtitle = if (ydCfg.isConfigured()) {
+                            "已连接云端 MCP · 目录 ${ydCfg.cachedDirs.size} 个 · 同步规则 ${ydCfg.rules.size} 条"
+                        } else {
+                            "配置有道云笔记 API Key，支持目录拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.YOUDAO },
+                    )
 
                 }
 
@@ -395,6 +425,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.MUSES },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "Workflowy",
+                        subtitle = if (wfCfg.isConfigured()) {
+                            "已连接 API · 目标节点 ${wfCfg.cachedTargets.size} 个 · 规则 ${wfCfg.rules.size} 条"
+                        } else {
+                            "配置 Workflowy API Key，支持将想记笔记单向推送到指定节点"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.WORKFLOWY },
                     )
                 }
 
@@ -557,10 +599,31 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             }
         }
 
+        EcosystemPage.WPS_NOTE -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "WPS笔记", onBack = { page = EcosystemPage.MENU })
+                WpsNoteSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.YOUDAO -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "有道云笔记", onBack = { page = EcosystemPage.MENU })
+                YoudaoSyncSubPage(snackbar = snackbar)
+            }
+        }
+
         EcosystemPage.MUSES -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "缪斯记（Muses）", onBack = { page = EcosystemPage.MENU })
                 MusesSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.WORKFLOWY -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Workflowy", onBack = { page = EcosystemPage.MENU })
+                WorkflowySyncSubPage(snackbar = snackbar)
             }
         }
 

@@ -1158,6 +1158,20 @@ fun HomeScreen(
                                 tagPath = spaceId,
                                 tagDisplayName = spaceName,
                             )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WPS_NOTE ->
+                            com.davidzhu.wantnote.sync.WpsNoteSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                targetTagOrAll = spaceId,
+                            ).map { "已发送到 WPS笔记" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO ->
+                            com.davidzhu.wantnote.sync.YoudaoSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                targetDirId = spaceId,
+                            ).map { "已发送到有道云笔记" }
                         com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.MUSES ->
                             com.davidzhu.wantnote.sync.MusesSyncService.sendSingleNote(
                                 context = context,
@@ -1166,6 +1180,14 @@ fun HomeScreen(
                                 tags = tagPaths,
                                 spaceName = spaceId,
                             )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WORKFLOWY ->
+                            com.davidzhu.wantnote.sync.WorkflowySyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetId = spaceId,
+                            ).map { "已发送到 Workflowy" }
                     }
                     busy = false
                     busyLabel = ""
@@ -1235,7 +1257,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（15 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（18 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1514,6 +1536,24 @@ fun HomeScreen(
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.IDEASHELL to target
                                 }
                             }
+                            HomeMenuAction("发送到 WPS笔记", enabled = !busy) {
+                                menuNote = null
+                                val wpsCfg = com.davidzhu.wantnote.sync.WpsNoteConfigStore.load(context)
+                                if (!wpsCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → WPS笔记」中填写云端 MCP API Key") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WPS_NOTE to target
+                                }
+                            }
+                            HomeMenuAction("发送到有道云笔记", enabled = !busy) {
+                                menuNote = null
+                                val ydCfg = com.davidzhu.wantnote.sync.YoudaoConfigStore.load(context)
+                                if (!ydCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 有道云笔记」中填写 API Key") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO to target
+                                }
+                            }
                             HomeMenuAction("发送到缪斯记（Muses）", enabled = !busy) {
                                 menuNote = null
                                 val musesCfg = com.davidzhu.wantnote.sync.MusesConfigStore.load(context)
@@ -1521,6 +1561,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 缪斯记（Muses）」中填写 API 地址") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.MUSES to target
+                                }
+                            }
+                            HomeMenuAction("发送到 Workflowy", enabled = !busy) {
+                                menuNote = null
+                                val wfCfg = com.davidzhu.wantnote.sync.WorkflowyConfigStore.load(context)
+                                if (!wfCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Workflowy」中填写 API Key") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WORKFLOWY to target
                                 }
                             }
                         }

@@ -1,0 +1,1036 @@
+package com.davidzhu.wantnote.sync
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.davidzhu.wantnote.data.Note
+import com.davidzhu.wantnote.data.NoteRepository
+import com.davidzhu.wantnote.data.NoteTabCompanions
+import com.davidzhu.wantnote.data.SearchText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * 0.40.5：WPS笔记云端 MCP 双向同步服务。
+ *
+ * 参考文档：https://ainote.kdocs.cn/home/tutorial/mcp/
+ * - 云端地址：https://ainote.kdocs.cn/mcp-svc/mcp
+ * - 认证头：X-API-Key: <API Key>
+ * - 核心工具：list_notes / search_notes / get_note_info / read_note / get_note_outline /
+ *             create_note / edit_block / batch_edit / update_note_info / find_tags / sync_note
+ */
+data class WpsTagItem(
+    val id: String,
+    val name: String,
+)
+
+data class WpsNoteSummary(
+    val id: String,
+    val title: String,
+    val updatedAtMs: Long = 0L,
+    val tags: List<String> = emptyList(),
+)
+
+data class WpsNoteConfig(
+    val endpoint: String = DEFAULT_ENDPOINT,
+    val apiKey: String = "",
+    val cachedTags: List<WpsTagItem> = emptyList(),
+    val rules: List<ExternalSyncRule> = emptyList(),
+    val mappings: List<ExternalNoteMapping> = emptyList(),
+    val lastSyncAt: Long = 0L,
+) {
+    fun resolvedEndpoint(): String = endpoint.trim().ifBlank { DEFAULT_ENDPOINT }
+
+    fun isConfigured(): Boolean = resolvedEndpoint().isNotBlank() && apiKey.trim().isNotBlank()
+
+    companion object {
+        const val DEFAULT_ENDPOINT = "https://ainote.kdocs.cn/mcp-svc/mcp"
+    }
+}
+
+object WpsNoteConfigStore {
+    private const val PREF_NAME = "wantnote_wpsnote_prefs"
+    private const val KEY_API_KEY_ENC = "wpsnote_apikey_enc"
+    private const val KEY_META_JSON = "wpsnote_meta_json"
+    private const val KEY_ALIAS = "wantnote_wpsnote_aes_v1"
+
+    private val _state = MutableStateFlow(WpsNoteConfig())
+    @Volatile
+    private var loaded = false
+
+    fun observe(context: Context): StateFlow<WpsNoteConfig> {
+        if (!loaded) load(context)
+        return _state.asStateFlow()
+    }
+
+    fun load(context: Context): WpsNoteConfig {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val key = decryptSecret(prefs.getString(KEY_API_KEY_ENC, "").orEmpty())
+        val raw = prefs.getString(KEY_META_JSON, "").orEmpty()
+        val cfg = parseMetaJson(raw, key)
+        _state.value = cfg
+        loaded = true
+        return cfg
+    }
+
+    fun save(context: Context, config: WpsNoteConfig) {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_API_KEY_ENC, encryptSecret(config.apiKey))
+            .putString(KEY_META_JSON, toMetaJson(config))
+            .apply()
+        _state.value = config
+        loaded = true
+    }
+
+    fun clear(context: Context) {
+        save(context, WpsNoteConfig())
+    }
+
+    internal fun toMetaJson(config: WpsNoteConfig): String = JSONObject().apply {
+        put("endpoint", config.resolvedEndpoint())
+        put("lastSyncAt", config.lastSyncAt)
+        put("cachedTags", JSONArray().apply {
+            config.cachedTags.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("name", t.name)
+                })
+            }
+        })
+        put("rules", JSONArray().apply { config.rules.forEach { put(it.toJsonObj()) } })
+        put("mappings", JSONArray().apply { config.mappings.forEach { put(it.toJsonObj()) } })
+    }.toString()
+
+    internal fun parseMetaJson(raw: String, apiKey: String): WpsNoteConfig {
+        if (raw.isBlank()) return WpsNoteConfig(apiKey = apiKey)
+        return runCatching {
+            val o = JSONObject(raw)
+            val tags = ArrayList<WpsTagItem>()
+            o.optJSONArray("cachedTags")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val name = item.optString("name").trim()
+                    if (name.isNotBlank()) {
+                        tags += WpsTagItem(id = item.optString("id", name).trim().ifBlank { name }, name = name)
+                    }
+                }
+            }
+            val rules = ArrayList<ExternalSyncRule>()
+            o.optJSONArray("rules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { ExternalSyncRule.fromJsonObj(it) }?.let { rules += it }
+                }
+            }
+            val mappings = ArrayList<ExternalNoteMapping>()
+            o.optJSONArray("mappings")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { ExternalNoteMapping.fromJsonObj(it) }?.let { mappings += it }
+                }
+            }
+            WpsNoteConfig(
+                endpoint = o.optString("endpoint", WpsNoteConfig.DEFAULT_ENDPOINT)
+                    .trim()
+                    .ifBlank { WpsNoteConfig.DEFAULT_ENDPOINT },
+                apiKey = apiKey,
+                cachedTags = tags.distinctBy { it.name },
+                rules = rules,
+                mappings = mappings,
+                lastSyncAt = o.optLong("lastSyncAt", 0L),
+            )
+        }.getOrElse { WpsNoteConfig(apiKey = apiKey) }
+    }
+
+    private fun getOrCreateKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return@runCatching existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        gen.generateKey()
+    }.getOrNull()
+
+    private fun encryptSecret(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val key = getOrCreateKey() ?: return "plain:$plain"
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val enc = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val encB64 = Base64.encodeToString(enc, Base64.NO_WRAP)
+            "gcm:$ivB64:$encB64"
+        }.getOrElse { "plain:$plain" }
+    }
+
+    private fun decryptSecret(stored: String): String {
+        if (stored.isBlank()) return ""
+        if (stored.startsWith("plain:")) return stored.removePrefix("plain:")
+        if (!stored.startsWith("gcm:")) return stored
+        val parts = stored.split(":")
+        if (parts.size != 3) return ""
+        val key = getOrCreateKey() ?: return ""
+        return runCatching {
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val enc = Base64.decode(parts[2], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(enc), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+}
+
+object WpsNoteSyncService {
+    const val ALL_NOTES_SENTINEL = "__ALL__"
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * 支持用户直接粘贴 WPS「复制 JSON 配置」文本或裸 API Key。
+     */
+    internal fun parseEndpointAndKey(rawEndpoint: String, rawInput: String): Pair<String, String> {
+        val epDefault = rawEndpoint.trim().ifBlank { WpsNoteConfig.DEFAULT_ENDPOINT }
+        val trimmed = rawInput.trim()
+        if (trimmed.startsWith("{")) {
+            val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
+            if (parsed != null) {
+                val root = parsed.optJSONObject("mcpServers")?.let { servers ->
+                    val keys = servers.keys()
+                    if (keys.hasNext()) servers.optJSONObject(keys.next()) else null
+                } ?: parsed
+                val url = root.optString("url").trim().ifBlank { epDefault }
+                val headers = root.optJSONObject("headers")
+                val key = headers?.optString("X-API-Key")?.trim()
+                    ?.ifBlank { headers.optString("x-api-key").trim() }
+                    ?.ifBlank {
+                        headers.optString("Authorization").trim().removePrefix("Bearer ").trim()
+                    }
+                    ?: root.optString("apiKey").trim()
+                if (!key.isNullOrBlank()) {
+                    return url to key
+                }
+            }
+        }
+        val cleanKey = trimmed.removePrefix("Bearer ").trim()
+        return epDefault to cleanKey
+    }
+
+    internal fun normalizeSpaceKey(spaceKey: String?): String {
+        val raw = spaceKey?.trim()?.trimStart('#')?.trim().orEmpty()
+        return if (
+            raw.isEmpty() ||
+            raw.equals(ALL_NOTES_SENTINEL, ignoreCase = true) ||
+            raw.equals("ALL", ignoreCase = true) ||
+            raw.equals("DEFAULT", ignoreCase = true) ||
+            raw.equals("__DEFAULT__", ignoreCase = true)
+        ) ALL_NOTES_SENTINEL else raw
+    }
+
+    internal fun availableSpaceOptions(cfg: WpsNoteConfig): List<Pair<String, String>> =
+        listOf(ALL_NOTES_SENTINEL to "全部笔记（不限标签）") +
+            cfg.cachedTags.map { it.name to "#${it.name}" }
+
+    internal fun contentHash(title: String, body: String): String {
+        val raw = "${title.trim()}\n---\n${body.trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun parseMcpSseOrJson(rawBody: String): JSONObject {
+        val trimmed = rawBody.trim()
+        if (trimmed.isBlank()) return JSONObject()
+        if (trimmed.startsWith("{")) {
+            return runCatching { JSONObject(trimmed) }.getOrDefault(JSONObject())
+        }
+        var lastJson = JSONObject()
+        trimmed.lines().forEach { line ->
+            val l = line.trim()
+            if (l.startsWith("data:")) {
+                val payload = l.removePrefix("data:").trim()
+                if (payload.startsWith("{")) {
+                    runCatching { JSONObject(payload) }.getOrNull()?.let { lastJson = it }
+                }
+            }
+        }
+        return lastJson
+    }
+
+    internal fun extractToolPayload(rpcResponse: JSONObject): JSONObject {
+        rpcResponse.optJSONObject("error")?.let { err ->
+            val msg = err.optString("message", "WPS笔记 MCP 调用失败").ifBlank { "WPS笔记 MCP 调用失败" }
+            throw IllegalStateException(msg)
+        }
+        val result = rpcResponse.optJSONObject("result") ?: return rpcResponse
+        if (result.optBoolean("isError", false)) {
+            val msg = extractTextFromContent(result).ifBlank { "WPS笔记工具执行出错" }
+            throw IllegalStateException(msg)
+        }
+        result.optJSONObject("structuredContent")?.let { return it }
+        val text = extractTextFromContent(result)
+        if (text.startsWith("{")) {
+            runCatching { JSONObject(text) }.getOrNull()?.let { return it }
+        }
+        if (text.startsWith("[")) {
+            runCatching { JSONArray(text) }.getOrNull()?.let { arr ->
+                return JSONObject().apply { put("items", arr) }
+            }
+        }
+        return JSONObject().apply {
+            if (text.isNotBlank()) put("rawText", text)
+            put("_rawResult", result)
+        }
+    }
+
+    private fun extractTextFromContent(result: JSONObject): String {
+        val arr = result.optJSONArray("content") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val t = item.optString("text")
+            if (t.isNotBlank()) {
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(t)
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun postRpc(
+        mcpUrl: String,
+        apiKey: String,
+        sessionId: String?,
+        payload: JSONObject,
+    ): Pair<String?, JSONObject> {
+        val cleanKey = apiKey.trim().removePrefix("Bearer ").trim()
+        val reqBuilder = Request.Builder()
+            .url(mcpUrl)
+            .addHeader("X-API-Key", cleanKey)
+            .addHeader("Authorization", "Bearer $cleanKey")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "application/json, text/event-stream")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+        if (!sessionId.isNullOrBlank()) {
+            reqBuilder.addHeader("Mcp-Session-Id", sessionId)
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val sid = resp.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() } ?: sessionId
+            if (!resp.isSuccessful) {
+                val hint = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                    ?: runCatching { JSONObject(raw).optString("message") }.getOrNull()
+                    ?: raw.take(180)
+                throw IllegalStateException("WPS笔记 MCP 错误(HTTP ${resp.code}): $hint")
+            }
+            return sid to parseMcpSseOrJson(raw)
+        }
+    }
+
+    private data class McpSessionContext(
+        val availableTools: Set<String>,
+        val call: (String, JSONObject) -> JSONObject,
+    )
+
+    private suspend fun <T> withMcpSession(
+        mcpUrl: String,
+        apiKey: String,
+        block: suspend (McpSessionContext) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val initPayload = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", 1)
+            put("method", "initialize")
+            put("params", JSONObject().apply {
+                put("protocolVersion", "2025-03-26")
+                put("capabilities", JSONObject())
+                put("clientInfo", JSONObject().apply {
+                    put("name", "wantnote")
+                    put("version", "0.40.5")
+                })
+            })
+        }
+        val (sid, initResp) = postRpc(mcpUrl, apiKey, null, initPayload)
+        initResp.optJSONObject("error")?.let { err ->
+            throw IllegalStateException(err.optString("message", "WPS笔记 MCP 初始化失败"))
+        }
+        runCatching {
+            postRpc(
+                mcpUrl,
+                apiKey,
+                sid,
+                JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("method", "notifications/initialized")
+                },
+            )
+        }
+        var seq = 2
+        val toolNames = LinkedHashSet<String>()
+        runCatching {
+            val (_, listResp) = postRpc(
+                mcpUrl,
+                apiKey,
+                sid,
+                JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", seq++)
+                    put("method", "tools/list")
+                    put("params", JSONObject())
+                },
+            )
+            val toolsArr = listResp.optJSONObject("result")?.optJSONArray("tools")
+            if (toolsArr != null) {
+                for (i in 0 until toolsArr.length()) {
+                    val name = toolsArr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                    if (name.isNotBlank()) toolNames += name
+                }
+            }
+        }
+        val caller: (String, JSONObject) -> JSONObject = { toolName, args ->
+            val callPayload = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("id", seq++)
+                put("method", "tools/call")
+                put("params", JSONObject().apply {
+                    put("name", toolName)
+                    put("arguments", args)
+                })
+            }
+            val (_, resp) = postRpc(mcpUrl, apiKey, sid, callPayload)
+            extractToolPayload(resp)
+        }
+        block(McpSessionContext(toolNames, caller))
+    }
+
+    internal fun escapeXml(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    internal fun unescapeXml(text: String): String = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+
+    /**
+     * 将 Markdown 转为 WPS笔记语义 XML 块序列。
+     */
+    internal fun markdownToWpsXml(markdown: String, extraTag: String? = null): String {
+        val sb = StringBuilder()
+        val lines = markdown.replace("\r\n", "\n").lines()
+        var inCode = false
+        val codeBuf = ArrayList<String>()
+
+        fun flushCode() {
+            if (codeBuf.isNotEmpty()) {
+                sb.append("<pre><code>").append(escapeXml(codeBuf.joinToString("\n"))).append("</code></pre>")
+                codeBuf.clear()
+            }
+        }
+
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("```")) {
+                if (!inCode) {
+                    inCode = true
+                } else {
+                    inCode = false
+                    flushCode()
+                }
+                continue
+            }
+            if (inCode) {
+                codeBuf += rawLine
+                continue
+            }
+            when {
+                trimmed.isEmpty() -> continue
+                trimmed.startsWith("### ") -> sb.append("<h3>").append(escapeXml(trimmed.removePrefix("### ").trim())).append("</h3>")
+                trimmed.startsWith("## ") -> sb.append("<h2>").append(escapeXml(trimmed.removePrefix("## ").trim())).append("</h2>")
+                trimmed.startsWith("# ") -> sb.append("<h1>").append(escapeXml(trimmed.removePrefix("# ").trim())).append("</h1>")
+                trimmed.startsWith("> ") -> sb.append("<blockquote><p>").append(escapeXml(trimmed.removePrefix("> ").trim())).append("</p></blockquote>")
+                trimmed == "---" || trimmed == "***" -> sb.append("<hr/>")
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
+                    sb.append("<p>• ").append(escapeXml(trimmed.substring(2).trim())).append("</p>")
+                else -> sb.append("<p>").append(escapeXml(rawLine.trimEnd())).append("</p>")
+            }
+        }
+        if (inCode) flushCode()
+        val cleanTag = extraTag?.trim()?.trimStart('#')?.trim().orEmpty()
+        if (cleanTag.isNotBlank()) {
+            sb.append("<p><tag>#").append(escapeXml(cleanTag)).append("</tag></p>")
+        }
+        return sb.toString().ifBlank { "<p></p>" }
+    }
+
+    /**
+     * 将 WPS笔记 read_note 返回的 XML/文本转为 Markdown。
+     */
+    internal fun wpsXmlToMarkdown(rawXml: String): String {
+        val s = rawXml.trim()
+        if (s.isBlank()) return ""
+        if (!s.contains("<")) return s
+        var text = s
+            .replace(Regex("<h1[^>]*>(.*?)</h1>", RegexOption.DOT_MATCHES_ALL)) { "# ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<h2[^>]*>(.*?)</h2>", RegexOption.DOT_MATCHES_ALL)) { "## ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<h3[^>]*>(.*?)</h3>", RegexOption.DOT_MATCHES_ALL)) { "### ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<h[4-6][^>]*>(.*?)</h[4-6]>", RegexOption.DOT_MATCHES_ALL)) { "#### ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<li[^>]*>(.*?)</li>", RegexOption.DOT_MATCHES_ALL)) { "- ${it.groupValues[1].trim()}\n" }
+            .replace(Regex("<blockquote[^>]*>(.*?)</blockquote>", RegexOption.DOT_MATCHES_ALL)) { "> ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<pre[^>]*><code[^>]*>(.*?)</code></pre>", RegexOption.DOT_MATCHES_ALL)) { "```\n${it.groupValues[1].trim()}\n```\n\n" }
+            .replace(Regex("<hr\\s*/?>"), "\n---\n\n")
+            .replace(Regex("<br\\s*/?>"), "\n")
+            .replace(Regex("</p>"), "\n\n")
+            .replace(Regex("<p[^>]*>"), "")
+            .replace(Regex("<[^>]+>"), "")
+        text = unescapeXml(text)
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+        return text
+    }
+
+    private fun extractNoteArray(data: JSONObject): JSONArray {
+        return data.optJSONArray("notes")
+            ?: data.optJSONArray("items")
+            ?: data.optJSONArray("list")
+            ?: data.optJSONObject("data")?.optJSONArray("notes")
+            ?: data.optJSONObject("data")?.optJSONArray("items")
+            ?: JSONArray()
+    }
+
+    private fun parseNoteSummary(o: JSONObject): WpsNoteSummary? {
+        val id = o.optString("note_id").trim()
+            .ifBlank { o.optString("id").trim() }
+        if (id.isBlank()) return null
+        val title = o.optString("title").trim()
+            .ifBlank { o.optString("name").trim() }
+            .ifBlank { "WPS笔记" }
+        val updatedAtMs = parseTimestampMs(
+            o.opt("updated_at") ?: o.opt("update_time") ?: o.opt("modified_at"),
+        )
+        val tags = ArrayList<String>()
+        o.optJSONArray("tags")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val tObj = arr.optJSONObject(i)
+                val tName = tObj?.optString("name")?.trim() ?: arr.optString(i).trim()
+                if (tName.isNotBlank()) tags += tName.trimStart('#')
+            }
+        }
+        return WpsNoteSummary(id = id, title = title, updatedAtMs = updatedAtMs, tags = tags)
+    }
+
+    private fun parseTimestampMs(raw: Any?): Long {
+        if (raw == null) return 0L
+        return when (raw) {
+            is Number -> {
+                val v = raw.toLong()
+                if (v in 1L..9_999_999_999L) v * 1000L else v
+            }
+            is String -> {
+                val s = raw.trim()
+                s.toLongOrNull()?.let { v ->
+                    return if (v in 1L..9_999_999_999L) v * 1000L else v
+                }
+                0L
+            }
+            else -> 0L
+        }
+    }
+
+    /**
+     * 1. 验证云端 MCP 连接并拉取 WPS笔记标签列表。
+     */
+    suspend fun verifyAndFetchTags(
+        context: Context,
+        endpoint: String,
+        apiKey: String,
+    ): Result<List<WpsTagItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (resolvedEp, resolvedKey) = parseEndpointAndKey(endpoint, apiKey)
+            require(resolvedKey.isNotBlank()) { "请填写 WPS笔记云端 MCP API Key（或粘贴 JSON 配置）" }
+            val tags = LinkedHashMap<String, WpsTagItem>()
+            withMcpSession(resolvedEp, resolvedKey) { session ->
+                if (session.availableTools.isEmpty() || "find_tags" in session.availableTools) {
+                    val data = session.call("find_tags", JSONObject())
+                    val arr = data.optJSONArray("tags")
+                        ?: data.optJSONArray("items")
+                        ?: data.optJSONObject("data")?.optJSONArray("tags")
+                        ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i)
+                        val id = item?.optString("id")?.trim()
+                            ?: item?.optString("name")?.trim()
+                            ?: arr.optString(i).trim()
+                        val name = item?.optString("name")?.trim() ?: arr.optString(i).trim()
+                        val cleanName = name.trimStart('#')
+                        if (cleanName.isNotBlank()) {
+                            tags[cleanName] = WpsTagItem(id = id.ifBlank { cleanName }, name = cleanName)
+                        }
+                    }
+                } else if ("list_notes" in session.availableTools) {
+                    session.call("list_notes", JSONObject().apply { put("limit", 10) })
+                }
+            }
+            val list = tags.values.sortedBy { it.name }
+            val current = WpsNoteConfigStore.load(context)
+            WpsNoteConfigStore.save(
+                context,
+                current.copy(
+                    endpoint = resolvedEp,
+                    apiKey = resolvedKey,
+                    cachedTags = list,
+                ),
+            )
+            list
+        }
+    }
+
+    private fun fetchNotesForSpace(
+        session: McpSessionContext,
+        spaceKey: String,
+    ): List<WpsNoteSummary> {
+        val result = LinkedHashMap<String, WpsNoteSummary>()
+        if (spaceKey != ALL_NOTES_SENTINEL &&
+            (session.availableTools.isEmpty() || "search_notes" in session.availableTools)
+        ) {
+            val sData = runCatching {
+                session.call("search_notes", JSONObject().apply {
+                    put("tags", JSONArray().put(spaceKey))
+                    put("limit", 100)
+                })
+            }.getOrNull()
+            if (sData != null) {
+                val arr = extractNoteArray(sData)
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let(::parseNoteSummary)?.let { result[it.id] = it }
+                }
+                if (result.isNotEmpty()) return result.values.toList()
+            }
+        }
+
+        // list_notes 分页拉取
+        var page = 1
+        while (page <= 10) {
+            val args = JSONObject().apply {
+                put("page", page)
+                put("page_size", 50)
+            }
+            val data = session.call("list_notes", args)
+            val arr = extractNoteArray(data)
+            if (arr.length() == 0) break
+            for (i in 0 until arr.length()) {
+                val summary = arr.optJSONObject(i)?.let(::parseNoteSummary) ?: continue
+                if (spaceKey == ALL_NOTES_SENTINEL || summary.tags.any { it.equals(spaceKey, ignoreCase = true) }) {
+                    result[summary.id] = summary
+                }
+            }
+            if (arr.length() < 50 && !data.optBoolean("has_more", false)) break
+            page += 1
+        }
+        return result.values.toList()
+    }
+
+    private fun readFullNoteMarkdown(session: McpSessionContext, noteId: String): String {
+        val parts = ArrayList<String>()
+        var offset: Any? = null
+        var rounds = 0
+        while (rounds < 10) {
+            val args = JSONObject().apply {
+                put("note_id", noteId)
+                if (offset != null) put("offset", offset)
+            }
+            val data = session.call("read_note", args)
+            val contentXml = data.optString("content").trim()
+                .ifBlank { data.optString("xml").trim() }
+                .ifBlank { data.optString("rawText").trim() }
+            if (contentXml.isNotBlank()) {
+                parts += wpsXmlToMarkdown(contentXml)
+            } else {
+                val blocks = data.optJSONArray("blocks")
+                if (blocks != null) {
+                    val bSb = StringBuilder()
+                    for (i in 0 until blocks.length()) {
+                        val b = blocks.optJSONObject(i) ?: continue
+                        val bXml = b.optString("xml").ifBlank { b.optString("content") }
+                        val md = wpsXmlToMarkdown(bXml)
+                        if (md.isNotBlank()) {
+                            if (bSb.isNotEmpty()) bSb.append("\n\n")
+                            bSb.append(md)
+                        }
+                    }
+                    if (bSb.isNotEmpty()) parts += bSb.toString()
+                }
+            }
+            val hasMore = data.optBoolean("has_more", false)
+            val nextOffset = data.opt("next_offset")
+            if (!hasMore || nextOffset == null || nextOffset == JSONObject.NULL) break
+            offset = nextOffset
+            rounds += 1
+        }
+        return parts.filter { it.isNotBlank() }.joinToString("\n\n").trim()
+    }
+
+    private fun writeContentToNote(
+        session: McpSessionContext,
+        noteId: String,
+        xmlContent: String,
+    ) {
+        val outline = runCatching {
+            session.call("get_note_outline", JSONObject().apply { put("note_id", noteId) })
+        }.getOrNull()
+        val blocks = outline?.optJSONArray("blocks")
+        val blockIds = ArrayList<String>()
+        if (blocks != null) {
+            for (i in 0 until blocks.length()) {
+                val bid = blocks.optJSONObject(i)?.optString("id")?.trim()
+                    ?: blocks.optJSONObject(i)?.optString("block_id")?.trim()
+                    ?: ""
+                if (bid.isNotBlank()) blockIds += bid
+            }
+        }
+        if (blockIds.isNotEmpty()) {
+            val firstId = blockIds.first()
+            if (blockIds.size == 1) {
+                session.call("edit_block", JSONObject().apply {
+                    put("note_id", noteId)
+                    put("op", "replace")
+                    put("block_id", firstId)
+                    put("content", xmlContent)
+                })
+            } else if ("batch_edit" in session.availableTools || session.availableTools.isEmpty()) {
+                val ops = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("op", "delete")
+                        put("block_ids", JSONArray(blockIds.drop(1)))
+                    })
+                    put(JSONObject().apply {
+                        put("op", "replace")
+                        put("block_id", firstId)
+                        put("content", xmlContent)
+                    })
+                }
+                session.call("batch_edit", JSONObject().apply {
+                    put("note_id", noteId)
+                    put("operations", ops)
+                })
+            } else {
+                session.call("edit_block", JSONObject().apply {
+                    put("note_id", noteId)
+                    put("op", "replace")
+                    put("block_id", firstId)
+                    put("content", xmlContent)
+                })
+            }
+        } else {
+            session.call("edit_block", JSONObject().apply {
+                put("note_id", noteId)
+                put("op", "insert")
+                put("position", "end")
+                put("content", xmlContent)
+            })
+        }
+        runCatching {
+            if ("sync_note" in session.availableTools) {
+                session.call("sync_note", JSONObject().apply { put("note_id", noteId) })
+            }
+        }
+    }
+
+    /**
+     * 2. 手动按标签（或全部笔记）拉取 WPS笔记到指定卡片盒。
+     */
+    suspend fun manualPullFromTag(
+        context: Context,
+        repository: NoteRepository,
+        tagName: String,
+        targetBoxName: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<ExternalSyncReport> {
+        val spaceKey = normalizeSpaceKey(tagName)
+        val rule = ExternalSyncRule(
+            id = "manual_wps_pull",
+            name = "手动拉取",
+            localBoxName = targetBoxName,
+            remoteSpaceId = spaceKey,
+            remoteSpaceName = if (spaceKey == ALL_NOTES_SENTINEL) "全部笔记" else "#$spaceKey",
+            direction = ExternalSyncDirection.PULL,
+        )
+        return runRule(context, repository, rule, persistRuleStatus = false, onProgress = onProgress)
+    }
+
+    /**
+     * 3. 执行单条 WPS笔记同步规则（双向 / 单向拉取 / 单向推送，含统一去重）。
+     */
+    suspend fun runRule(
+        context: Context,
+        repository: NoteRepository,
+        rule: ExternalSyncRule,
+        persistRuleStatus: Boolean = true,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<ExternalSyncReport> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = WpsNoteConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → WPS笔记」完成云端 MCP 配置" }
+            val spaceKey = normalizeSpaceKey(rule.remoteSpaceId)
+            val box = repository.getBoxByName(rule.localBoxName)
+                ?: repository.createBox(rule.localBoxName)
+                ?: repository.ensureDefaultBox()
+
+            val allLocalNotes = repository.getAllNotes().filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+            val localById = allLocalNotes.associateBy { it.id }.toMutableMap()
+            val byRemote = cfg.mappings.filter { normalizeSpaceKey(it.remoteSpaceId) == spaceKey }
+                .associateBy { it.remoteId }.toMutableMap()
+            val byLocal = cfg.mappings.filter { normalizeSpaceKey(it.remoteSpaceId) == spaceKey }
+                .associateBy { it.localNoteId }.toMutableMap()
+            val localIndex = SyncDeduplicator.LocalNoteIndex.build(allLocalNotes) { repository.loadContent(it) }
+
+            var pulledNew = 0
+            var pulledUpdated = 0
+            var pushedNew = 0
+            var pushedUpdated = 0
+            var skipped = 0
+
+            withMcpSession(cfg.resolvedEndpoint(), cfg.apiKey) { session ->
+                if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
+                    onProgress(0.1f, "正在拉取 WPS笔记列表…")
+                    val remoteNotes = fetchNotesForSpace(session, spaceKey)
+                    remoteNotes.forEachIndexed { idx, summary ->
+                        onProgress(0.15f + 0.35f * ((idx + 1).toFloat() / remoteNotes.size.coerceAtLeast(1)), "正在读取：${summary.title}")
+                        val body = readFullNoteMarkdown(session, summary.id).ifBlank { summary.title }
+                        val rHash = contentHash(summary.title, body)
+                        val existingMap = byRemote[summary.id]
+
+                        if (existingMap != null) {
+                            val localNote = localById[existingMap.localNoteId]
+                            if (localNote != null) {
+                                val localMd = repository.loadContent(localNote)
+                                val lHash = contentHash(localNote.title, localMd)
+                                val remoteChanged = rHash != existingMap.contentHash
+                                val localChanged = lHash != existingMap.contentHash &&
+                                    localNote.updatedAt > existingMap.lastSyncedLocalUpdatedMs
+                                if (remoteChanged && !localChanged) {
+                                    val updated = repository.saveMarkdown(localNote.id, summary.title, body)
+                                    val updatedMap = existingMap.copy(
+                                        lastSyncedRemoteUpdatedMs = summary.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                        lastSyncedLocalUpdatedMs = updated?.updatedAt ?: System.currentTimeMillis(),
+                                        contentHash = rHash,
+                                    )
+                                    byRemote[summary.id] = updatedMap
+                                    byLocal[localNote.id] = updatedMap
+                                    if (updated != null) localById[localNote.id] = updated
+                                    pulledUpdated += 1
+                                } else {
+                                    skipped += 1
+                                }
+                                return@forEachIndexed
+                            }
+                        }
+
+                        val dupLocal = localIndex.findDuplicate(
+                            title = summary.title,
+                            body = body,
+                            preferredBoxId = box.id,
+                            excludeNoteIds = byLocal.keys,
+                        )
+                        if (dupLocal != null) {
+                            val newMap = ExternalNoteMapping(
+                                localNoteId = dupLocal.id,
+                                remoteId = summary.id,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedRemoteUpdatedMs = summary.updatedAtMs,
+                                lastSyncedLocalUpdatedMs = dupLocal.updatedAt,
+                                contentHash = rHash,
+                            )
+                            byRemote[summary.id] = newMap
+                            byLocal[dupLocal.id] = newMap
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+
+                        val created = repository.createBlank()
+                        repository.assignNoteToBox(created.id, box.id)
+                        val saved = repository.saveMarkdown(created.id, summary.title, body) ?: created
+                        if (spaceKey != ALL_NOTES_SENTINEL) {
+                            runCatching { repository.addTagToNote(saved.id, spaceKey) }
+                        }
+                        val newMap = ExternalNoteMapping(
+                            localNoteId = saved.id,
+                            remoteId = summary.id,
+                            remoteSpaceId = spaceKey,
+                            lastSyncedRemoteUpdatedMs = summary.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            lastSyncedLocalUpdatedMs = saved.updatedAt,
+                            contentHash = rHash,
+                        )
+                        byRemote[summary.id] = newMap
+                        byLocal[saved.id] = newMap
+                        localById[saved.id] = saved
+                        pulledNew += 1
+                    }
+                }
+
+                if (rule.direction == ExternalSyncDirection.PUSH || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
+                    val tagFilter = rule.tagFilter.trim().trimStart('#')
+                    val candidates = localById.values.filter { note ->
+                        note.boxId == box.id &&
+                            (tagFilter.isEmpty() || repository.getTagsForNote(note.id).any { it.path.equals(tagFilter, ignoreCase = true) })
+                    }
+                    candidates.forEachIndexed { idx, note ->
+                        onProgress(0.55f + 0.4f * ((idx + 1).toFloat() / candidates.size.coerceAtLeast(1)), "正在推送：${note.title}")
+                        val localMd = repository.loadContent(note)
+                        val title = note.title.trim().ifBlank { "想记笔记" }
+                        val lHash = contentHash(title, localMd)
+                        val existingMap = byLocal[note.id]
+                        val xmlContent = markdownToWpsXml(
+                            markdown = localMd,
+                            extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null,
+                        )
+
+                        if (existingMap != null) {
+                            if (lHash == existingMap.contentHash) {
+                                skipped += 1
+                                return@forEachIndexed
+                            }
+                            val updatedOk = runCatching {
+                                if ("update_note_info" in session.availableTools || session.availableTools.isEmpty()) {
+                                    session.call("update_note_info", JSONObject().apply {
+                                        put("note_id", existingMap.remoteId)
+                                        put("title", title)
+                                    })
+                                }
+                                writeContentToNote(session, existingMap.remoteId, xmlContent)
+                            }.isSuccess
+                            if (updatedOk) {
+                                val newMap = existingMap.copy(
+                                    lastSyncedLocalUpdatedMs = note.updatedAt,
+                                    lastSyncedRemoteUpdatedMs = System.currentTimeMillis(),
+                                    contentHash = lHash,
+                                )
+                                byLocal[note.id] = newMap
+                                byRemote[existingMap.remoteId] = newMap
+                                pushedUpdated += 1
+                                delay(120)
+                                return@forEachIndexed
+                            }
+                        }
+
+                        val createdRes = session.call("create_note", JSONObject().apply {
+                            put("title", title)
+                        })
+                        val newRemoteId = createdRes.optString("note_id").trim()
+                            .ifBlank { createdRes.optString("id").trim() }
+                        if (newRemoteId.isNotBlank()) {
+                            writeContentToNote(session, newRemoteId, xmlContent)
+                            val newMap = ExternalNoteMapping(
+                                localNoteId = note.id,
+                                remoteId = newRemoteId,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedLocalUpdatedMs = note.updatedAt,
+                                lastSyncedRemoteUpdatedMs = System.currentTimeMillis(),
+                                contentHash = lHash,
+                            )
+                            byLocal[note.id] = newMap
+                            byRemote[newRemoteId] = newMap
+                            pushedNew += 1
+                            delay(150)
+                        }
+                    }
+                }
+            }
+
+            val mergedMappings = (cfg.mappings.filter { normalizeSpaceKey(it.remoteSpaceId) != spaceKey } + byRemote.values)
+                .distinctBy { "${it.remoteSpaceId}::${it.localNoteId}::${it.remoteId}" }
+            val report = ExternalSyncReport(
+                pulledNew = pulledNew,
+                pulledUpdated = pulledUpdated,
+                pushedNew = pushedNew,
+                pushedUpdated = pushedUpdated,
+                skipped = skipped,
+            )
+            val updatedRules = if (persistRuleStatus) {
+                cfg.rules.map {
+                    if (it.id == rule.id) it.copy(lastRunAt = System.currentTimeMillis(), lastStatus = "拉取 +$pulledNew/↻$pulledUpdated · 推送 +$pushedNew/↻$pushedUpdated · 跳过 $skipped")
+                    else it
+                }
+            } else cfg.rules
+            WpsNoteConfigStore.save(
+                context,
+                cfg.copy(
+                    rules = updatedRules,
+                    mappings = mergedMappings,
+                    lastSyncAt = System.currentTimeMillis(),
+                ),
+            )
+            onProgress(1f, "同步完成")
+            report
+        }
+    }
+
+    /**
+     * 4. 单条笔记发送到 WPS笔记。
+     */
+    suspend fun pushSingleNote(
+        context: Context,
+        note: Note,
+        bodyMarkdown: String,
+        targetTagOrAll: String = ALL_NOTES_SENTINEL,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = WpsNoteConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → WPS笔记」完成云端 MCP 配置" }
+            val spaceKey = normalizeSpaceKey(targetTagOrAll)
+            val title = note.title.trim().ifBlank { "想记笔记" }
+            val xmlContent = markdownToWpsXml(
+                markdown = bodyMarkdown,
+                extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null,
+            )
+            var createdId = ""
+            withMcpSession(cfg.resolvedEndpoint(), cfg.apiKey) { session ->
+                val createdRes = session.call("create_note", JSONObject().apply {
+                    put("title", title)
+                })
+                createdId = createdRes.optString("note_id").trim()
+                    .ifBlank { createdRes.optString("id").trim() }
+                require(createdId.isNotBlank()) { "WPS笔记未返回有效的 note_id" }
+                writeContentToNote(session, createdId, xmlContent)
+            }
+            createdId
+        }
+    }
+}

@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.5",
+            date = "2026-12-09",
+            items = listOf(
+                "生态互联「双向同步」新增「WPS笔记」：采用云端 MCP 方案（ainote.kdocs.cn/mcp-svc/mcp），无需桌面客户端常驻即可验证连接、拉取标签、手动拉取与创建双向同步规则",
+                "生态互联「双向同步」新增「有道云笔记」：接入有道官方 MCP over SSE 端点（open.mail.163.com），支持 API Key 验证、目录拉取、手动拉取与创建双向同步规则",
+                "生态互联「单向同步」新增「Workflowy」：支持 API Key 连接、Targets 与顶层节点拉取及想记 → Workflowy 单向推送与去重更新",
+                "「桥接互联」平台池与卡片长按「发送到…（18 个平台）」菜单同步接入 WPS笔记、有道云笔记与 Workflowy",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.4",
             date = "2026-12-09",
             items = listOf(
