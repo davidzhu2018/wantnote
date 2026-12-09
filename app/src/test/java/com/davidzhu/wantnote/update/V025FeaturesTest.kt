@@ -267,11 +267,11 @@ class V025FeaturesTest {
             listOf("账号与概览", "外观与编辑", "内容管理", "数据与智能", "其他"),
             groups.map { it.title },
         )
-        assertEquals(13, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
+        assertEquals(14, com.davidzhu.wantnote.ui.settings.SettingsEntries.size)
         assertEquals(listOf("账号管理", "数据统计"), groups[0].entries.map { it.title })
         assertEquals(listOf("通用设置", "编辑器设置"), groups[1].entries.map { it.title })
         assertEquals(listOf("卡片盒管理", "标签管理", "附件管理", "剪藏管理", "图床设置"), groups[2].entries.map { it.title })
-        assertEquals(listOf("备份与同步", "数据管理", "AI设置"), groups[3].entries.map { it.title })
+        assertEquals(listOf("备份与同步", "导入导出", "生态互联", "AI设置"), groups[3].entries.map { it.title })
         assertEquals(listOf("关于"), groups[4].entries.map { it.title })
     }
 

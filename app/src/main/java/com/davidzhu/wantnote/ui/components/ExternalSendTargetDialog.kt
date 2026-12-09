@@ -528,6 +528,18 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新标签",
         unconfiguredHint = "尚未配置闪念笔记，请先前往「设置 → 生态互联 → 闪念笔记（SnapNote）」填写地址与 Token。",
     ),
+    ORCA(
+        displayName = "虎鲸笔记",
+        spaceLabel = "目标标签",
+        refreshLabel = "刷新标签",
+        unconfiguredHint = "尚未配置虎鲸笔记，请先前往「设置 → 生态互联 → 虎鲸笔记」完成连接配置。",
+    ),
+    MUSES(
+        displayName = "缪斯记（Muses）",
+        spaceLabel = "目标空间",
+        refreshLabel = "刷新空间",
+        unconfiguredHint = "尚未配置缪斯记，请先前往「设置 → 生态互联 → 缪斯记（Muses）」填写 API 地址。",
+    ),
 }
 
 /**
@@ -551,6 +563,8 @@ fun GenericEcosystemSendTargetDialog(
     val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(context).collectAsStateWithLifecycle()
     val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(context).collectAsStateWithLifecycle()
     val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(context).collectAsStateWithLifecycle()
+    val orcaCfg by com.davidzhu.wantnote.sync.OrcaConfigStore.observe(context).collectAsStateWithLifecycle()
+    val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -560,6 +574,8 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.YINXIANG -> yxCfg.isConfigured()
         EcosystemSendPlatform.IDEASHELL -> isCfg.isConfigured()
         EcosystemSendPlatform.SNAPNOTE -> snCfg.isConfigured()
+        EcosystemSendPlatform.ORCA -> orcaCfg.isConfigured()
+        EcosystemSendPlatform.MUSES -> musesCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -578,6 +594,8 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.YINXIANG -> listOf(com.davidzhu.wantnote.sync.YinxiangSyncService.ALL_NOTEBOOKS_SENTINEL to "默认笔记本") + yxCfg.cachedNotebooks.map { it.guid to it.name }
         EcosystemSendPlatform.IDEASHELL -> listOf(com.davidzhu.wantnote.sync.IdeashellSyncService.UNFILED_SENTINEL to "未归档（默认）") + isCfg.cachedFolders.map { it.folderId to it.name }
         EcosystemSendPlatform.SNAPNOTE -> listOf(com.davidzhu.wantnote.sync.SnapNoteSyncService.ALL_NOTES_SENTINEL to "无指定标签（直接创建）") + snCfg.cachedTags.map { it.fullPath to it.fullPath }
+        EcosystemSendPlatform.ORCA -> listOf(com.davidzhu.wantnote.sync.OrcaSyncService.ALL_NOTES_SENTINEL to "默认仓库（不限标签）") + orcaCfg.cachedTags.map { it.name to "#${it.name}" }
+        EcosystemSendPlatform.MUSES -> com.davidzhu.wantnote.sync.MusesSyncService.availableSpaceOptions(musesCfg)
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -648,6 +666,16 @@ fun GenericEcosystemSendTargetDialog(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取闪念笔记标签失败" },
                     )
+                }
+                EcosystemSendPlatform.ORCA -> {
+                    com.davidzhu.wantnote.sync.OrcaSyncService.verifyAndFetchTags(context, orcaCfg.host, orcaCfg.port, orcaCfg.repoId, orcaCfg.apiToken).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取虎鲸笔记标签失败" },
+                    )
+                }
+                EcosystemSendPlatform.MUSES -> {
+                    com.davidzhu.wantnote.sync.MusesConfigStore.load(context)
+                    null
                 }
             }
             refreshing = false

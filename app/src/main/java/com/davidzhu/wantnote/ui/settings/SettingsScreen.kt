@@ -74,7 +74,8 @@ val SettingsGroups = listOf(
         title = "数据与智能",
         entries = listOf(
             SettingsEntry("备份与同步", "本地备份/恢复与 WebDAV / S3 云同步", "settings/sync"),
-            SettingsEntry("数据管理", "导入、导出、Dinox 等第三方同步", "settings/importexport"),
+            SettingsEntry("导入导出", "Markdown、HTML、flomo 等笔记导入与导出", "settings/importexport"),
+            SettingsEntry("生态互联", "双向同步、单向同步与桥接互联", "settings/ecosystem"),
             SettingsEntry("AI设置", "模型、语音转录与密钥（仅保存在本机）", "settings/ai"),
         ),
     ),

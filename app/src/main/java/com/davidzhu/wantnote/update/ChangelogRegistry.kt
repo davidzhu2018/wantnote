@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.2",
+            date = "2026-12-09",
+            items = listOf(
+                "生态互联「双向同步」新增「虎鲸笔记（Orca Note）」：支持 MCP Streamable HTTP（默认端口 18672 + Bearer Token + repoId）连接、拉取标签、按标签手动拉取与创建自定义同步规则",
+                "生态互联「单向同步」新增「缪斯记（Muses）」：支持按官方 Muses API 规范将想记笔记单向推送到指定空间（space）与标签，并支持自定义推送规则与去重",
+                "「桥接互联」与卡片长按「发送到…」菜单（17 个平台）同步接入虎鲸笔记与缪斯记（Muses）",
+                "设置菜单调整：原「数据管理」更名为「导入导出」，「生态互联」提升为独立一级设置菜单，与「导入导出」同级",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.1",
             date = "2026-12-08",
             items = listOf(

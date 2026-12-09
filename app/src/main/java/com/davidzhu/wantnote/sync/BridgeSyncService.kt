@@ -43,6 +43,8 @@ enum class BridgePlatform(
     YINXIANG("yinxiang", "印象笔记", true, true, "笔记本"),
     IDEASHELL("ideashell", "闪念贝壳", true, true, "文件夹"),
     SNAPNOTE("snapnote", "闪念笔记（SnapNote）", true, true, "标签"),
+    ORCA("orca", "虎鲸笔记", true, true, "标签"),
+    MUSES("muses", "缪斯记（Muses）", false, true, "空间"),
     NOTION("notion", "Notion", false, true, "总页面数据库"),
     FLOMO("flomo", "Flomo", false, true, "API 通道"),
     INBOX("inbox", "inBox 笔记", false, true, "API 通道"),
@@ -256,6 +258,8 @@ object BridgeSyncService {
                 else -> raw
             }
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.ORCA -> OrcaSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.MUSES -> MusesSyncService.normalizeSpaceKey(raw).ifBlank { MusesSyncService.DEFAULT_SPACE_SENTINEL }
             else -> raw
         }
     }
@@ -304,6 +308,8 @@ object BridgeSyncService {
         BridgePlatform.YINXIANG -> YinxiangConfigStore.load(context).isConfigured()
         BridgePlatform.IDEASHELL -> IdeashellConfigStore.load(context).isConfigured()
         BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).isConfigured()
+        BridgePlatform.ORCA -> OrcaConfigStore.load(context).isConfigured()
+        BridgePlatform.MUSES -> MusesConfigStore.load(context).isConfigured()
         BridgePlatform.NOTION -> NotionConfigStore.load(context).isConfigured()
         BridgePlatform.FLOMO -> settings.flomoWebhookUrl.isNotBlank()
         BridgePlatform.INBOX -> InboxConfigStore.load(context).isConfigured()
@@ -350,6 +356,11 @@ object BridgeSyncService {
         BridgePlatform.SNAPNOTE ->
             listOf(SnapNoteSyncService.ALL_NOTES_SENTINEL to "全部笔记") +
                 SnapNoteConfigStore.load(context).cachedTags.map { it.fullPath to it.fullPath }
+        BridgePlatform.ORCA ->
+            listOf(OrcaSyncService.ALL_NOTES_SENTINEL to "全部页面") +
+                OrcaConfigStore.load(context).cachedTags.map { it.name to "#${it.name}" }
+        BridgePlatform.MUSES ->
+            MusesSyncService.availableSpaceOptions(MusesConfigStore.load(context))
         BridgePlatform.NOTION -> listOf("NOTION_ROOT" to "Notion 总页面（按卡片盒分库）")
         BridgePlatform.FLOMO -> listOf("FLOMO_WEBHOOK" to "Flomo API 通道")
         BridgePlatform.INBOX -> listOf("INBOX_API" to "inBox 笔记 API 通道")
@@ -559,6 +570,8 @@ object BridgeSyncService {
         BridgePlatform.YINXIANG -> YinxiangConfigStore.load(context).mappings
         BridgePlatform.IDEASHELL -> IdeashellConfigStore.load(context).mappings
         BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).mappings
+        BridgePlatform.ORCA -> OrcaConfigStore.load(context).mappings
+        BridgePlatform.MUSES -> MusesConfigStore.load(context).mappings
         BridgePlatform.NOTION -> NotionConfigStore.load(context).mappings
         else -> emptyList()
     }
@@ -644,6 +657,16 @@ object BridgeSyncService {
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
                 if (filtered.size != c.mappings.size) SnapNoteConfigStore.save(context, c.copy(mappings = filtered))
             }
+            BridgePlatform.ORCA -> {
+                val c = OrcaConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) OrcaConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.MUSES -> {
+                val c = MusesConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) MusesConfigStore.save(context, c.copy(mappings = filtered))
+            }
             BridgePlatform.NOTION -> {
                 val c = NotionConfigStore.load(context)
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
@@ -698,6 +721,7 @@ object BridgeSyncService {
             BridgePlatform.YINXIANG -> YinxiangSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.IDEASHELL -> IdeashellSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.ORCA -> OrcaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.READWISE -> {
                 val boxMapJson = JSONObject().apply {
                     listOf("books", "articles", "tweets", "podcasts", "supplementals", "other").forEach { cat ->
@@ -729,7 +753,7 @@ object BridgeSyncService {
                 ).getOrThrow()
                 ExternalSyncReport(pulledNew = res.imported, skipped = res.skipped)
             }
-            BridgePlatform.NOTION, BridgePlatform.FLOMO, BridgePlatform.INBOX ->
+            BridgePlatform.NOTION, BridgePlatform.FLOMO, BridgePlatform.INBOX, BridgePlatform.MUSES ->
                 error("${platform.displayName} 不支持拉取")
         }
     }
@@ -766,6 +790,8 @@ object BridgeSyncService {
             BridgePlatform.YINXIANG -> YinxiangSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.IDEASHELL -> IdeashellSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.ORCA -> OrcaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.MUSES -> MusesSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.NOTION -> {
                 val rep = NotionSyncService.syncToNotion(
                     context = context,

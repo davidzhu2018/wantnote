@@ -973,5 +973,67 @@ class V025FeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun v0402_orcaAndMusesAndSettingsHierarchy() {
+        // 1. 虎鲸笔记（Orca Note）URL、SSE/JSON 解析与内容构建
+        assertEquals(
+            "http://192.168.1.20:18672/mcp",
+            com.davidzhu.wantnote.sync.OrcaSyncService.buildMcpUrl("192.168.1.20", "18672"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.OrcaSyncService.ALL_NOTES_SENTINEL,
+            com.davidzhu.wantnote.sync.OrcaSyncService.normalizeSpaceKey("ALL"),
+        )
+        assertEquals(
+            "读书",
+            com.davidzhu.wantnote.sync.OrcaSyncService.normalizeSpaceKey("#读书"),
+        )
+        val sseJson = com.davidzhu.wantnote.sync.OrcaSyncService.parseMcpSseOrJson(
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"structuredContent\":{\"success\":true,\"blockId\":123}}}\n\n"
+        )
+        val payload = com.davidzhu.wantnote.sync.OrcaSyncService.extractToolPayload(sseJson)
+        assertEquals(123L, payload.getLong("blockId"))
+
+        // 2. 缪斯记（Muses）Endpoint 规范化与请求体构造
+        assertEquals(
+            "https://muses.fuyuan.tech/muses/abc123",
+            com.davidzhu.wantnote.sync.MusesConfig.normalizeEndpoint("abc123"),
+        )
+        assertEquals(
+            "https://muses.fuyuan.tech/muses/customKey",
+            com.davidzhu.wantnote.sync.MusesConfig.normalizeEndpoint("https://muses.fuyuan.tech/muses/customKey"),
+        )
+        val musesBody = com.davidzhu.wantnote.sync.MusesSyncService.buildPayload(
+            title = "笔记",
+            bodyMarkdown = "笔记内容",
+            space = "收集箱",
+            tags = listOf("AI", "#读书"),
+        )
+        assertEquals("# 笔记\n\n笔记内容", musesBody.getString("content"))
+        assertEquals("收集箱", musesBody.getString("space"))
+        assertEquals("#AI", musesBody.getJSONArray("tags").getString(0))
+        assertEquals("#读书", musesBody.getJSONArray("tags").getString(1))
+
+        val musesNoSpace = com.davidzhu.wantnote.sync.MusesSyncService.buildPayload(
+            title = "无空间",
+            bodyMarkdown = "正文",
+            space = com.davidzhu.wantnote.sync.MusesSyncService.DEFAULT_SPACE_SENTINEL,
+            tags = emptyList(),
+        )
+        assertTrue(!musesNoSpace.has("space"))
+        assertTrue(!musesNoSpace.has("tags"))
+
+        // 3. 桥接平台池注册校验
+        assertEquals(
+            com.davidzhu.wantnote.sync.BridgePlatform.ORCA,
+            com.davidzhu.wantnote.sync.BridgePlatform.fromId("orca"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.BridgePlatform.MUSES,
+            com.davidzhu.wantnote.sync.BridgePlatform.fromId("muses"),
+        )
+    }
 }
+
 

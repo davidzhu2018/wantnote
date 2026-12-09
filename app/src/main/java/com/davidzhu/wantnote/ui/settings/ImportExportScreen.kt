@@ -66,13 +66,13 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 0.10.0：「数据管理」外层 Tab 拆为 导入 / 导出 / 生态互联 三个。 */
-private val DataTabs = listOf("导入", "导出", "生态互联")
+private val DataTabs = listOf("导入", "导出")
 
 @Composable
 fun ImportExportScreen(onBack: () -> Unit) {
     var dataTabState by remember { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
-    SettingsSubScaffold(title = "数据管理", onBack = onBack, snackbar = snackbar) { padding ->
+    SettingsSubScaffold(title = "导入导出", onBack = onBack, snackbar = snackbar) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -89,8 +89,7 @@ fun ImportExportScreen(onBack: () -> Unit) {
             }
             when (dataTabState) {
                 0 -> ImportHubTab(snackbar = snackbar)
-                1 -> ExportTab(snackbar = snackbar)
-                else -> EcosystemHubTab(snackbar = snackbar)
+                else -> ExportTab(snackbar = snackbar)
             }
         }
     }

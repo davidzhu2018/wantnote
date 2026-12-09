@@ -113,6 +113,7 @@ import com.davidzhu.wantnote.ui.settings.ClipperSettingsScreen
 import com.davidzhu.wantnote.ui.settings.ImageHostSettingsScreen
 import com.davidzhu.wantnote.ui.settings.EditorSettingsScreen
 import com.davidzhu.wantnote.ui.settings.GeneralSettingsScreen
+import com.davidzhu.wantnote.ui.settings.EcosystemSettingsScreen
 import com.davidzhu.wantnote.ui.settings.ImportExportScreen
 import com.davidzhu.wantnote.ui.settings.SettingsScreen
 import com.davidzhu.wantnote.ui.settings.TagManagementScreen
@@ -441,6 +442,9 @@ fun WantNoteApp(
             }
             composable("settings/importexport") {
                 ImportExportScreen(onBack = { nav.popBackStack() })
+            }
+            composable("settings/ecosystem") {
+                EcosystemSettingsScreen(onBack = { nav.popBackStack() })
             }
             composable("settings/ai") {
                 AiSettingsScreen(onBack = { nav.popBackStack() })

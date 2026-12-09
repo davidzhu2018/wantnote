@@ -82,6 +82,8 @@ private enum class EcosystemPage(val title: String) {
     YINXIANG("印象笔记"),
     IDEASHELL("闪念贝壳"),
     SNAPNOTE("闪念笔记（SnapNote）"),
+    ORCA("虎鲸笔记"),
+    MUSES("缪斯记（Muses）"),
     BRIDGE("桥接互联"),
 }
 
@@ -101,6 +103,23 @@ private val AUTO_SYNC_INTERVALS = listOf(
  * - Readwise（单向同步，按类别映射到不同卡片盒，支持全量/增量与自动/手动同步）
  * - 微信读书（单向同步，API Key + 目标卡片盒，支持全量/增量与自动/手动同步）
  */
+/**
+ * 0.40.2：「生态互联」提升为独立一级设置页，与「导入导出」同级。
+ */
+@Composable
+fun EcosystemSettingsScreen(onBack: () -> Unit) {
+    val snackbar = remember { SnackbarHostState() }
+    SettingsSubScaffold(title = "生态互联", onBack = onBack, snackbar = snackbar) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            EcosystemHubTab(snackbar = snackbar)
+        }
+    }
+}
+
 @Composable
 fun EcosystemHubTab(snackbar: SnackbarHostState) {
     val settingsRepo = LocalSettings.current
@@ -127,6 +146,8 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val orcaCfg by com.davidzhu.wantnote.sync.OrcaConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val bridgeCfg by com.davidzhu.wantnote.sync.BridgeConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -298,6 +319,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.SNAPNOTE },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "虎鲸笔记",
+                        subtitle = if (orcaCfg.isConfigured()) {
+                            "已连接 ${orcaCfg.host}:${orcaCfg.port}（${orcaCfg.repoId}）· 标签 ${orcaCfg.cachedTags.size} 个 · 同步规则 ${orcaCfg.rules.size} 条"
+                        } else {
+                            "通过虎鲸笔记（Orca Note）MCP 接口连接，支持标签拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.ORCA },
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -375,6 +408,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.INBOX },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "缪斯记（Muses）",
+                        subtitle = if (musesCfg.isConfigured()) {
+                            "已配置 API · 默认空间「${musesCfg.defaultSpace.ifBlank { "不指定" }}」· 规则 ${musesCfg.rules.size} 条"
+                        } else {
+                            "配置 Muses API 地址，支持将想记笔记单向推送到指定空间"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.MUSES },
                     )
                 }
 
@@ -527,6 +572,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "闪念笔记（SnapNote）", onBack = { page = EcosystemPage.MENU })
                 SnapNoteSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.ORCA -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "虎鲸笔记", onBack = { page = EcosystemPage.MENU })
+                OrcaSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.MUSES -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "缪斯记（Muses）", onBack = { page = EcosystemPage.MENU })
+                MusesSyncSubPage(snackbar = snackbar)
             }
         }
 
