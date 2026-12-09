@@ -217,19 +217,32 @@ object OrcaSyncService {
             .build()
     }
 
+    internal fun cleanBearerToken(raw: String): String {
+        val t = raw.trim()
+        return if (t.startsWith("Bearer ", ignoreCase = true)) t.substring(7).trim() else t
+    }
+
     internal fun buildMcpUrl(host: String, port: String): String {
         val raw = host.trim().trimEnd('/')
-        if (raw.isBlank()) return "http://127.0.0.1:18672/mcp"
         val p = port.trim().ifBlank { "18672" }
-        return if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
-            when {
-                raw.endsWith("/mcp", ignoreCase = true) -> raw
-                else -> "$raw/mcp"
-            }
+        if (raw.isBlank()) return "http://127.0.0.1:$p/mcp"
+        val withScheme = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            raw
         } else {
-            val hostWithPort = if (raw.contains(":")) raw else "$raw:$p"
-            "http://$hostWithPort/mcp"
+            "http://$raw"
         }
+        val schemeEnd = withScheme.indexOf("://") + 3
+        val pathStart = withScheme.indexOf('/', schemeEnd)
+        val authority = if (pathStart >= 0) withScheme.substring(schemeEnd, pathStart) else withScheme.substring(schemeEnd)
+        val path = if (pathStart >= 0) withScheme.substring(pathStart).trimEnd('/') else ""
+        val scheme = withScheme.substring(0, schemeEnd)
+        val finalAuthority = if (authority.contains(':')) authority else "$authority:$p"
+        val finalPath = when {
+            path.isEmpty() -> "/mcp"
+            path.endsWith("/mcp", ignoreCase = true) -> path
+            else -> "$path/mcp"
+        }
+        return "$scheme$finalAuthority$finalPath"
     }
 
     internal fun normalizeSpaceKey(spaceKey: String?): String {
@@ -343,7 +356,7 @@ object OrcaSyncService {
     ): Pair<String?, JSONObject> {
         val reqBuilder = Request.Builder()
             .url(mcpUrl)
-            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("Authorization", "Bearer ${cleanBearerToken(token)}")
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json, text/event-stream")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
@@ -454,9 +467,9 @@ object OrcaSyncService {
                 context,
                 prev.copy(
                     host = host.trim(),
-                    port = port.trim().ifBlank { "18672" },
+                    port = port.trim(),
                     repoId = repoId.trim(),
-                    apiToken = apiToken.trim(),
+                    apiToken = cleanBearerToken(apiToken),
                     cachedTags = deduped,
                 ),
             )

@@ -166,27 +166,27 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
+            WantTextField(
+                value = hostInput,
+                onValueChange = { hostInput = it },
+                label = "HTTP 服务地址（IP 或完整 URL）",
+                placeholder = "例如 http://192.168.3.106:31090 或 192.168.3.106",
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WantTextField(
-                    value = hostInput,
-                    onValueChange = { hostInput = it },
-                    label = "网络地址",
-                    placeholder = "192.168.3.106",
-                    singleLine = true,
-                    modifier = Modifier.weight(2f),
-                )
-                WantTextField(
-                    value = portInput,
-                    onValueChange = { portInput = it },
-                    label = "端口号",
-                    placeholder = "31090",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            )
+            WantTextField(
+                value = portInput,
+                onValueChange = { portInput = it },
+                label = "端口号（可选，默认 31090）",
+                placeholder = "31090（若地址已包含端口可留空）",
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "实际请求地址：${SnapNoteSyncService.buildDataSourceUrl(hostInput, portInput)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             WantTextField(
                 value = tokenInput,

@@ -329,26 +329,159 @@ object IdeashellSyncService {
         if (isErr) {
             error("闪念贝壳工具调用失败：${text.ifBlank { resultObj.toString().take(180) }}")
         }
+        val structured = resultObj.optJSONObject("structuredContent")
+        if (structured != null && (!text.startsWith("{") && !text.startsWith("["))) {
+            return structured.toString()
+        }
         if (text.isNotEmpty()) return text
-        resultObj.optJSONObject("structuredContent")?.let { return it.toString() }
+        structured?.let { return it.toString() }
         return resultObj.toString()
     }
 
     internal fun parseFoldersFromToolText(rawText: String): List<IdeashellFolder> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val arr = extractJsonArray(trimmed, listOf("folders", "items", "data", "list")) ?: return emptyList()
-        val out = ArrayList<IdeashellFolder>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("folder_id").ifBlank { obj.optString("id") }.trim()
-            val name = obj.optString("name").ifBlank { obj.optString("title") }.trim()
-            if (id.isNotEmpty() && name.isNotEmpty()) {
-                val count = obj.optInt("note_count", obj.optInt("count", 0))
-                out += IdeashellFolder(folderId = id, name = name, noteCount = count)
+
+        val out = LinkedHashMap<String, IdeashellFolder>()
+
+        fun addFolder(idRaw: String, nameRaw: String, count: Int = 0) {
+            val id = idRaw.trim().trim('`', '"', '\'', '(', ')', '[', ']')
+            val name = nameRaw.trim()
+                .removePrefix("-").removePrefix("*").removePrefix("•")
+                .trim().trim('*', '`', '"', '\'')
+                .trim()
+            if (id.isNotEmpty() && name.isNotEmpty() && !out.containsKey(id)) {
+                out[id] = IdeashellFolder(folderId = id, name = name, noteCount = count.coerceAtLeast(0))
             }
         }
-        return out
+
+        fun collectFromJson(node: Any?) {
+            when (node) {
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        collectFromJson(node.opt(i))
+                    }
+                }
+                is JSONObject -> {
+                    val id = node.optString("folder_id")
+                        .ifBlank { node.optString("folderId") }
+                        .ifBlank { node.optString("id") }
+                        .ifBlank { node.optString("uuid") }
+                        .ifBlank { node.optString("_id") }
+                        .trim()
+                    val name = node.optString("name")
+                        .ifBlank { node.optString("folder_name") }
+                        .ifBlank { node.optString("folderName") }
+                        .ifBlank { node.optString("title") }
+                        .ifBlank { node.optString("label") }
+                        .trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        val count = node.optInt(
+                            "note_count",
+                            node.optInt("noteCount", node.optInt("count", node.optInt("total", 0))),
+                        )
+                        addFolder(id, name, count)
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = node.opt(k)
+                        if (v is JSONArray || v is JSONObject) {
+                            collectFromJson(v)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1. 尝试解析纯 JSON 或 Markdown 代码块内的 JSON
+        val jsonCandidates = ArrayList<String>()
+        jsonCandidates += trimmed
+        val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+        fenceRegex.findAll(trimmed).forEach { m ->
+            m.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { jsonCandidates += it }
+        }
+        val firstBrace = trimmed.indexOf('{')
+        val lastBrace = trimmed.lastIndexOf('}')
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            jsonCandidates += trimmed.substring(firstBrace, lastBrace + 1)
+        }
+        val firstBracket = trimmed.indexOf('[')
+        val lastBracket = trimmed.lastIndexOf(']')
+        if (firstBracket >= 0 && lastBracket > firstBracket) {
+            jsonCandidates += trimmed.substring(firstBracket, lastBracket + 1)
+        }
+        for (cand in jsonCandidates.distinct()) {
+            val parsed: Any? = when {
+                cand.startsWith("[") -> runCatching { JSONArray(cand) }.getOrNull()
+                cand.startsWith("{") -> runCatching { JSONObject(cand) }.getOrNull()
+                else -> null
+            }
+            if (parsed != null) {
+                collectFromJson(parsed)
+                if (out.isNotEmpty()) return out.values.toList()
+            }
+        }
+
+        // 2. 兼容 Markdown 表格 / 列表 / 键值对纯文本格式（闪念贝壳 folder_id 为 32 位小写十六进制）
+        val hexIdRegex = Regex("\\b([a-f0-9]{32})\\b")
+        val kvIdRegex = Regex("(?:folder_id|folderId|id)\\s*[:=]\\s*`?([a-zA-Z0-9_-]{8,})`?", RegexOption.IGNORE_CASE)
+        val kvNameRegex = Regex("(?:name|folder_name|title)\\s*[:=]\\s*([^,|\\n]+)", RegexOption.IGNORE_CASE)
+        val countRegex = Regex("(\\d+)\\s*(?:notes?|篇|条|笔记)", RegexOption.IGNORE_CASE)
+
+        val lines = trimmed.lines()
+        var pendingName = ""
+        lines.forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty()) return@forEach
+
+            if (line.startsWith("|") && line.endsWith("|")) {
+                val cells = line.trim('|').split('|').map { it.trim().trim('`', '*') }
+                if (cells.all { it.matches(Regex("^[-: ]+$")) }) return@forEach
+                val idIdx = cells.indexOfFirst { hexIdRegex.matches(it) }
+                if (idIdx >= 0) {
+                    val fid = cells[idIdx]
+                    val nameCell = cells.withIndex()
+                        .firstOrNull { (i, c) -> i != idIdx && c.isNotBlank() && !c.all { ch -> ch.isDigit() } }
+                        ?.value.orEmpty()
+                    val cnt = cells.firstNotNullOfOrNull { it.toIntOrNull() } ?: 0
+                    addFolder(fid, nameCell, cnt)
+                    return@forEach
+                }
+            }
+
+            val idMatch = kvIdRegex.find(line) ?: hexIdRegex.find(line)
+            if (idMatch != null) {
+                val fid = idMatch.groupValues[1]
+                val cnt = countRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val explicitName = kvNameRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val beforeId = line.substring(0, idMatch.range.first)
+                    .replace(Regex("(?:folder_id|folderId|id)\\s*[:=]?\\s*$", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("^\\d+[.)、]\\s*"), "")
+                    .replace(Regex("^[-*•#]+\\s*"), "")
+                    .trim()
+                    .trimEnd('(', '[', ':', '：', '-', '—', ',', '，', '|', '`', '*')
+                    .trim()
+                val chosenName = explicitName.ifBlank { beforeId }.ifBlank { pendingName }
+                if (chosenName.isNotBlank()) {
+                    addFolder(fid, chosenName, cnt)
+                    pendingName = ""
+                }
+            } else {
+                val explicitName = kvNameRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val headerOrBullet = line
+                    .replace(Regex("^\\d+[.)、]\\s*"), "")
+                    .replace(Regex("^[-*•#]+\\s*"), "")
+                    .trim()
+                    .trim('*')
+                    .trim()
+                val candidate = explicitName.ifBlank { headerOrBullet }
+                if (candidate.isNotBlank() && candidate.length <= 60 && !candidate.startsWith("total", ignoreCase = true)) {
+                    pendingName = candidate
+                }
+            }
+        }
+        return out.values.toList()
     }
 
     internal fun parseNotesFromToolText(rawText: String): List<IdeashellNoteItem> {

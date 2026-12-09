@@ -1034,6 +1034,63 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.BridgePlatform.fromId("muses"),
         )
     }
+
+    @Test
+    fun v0403_ideashellFoldersAndMusesDefaultSpaceAndOrcaUrl() {
+        // 1. 闪念贝壳：兼容 Markdown 列表 / 表格 / 嵌套 JSON 文件夹解析
+        val mdList = """
+            - 📁 工作笔记 (id: 0123456789abcdef0123456789abcdef, 12 notes)
+            - 💡 灵感收集 `fedcba9876543210fedcba9876543210`
+        """.trimIndent()
+        val parsedMd = com.davidzhu.wantnote.sync.IdeashellSyncService.parseFoldersFromToolText(mdList)
+        assertEquals(2, parsedMd.size)
+        assertEquals("0123456789abcdef0123456789abcdef", parsedMd[0].folderId)
+        assertTrue(parsedMd[0].name.contains("工作笔记"))
+        assertEquals(12, parsedMd[0].noteCount)
+        assertEquals("fedcba9876543210fedcba9876543210", parsedMd[1].folderId)
+
+        val mdTable = """
+            | Name | Folder ID | Notes |
+            | --- | --- | --- |
+            | 读书摘录 | aabbccddeeff00112233445566778899 | 7 |
+        """.trimIndent()
+        val parsedTable = com.davidzhu.wantnote.sync.IdeashellSyncService.parseFoldersFromToolText(mdTable)
+        assertEquals(1, parsedTable.size)
+        assertEquals("aabbccddeeff00112233445566778899", parsedTable[0].folderId)
+        assertEquals("读书摘录", parsedTable[0].name)
+
+        // 2. 缪斯记（Muses）：显式选择「不指定空间（默认）」时不得回退到 defaultSpace
+        assertEquals(
+            "",
+            com.davidzhu.wantnote.sync.MusesSyncService.resolveTargetSpace(
+                com.davidzhu.wantnote.sync.MusesSyncService.DEFAULT_SPACE_SENTINEL,
+                "不存在的默认空间",
+            ),
+        )
+        assertEquals(
+            "收集箱",
+            com.davidzhu.wantnote.sync.MusesSyncService.resolveTargetSpace("", "收集箱"),
+        )
+
+        // 3. 虎鲸笔记：可选端口、IP:端口、完整 URL 与 Bearer 前缀清理
+        assertEquals(
+            "http://192.168.1.20:18672/mcp",
+            com.davidzhu.wantnote.sync.OrcaSyncService.buildMcpUrl("192.168.1.20", ""),
+        )
+        assertEquals(
+            "http://192.168.1.20:19000/mcp",
+            com.davidzhu.wantnote.sync.OrcaSyncService.buildMcpUrl("192.168.1.20:19000", "18672"),
+        )
+        assertEquals(
+            "http://192.168.1.20:18672/mcp",
+            com.davidzhu.wantnote.sync.OrcaSyncService.buildMcpUrl("http://192.168.1.20", ""),
+        )
+        assertEquals(
+            "hdsufyd9sfsdhjfudyf",
+            com.davidzhu.wantnote.sync.OrcaSyncService.cleanBearerToken("Bearer hdsufyd9sfsdhjfudyf"),
+        )
+    }
 }
+
 
 

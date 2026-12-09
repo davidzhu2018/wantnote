@@ -180,37 +180,40 @@ internal fun OrcaSyncSubPage(snackbar: SnackbarHostState) {
             WantTextField(
                 value = hostInput,
                 onValueChange = { hostInput = it },
-                label = "服务地址（IP / 域名 / 完整 MCP URL）",
-                placeholder = "192.168.1.20 或 127.0.0.1",
+                label = "电脑端 IP 或 MCP 地址（可将 localhost 替换为局域网 IP）",
+                placeholder = "例如 192.168.1.20 或 192.168.1.20:18672 或 http://192.168.1.20:18672/mcp",
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WantTextField(
-                    value = portInput,
-                    onValueChange = { portInput = it },
-                    label = "端口",
-                    placeholder = "18672",
-                    singleLine = true,
-                    modifier = Modifier.weight(0.36f),
-                )
-                WantTextField(
-                    value = repoIdInput,
-                    onValueChange = { repoIdInput = it },
-                    label = "仓库 ID（repoId）",
-                    placeholder = "例如 my-repo",
-                    singleLine = true,
-                    modifier = Modifier.weight(0.64f),
-                )
-            }
+            WantTextField(
+                value = portInput,
+                onValueChange = { portInput = it },
+                label = "端口号（可选，默认 18672；若上方地址已带端口可留空）",
+                placeholder = "18672",
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            WantTextField(
+                value = repoIdInput,
+                onValueChange = { repoIdInput = it },
+                label = "仓库 ID（repoId）",
+                placeholder = "例如 my-repo",
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             WantTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
-                label = "MCP Bearer Token",
-                placeholder = "粘贴虎鲸笔记 MCP Token",
+                label = "MCP Bearer Token（可带或不带 Bearer 前缀）",
+                placeholder = "粘贴 Authorization 中的 Token",
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "实际请求地址：${OrcaSyncService.buildMcpUrl(hostInput, portInput)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WantButton(

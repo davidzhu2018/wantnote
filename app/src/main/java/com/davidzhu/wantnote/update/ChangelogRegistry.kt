@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.3",
+            date = "2026-12-09",
+            items = listOf(
+                "修复闪念贝壳刷新文件夹列表为空的问题，兼容解析 MCP structuredContent、嵌套 JSON 及 Markdown/文本格式文件夹响应",
+                "修复 WantTextField 并排布局遮挡问题，优化闪念笔记与虎鲸笔记配置页：补齐显眼的 HTTP 服务地址、可选端口号与仓库 ID（repoId）全宽输入框，并实时预览最终请求地址",
+                "修复虎鲸笔记 URL 构造与 Bearer 前缀处理，支持 IP、IP:端口 及完整 Streamable HTTP URL（自动兼容默认端口 18672）",
+                "修复发送到缪斯记（Muses）选择「不指定空间（默认）」时仍误传默认空间导致提示空间不存在的问题",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.2",
             date = "2026-12-09",
             items = listOf(

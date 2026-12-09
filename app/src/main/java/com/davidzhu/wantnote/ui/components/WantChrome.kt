@@ -400,11 +400,11 @@ fun WantTextField(
         borderColor = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
         labelColor = MiuixTheme.colorScheme.onSecondaryContainer,
     )
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier) {
         TextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = modifier,
+            modifier = Modifier.fillMaxWidth(),
             colors = fieldColors,
             label = label.ifEmpty { placeholder },
             useLabelAsPlaceholder = label.isEmpty(),

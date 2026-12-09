@@ -206,15 +206,25 @@ object MusesSyncService {
             .build()
     }
 
-    internal fun normalizeSpaceKey(space: String?): String {
+    internal fun isNoSpaceSentinel(space: String?): Boolean {
         val raw = space?.trim().orEmpty()
-        return if (
-            raw.isEmpty() ||
-            raw.equals(DEFAULT_SPACE_SENTINEL, ignoreCase = true) ||
+        return raw.equals(DEFAULT_SPACE_SENTINEL, ignoreCase = true) ||
             raw.equals("__ALL__", ignoreCase = true) ||
             raw.equals("ALL", ignoreCase = true) ||
-            raw.equals("DEFAULT", ignoreCase = true)
-        ) "" else raw
+            raw.equals("DEFAULT", ignoreCase = true) ||
+            raw == "不指定空间（默认）" ||
+            raw == "不指定空间"
+    }
+
+    internal fun normalizeSpaceKey(space: String?): String {
+        val raw = space?.trim().orEmpty()
+        return if (raw.isEmpty() || isNoSpaceSentinel(raw)) "" else raw
+    }
+
+    internal fun resolveTargetSpace(requestedSpace: String?, defaultSpace: String): String {
+        if (isNoSpaceSentinel(requestedSpace)) return ""
+        val cleanReq = normalizeSpaceKey(requestedSpace)
+        return if (cleanReq.isNotBlank()) cleanReq else normalizeSpaceKey(defaultSpace)
     }
 
     internal fun contentHash(title: String, body: String, space: String): String {
@@ -310,7 +320,7 @@ object MusesSyncService {
             val endpoint = cfg.resolvedEndpoint()
             require(endpoint.isNotBlank()) { "请先在「设置 → 生态互联 → 缪斯记（Muses）」填写 API 地址或 Key" }
 
-            val targetSpace = normalizeSpaceKey(spaceName).ifBlank { normalizeSpaceKey(cfg.defaultSpace) }
+            val targetSpace = resolveTargetSpace(spaceName, cfg.defaultSpace)
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = contentMarkdown.ifBlank { note.body }.trim()
             val payload = buildPayload(title = title, bodyMarkdown = md, space = targetSpace, tags = tags)
@@ -354,7 +364,7 @@ object MusesSyncService {
                 ?: repository.createBox(rule.localBoxName)
                 ?: repository.ensureDefaultBox()
 
-            val targetSpace = normalizeSpaceKey(rule.remoteSpaceId).ifBlank { normalizeSpaceKey(cfg.defaultSpace) }
+            val targetSpace = resolveTargetSpace(rule.remoteSpaceId, cfg.defaultSpace)
             val spaceKey = targetSpace.ifBlank { DEFAULT_SPACE_SENTINEL }
             val spaceMappings = cfg.mappings.filter { it.remoteSpaceId == spaceKey }
                 .associateBy { it.localNoteId }.toMutableMap()
