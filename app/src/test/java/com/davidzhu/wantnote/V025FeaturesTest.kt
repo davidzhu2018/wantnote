@@ -905,4 +905,73 @@ class V025FeaturesTest {
         val restored = com.davidzhu.wantnote.sync.BridgeRule.fromJsonObj(keepRule.toJsonObj())!!
         assertEquals(false, restored.autoCleanupHubBox)
     }
+
+    @Test
+    fun v0401_yinxiangCode8200AndSnapNoteServiceRoundTrip() {
+        // 1. 印象笔记：0 / 200 / 8200 均为成功状态码
+        assertTrue(com.davidzhu.wantnote.sync.YinxiangSyncService.isSuccessCode(0))
+        assertTrue(com.davidzhu.wantnote.sync.YinxiangSyncService.isSuccessCode(200))
+        assertTrue(com.davidzhu.wantnote.sync.YinxiangSyncService.isSuccessCode(8200))
+        assertTrue(!com.davidzhu.wantnote.sync.YinxiangSyncService.isSuccessCode(401))
+
+        // 2. 闪念笔记（SnapNote）：URL 规范化、标签树解析、笔记解析与推送参数构造
+        assertEquals(
+            "http://192.168.1.10:31090/snapnote/data-source",
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrl("192.168.1.10", "31090"),
+        )
+        assertEquals(
+            "http://127.0.0.1:31090/snapnote/data-source",
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrl("http://127.0.0.1:31090/snapnote/data-source/", "31090"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.ALL_NOTES_SENTINEL,
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.normalizeSpaceKey("ALL"),
+        )
+        assertEquals(
+            "工作/项目",
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.normalizeSpaceKey("#工作/项目"),
+        )
+
+        val tagTreeJson = org.json.JSONObject(
+            "{\"structured_data\":{\"items\":[{\"tag_uuid\":\"t1\",\"tag_name\":\"阅读\",\"children\":[{\"tag_uuid\":\"t2\",\"tag_name\":\"书摘\"}]}]}}"
+        )
+        val parsedTags = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseTagTree(tagTreeJson)
+        assertEquals(2, parsedTags.size)
+        assertEquals("阅读", parsedTags[0].fullPath)
+        assertEquals("阅读/书摘", parsedTags[1].fullPath)
+
+        val memoObj = org.json.JSONObject(
+            "{\"uuid\":\"m-001\",\"body\":{\"markdown\":\"# 第一行标题\\n第二行正文\"},\"tag_names\":[\"阅读/书摘\"],\"updated_at\":1700000000000}"
+        )
+        val parsedMemo = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseMemoItem(memoObj)!!
+        assertEquals("m-001", parsedMemo.uuid)
+        assertEquals("第一行标题", parsedMemo.title)
+        assertTrue(parsedMemo.content.contains("第二行正文"))
+        assertEquals(listOf("阅读/书摘"), parsedMemo.tags)
+
+        val createArgs = com.davidzhu.wantnote.sync.SnapNoteSyncService.buildMemoCreateArgs(
+            title = "测试笔记",
+            bodyMarkdown = "正文内容",
+            tags = listOf("灵感"),
+            spaceTagPath = "阅读/书摘",
+        )
+        assertTrue(createArgs.getJSONObject("body").getString("markdown").contains("测试笔记"))
+        val tagNames = createArgs.getJSONArray("tag_names")
+        assertEquals(2, tagNames.length())
+        assertEquals("阅读/书摘", tagNames.getString(0))
+
+        // 3. 桥接平台注册检查
+        assertEquals(
+            com.davidzhu.wantnote.sync.BridgePlatform.SNAPNOTE,
+            com.davidzhu.wantnote.sync.BridgePlatform.fromId("snapnote"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.ALL_NOTES_SENTINEL,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(
+                com.davidzhu.wantnote.sync.BridgePlatform.SNAPNOTE,
+                "ALL",
+            ),
+        )
+    }
 }
+

@@ -522,6 +522,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新文件夹",
         unconfiguredHint = "尚未授权闪念贝壳，请先前往「设置 → 生态互联 → 闪念贝壳」完成授权连接。",
     ),
+    SNAPNOTE(
+        displayName = "闪念笔记（SnapNote）",
+        spaceLabel = "目标标签",
+        refreshLabel = "刷新标签",
+        unconfiguredHint = "尚未配置闪念笔记，请先前往「设置 → 生态互联 → 闪念笔记（SnapNote）」填写地址与 Token。",
+    ),
 }
 
 /**
@@ -544,6 +550,7 @@ fun GenericEcosystemSendTargetDialog(
     val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(context).collectAsStateWithLifecycle()
     val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(context).collectAsStateWithLifecycle()
     val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(context).collectAsStateWithLifecycle()
+    val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -552,6 +559,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.IMA -> imaCfg.isConfigured()
         EcosystemSendPlatform.YINXIANG -> yxCfg.isConfigured()
         EcosystemSendPlatform.IDEASHELL -> isCfg.isConfigured()
+        EcosystemSendPlatform.SNAPNOTE -> snCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -569,6 +577,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.IMA -> listOf(com.davidzhu.wantnote.sync.ImaSyncService.ALL_NOTES_SENTINEL to "默认笔记本") + imaCfg.cachedNotebooks.map { it.folderId to it.name }
         EcosystemSendPlatform.YINXIANG -> listOf(com.davidzhu.wantnote.sync.YinxiangSyncService.ALL_NOTEBOOKS_SENTINEL to "默认笔记本") + yxCfg.cachedNotebooks.map { it.guid to it.name }
         EcosystemSendPlatform.IDEASHELL -> listOf(com.davidzhu.wantnote.sync.IdeashellSyncService.UNFILED_SENTINEL to "未归档（默认）") + isCfg.cachedFolders.map { it.folderId to it.name }
+        EcosystemSendPlatform.SNAPNOTE -> listOf(com.davidzhu.wantnote.sync.SnapNoteSyncService.ALL_NOTES_SENTINEL to "无指定标签（直接创建）") + snCfg.cachedTags.map { it.fullPath to it.fullPath }
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -632,6 +641,12 @@ fun GenericEcosystemSendTargetDialog(
                     com.davidzhu.wantnote.sync.IdeashellSyncService.verifyAndFetchFolders(context).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取闪念贝壳文件夹失败" },
+                    )
+                }
+                EcosystemSendPlatform.SNAPNOTE -> {
+                    com.davidzhu.wantnote.sync.SnapNoteSyncService.verifyAndFetchTags(context, snCfg.host, snCfg.port, snCfg.apiToken).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取闪念笔记标签失败" },
                     )
                 }
             }

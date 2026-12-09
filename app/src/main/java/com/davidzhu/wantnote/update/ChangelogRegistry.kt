@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.1",
+            date = "2026-12-08",
+            items = listOf(
+                "修复印象笔记填入 Token 拉取文件夹时因接口返回成功码 code=8200 被误判报错的问题，兼容识别 0 / 200 / 8200 成功状态码",
+                "生态互联「双向同步」新增「闪念笔记（SnapNote）」：支持本地/局域网 HTTP Data Source（端口 31090 + Bearer Token）连接、拉取标签树、手动拉取与创建自定义双向同步规则，并接入统一去重机制",
+                "「桥接互联」与卡片长按「发送到…」菜单（15 个平台）同步接入闪念笔记（SnapNote），支持与其他平台互转与单篇推送",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.0",
             date = "2026-12-09",
             items = listOf(

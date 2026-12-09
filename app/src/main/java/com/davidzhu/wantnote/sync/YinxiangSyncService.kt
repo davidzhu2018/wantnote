@@ -344,11 +344,13 @@ object YinxiangSyncService {
             .joinToString("") { "%02x".format(it) }.take(24)
     }
 
+    internal fun isSuccessCode(code: Int): Boolean = code == 0 || code == 200 || code == 8200
+
     private fun checkApiStatus(root: JSONObject, allowEmptyResult: Boolean) {
         val statusObj = root.optJSONObject("status")
         if (statusObj != null) {
             val sCode = statusObj.optInt("code", 0)
-            if (sCode != 0 && !(allowEmptyResult && sCode == 1107)) {
+            if (!isSuccessCode(sCode) && !(allowEmptyResult && sCode == 1107)) {
                 val sMsg = statusObj.optString("message").ifBlank { statusObj.optString("msg") }.trim()
                 if (sCode == 401 || sCode == 403 || sMsg.contains("auth", ignoreCase = true)) {
                     error("印象笔记授权已失效，请重新前往授权页获取 Token${if (sMsg.isNotBlank()) "（$sMsg）" else ""}")
@@ -359,7 +361,7 @@ object YinxiangSyncService {
         }
         if (root.has("code")) {
             val code = root.optInt("code", 0)
-            if (code != 0) {
+            if (!isSuccessCode(code)) {
                 val msg = root.optString("message").ifBlank { root.optString("msg") }.trim()
                 error("印象笔记接口错误（code=$code）${if (msg.isNotBlank()) "：$msg" else ""}")
             }

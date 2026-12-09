@@ -42,6 +42,7 @@ enum class BridgePlatform(
     IMA("ima", "腾讯 IMA", true, true, "笔记本"),
     YINXIANG("yinxiang", "印象笔记", true, true, "笔记本"),
     IDEASHELL("ideashell", "闪念贝壳", true, true, "文件夹"),
+    SNAPNOTE("snapnote", "闪念笔记（SnapNote）", true, true, "标签"),
     NOTION("notion", "Notion", false, true, "总页面数据库"),
     FLOMO("flomo", "Flomo", false, true, "API 通道"),
     INBOX("inbox", "inBox 笔记", false, true, "API 通道"),
@@ -254,6 +255,7 @@ object BridgeSyncService {
                     IdeashellSyncService.UNFILED_SENTINEL
                 else -> raw
             }
+            BridgePlatform.SNAPNOTE -> SnapNoteSyncService.normalizeSpaceKey(raw)
             else -> raw
         }
     }
@@ -301,6 +303,7 @@ object BridgeSyncService {
         BridgePlatform.IMA -> ImaConfigStore.load(context).isConfigured()
         BridgePlatform.YINXIANG -> YinxiangConfigStore.load(context).isConfigured()
         BridgePlatform.IDEASHELL -> IdeashellConfigStore.load(context).isConfigured()
+        BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).isConfigured()
         BridgePlatform.NOTION -> NotionConfigStore.load(context).isConfigured()
         BridgePlatform.FLOMO -> settings.flomoWebhookUrl.isNotBlank()
         BridgePlatform.INBOX -> InboxConfigStore.load(context).isConfigured()
@@ -344,6 +347,9 @@ object BridgeSyncService {
                 IdeashellSyncService.ALL_NOTES_SENTINEL to "全部笔记",
                 IdeashellSyncService.UNFILED_SENTINEL to "未归档（默认）",
             ) + IdeashellConfigStore.load(context).cachedFolders.map { it.folderId to it.name }
+        BridgePlatform.SNAPNOTE ->
+            listOf(SnapNoteSyncService.ALL_NOTES_SENTINEL to "全部笔记") +
+                SnapNoteConfigStore.load(context).cachedTags.map { it.fullPath to it.fullPath }
         BridgePlatform.NOTION -> listOf("NOTION_ROOT" to "Notion 总页面（按卡片盒分库）")
         BridgePlatform.FLOMO -> listOf("FLOMO_WEBHOOK" to "Flomo API 通道")
         BridgePlatform.INBOX -> listOf("INBOX_API" to "inBox 笔记 API 通道")
@@ -552,6 +558,7 @@ object BridgeSyncService {
         BridgePlatform.IMA -> ImaConfigStore.load(context).mappings
         BridgePlatform.YINXIANG -> YinxiangConfigStore.load(context).mappings
         BridgePlatform.IDEASHELL -> IdeashellConfigStore.load(context).mappings
+        BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).mappings
         BridgePlatform.NOTION -> NotionConfigStore.load(context).mappings
         else -> emptyList()
     }
@@ -632,6 +639,11 @@ object BridgeSyncService {
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
                 if (filtered.size != c.mappings.size) IdeashellConfigStore.save(context, c.copy(mappings = filtered))
             }
+            BridgePlatform.SNAPNOTE -> {
+                val c = SnapNoteConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) SnapNoteConfigStore.save(context, c.copy(mappings = filtered))
+            }
             BridgePlatform.NOTION -> {
                 val c = NotionConfigStore.load(context)
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
@@ -685,6 +697,7 @@ object BridgeSyncService {
             BridgePlatform.IMA -> ImaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YINXIANG -> YinxiangSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.IDEASHELL -> IdeashellSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.READWISE -> {
                 val boxMapJson = JSONObject().apply {
                     listOf("books", "articles", "tweets", "podcasts", "supplementals", "other").forEach { cat ->
@@ -752,6 +765,7 @@ object BridgeSyncService {
             BridgePlatform.IMA -> ImaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YINXIANG -> YinxiangSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.IDEASHELL -> IdeashellSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.NOTION -> {
                 val rep = NotionSyncService.syncToNotion(
                     context = context,
