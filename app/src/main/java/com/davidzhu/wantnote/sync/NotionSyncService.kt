@@ -254,7 +254,7 @@ object NotionSyncService {
 
     internal fun contentHash(title: String, body: String, tags: List<String>): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val raw = "${title.trim()}\n---\n${tags.sorted().joinToString(",")}\n---\n${body.trim()}"
+        val raw = "v2\n${title.trim()}\n---\n${tags.sorted().joinToString(",")}\n---\n${body.trim()}"
         return md.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(24)
     }
 
@@ -351,14 +351,94 @@ object NotionSyncService {
                     blocks += simpleTextBlock("quote", trimmed.removePrefix("> ").trim())
                 }
                 else -> {
-                    trimmed.chunked(1850).forEach { chunk ->
-                        blocks += simpleTextBlock("paragraph", chunk)
-                    }
+                    blocks += parseLineWithImages(trimmed)
                 }
             }
             i += 1
         }
         return blocks
+    }
+
+    private val MD_LINKED_IMAGE_REGEX = Regex("""\[!\[([^\]]*)\]\(\s*<?(https?://[^\s)<>"]+)>?(?:\s+"[^"]*")?\s*\)\]\([^)]*\)""")
+    private val MD_IMAGE_REGEX = Regex("""!\[([^\]]*)\]\(\s*<?(https?://[^\s)<>"]+)>?(?:\s+"[^"]*")?\s*\)""")
+    private val HTML_IMG_REGEX = Regex("""<img\b[^>]*?\bsrc\s*=\s*["'](https?://[^"']+)["'][^>]*?>""", RegexOption.IGNORE_CASE)
+    private val HTML_ALT_REGEX = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val BARE_IMAGE_URL_REGEX = Regex("""^https?://\S+\.(?:png|jpe?g|gif|webp|bmp|svg)(?:\?\S*)?$""", RegexOption.IGNORE_CASE)
+
+    private fun normalizeExternalImageUrl(raw: String): String =
+        raw.trim().replace(" ", "%20")
+
+    private fun imageBlock(url: String, caption: String = ""): JSONObject {
+        val cleanUrl = normalizeExternalImageUrl(url)
+        val imageObj = JSONObject().apply {
+            put("type", "external")
+            put("external", JSONObject().put("url", cleanUrl))
+            val cleanCap = caption.trim()
+            if (cleanCap.isNotEmpty() && !cleanCap.equals("image", ignoreCase = true) && !cleanCap.equals("img", ignoreCase = true)) {
+                put("caption", richTextArray(cleanCap))
+            }
+        }
+        return JSONObject().apply {
+            put("object", "block")
+            put("type", "image")
+            put("image", imageObj)
+        }
+    }
+
+    /**
+     * 0.38.9：解析行内或独占一行的 Markdown 图床链接 / HTML <img> / 裸图片链接，
+     * 转换为 Notion 原生 external image block，其余文本保留为 paragraph block。
+     */
+    private fun parseLineWithImages(line: String): List<JSONObject> {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (BARE_IMAGE_URL_REGEX.matches(trimmed)) {
+            return listOf(imageBlock(trimmed))
+        }
+
+        data class ImgHit(val start: Int, val end: Int, val url: String, val alt: String)
+        val hits = mutableListOf<ImgHit>()
+        MD_LINKED_IMAGE_REGEX.findAll(trimmed).forEach { m ->
+            hits += ImgHit(m.range.first, m.range.last + 1, m.groupValues[2], m.groupValues[1])
+        }
+        MD_IMAGE_REGEX.findAll(trimmed).forEach { m ->
+            val overlap = hits.any { m.range.first < it.end && (m.range.last + 1) > it.start }
+            if (!overlap) {
+                hits += ImgHit(m.range.first, m.range.last + 1, m.groupValues[2], m.groupValues[1])
+            }
+        }
+        HTML_IMG_REGEX.findAll(trimmed).forEach { m ->
+            val overlap = hits.any { m.range.first < it.end && (m.range.last + 1) > it.start }
+            if (!overlap) {
+                val alt = HTML_ALT_REGEX.find(m.value)?.groupValues?.getOrNull(1).orEmpty()
+                hits += ImgHit(m.range.first, m.range.last + 1, m.groupValues[1], alt)
+            }
+        }
+
+        if (hits.isEmpty()) {
+            return trimmed.chunked(1850).map { simpleTextBlock("paragraph", it) }
+        }
+
+        hits.sortBy { it.start }
+        val out = mutableListOf<JSONObject>()
+        var cursor = 0
+        for (hit in hits) {
+            if (hit.start > cursor) {
+                val before = trimmed.substring(cursor, hit.start).trim()
+                if (before.isNotEmpty()) {
+                    before.chunked(1850).forEach { out += simpleTextBlock("paragraph", it) }
+                }
+            }
+            out += imageBlock(hit.url, hit.alt)
+            cursor = hit.end
+        }
+        if (cursor < trimmed.length) {
+            val after = trimmed.substring(cursor).trim()
+            if (after.isNotEmpty()) {
+                after.chunked(1850).forEach { out += simpleTextBlock("paragraph", it) }
+            }
+        }
+        return out
     }
 
     private fun simpleTextBlock(type: String, text: String): JSONObject = JSONObject().apply {

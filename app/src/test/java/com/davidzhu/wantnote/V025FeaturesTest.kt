@@ -742,4 +742,71 @@ class V025FeaturesTest {
         assertEquals(1, oRestored.cachedFolders.size)
         assertEquals(1, oRestored.rules.size)
     }
+
+    @Test
+    fun v0389_notionConvertsImageHostMarkdownAndHtmlToNativeImageBlocks() {
+        val md = """
+            开篇文字
+            ![封面图](https://cdn.example.com/pic/cover.png)
+            前文 ![](https://img.example.com/a.jpg) 后文
+            <img src="https://img.example.com/html-pic.webp" alt="插图" />
+            https://img.example.com/bare.jpeg?v=1
+        """.trimIndent()
+        val blocks = com.davidzhu.wantnote.sync.NotionSyncService.markdownToNotionBlocks(md)
+        val types = blocks.map { it.getString("type") }
+        assertEquals(
+            listOf("paragraph", "image", "paragraph", "image", "paragraph", "image", "image"),
+            types,
+        )
+        assertEquals(
+            "https://cdn.example.com/pic/cover.png",
+            blocks[1].getJSONObject("image").getJSONObject("external").getString("url"),
+        )
+        assertEquals(
+            "封面图",
+            blocks[1].getJSONObject("image").getJSONArray("caption").getJSONObject(0).getJSONObject("text").getString("content"),
+        )
+        assertEquals(
+            "https://img.example.com/html-pic.webp",
+            blocks[5].getJSONObject("image").getJSONObject("external").getString("url"),
+        )
+        assertEquals(
+            "https://img.example.com/bare.jpeg?v=1",
+            blocks[6].getJSONObject("image").getJSONObject("external").getString("url"),
+        )
+    }
+
+    @Test
+    fun v0389_siyuanBaseUrlAndDocPathAndConfigRoundTrip() {
+        assertEquals("http://192.168.3.106:6806", com.davidzhu.wantnote.sync.SiyuanSyncService.buildBaseUrl("192.168.3.106", "6806"))
+        assertEquals("https://siyuan.demo.com", com.davidzhu.wantnote.sync.SiyuanSyncService.buildBaseUrl("https://siyuan.demo.com", ""))
+        assertEquals("http://192.168.3.106:6806", com.davidzhu.wantnote.sync.SiyuanSyncService.buildBaseUrl("http://192.168.3.106:6806/", "6806"))
+
+        assertEquals("/书摘批量导出/读书笔记", com.davidzhu.wantnote.sync.SiyuanSyncService.buildDocPath("书摘批量导出", "读书笔记", "id1"))
+        assertEquals("/无子路径", com.davidzhu.wantnote.sync.SiyuanSyncService.buildDocPath("", "无子路径", "id1"))
+
+        val ts = com.davidzhu.wantnote.sync.SiyuanSyncService.parseSiyuanTimestamp("20261208205243")
+        assertTrue(ts > 0L)
+
+        val nbJson = org.json.JSONObject("""{"notebooks":[{"id":"nb1","name":"日常","closed":false},{"id":"nb2","name":"归档","closed":true}]}""")
+        val nbs = com.davidzhu.wantnote.sync.SiyuanSyncService.parseNotebooks(nbJson)
+        assertEquals(1, nbs.size)
+        assertEquals("日常", nbs[0].name)
+
+        val cfg = com.davidzhu.wantnote.sync.SiyuanConfig(
+            host = "192.168.3.106",
+            port = "6806",
+            apiToken = "tok123",
+            subNotebookPath = "书摘批量导出",
+            cachedNotebooks = nbs,
+        )
+        val restored = com.davidzhu.wantnote.sync.SiyuanConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.SiyuanConfigStore.toMetaJson(cfg),
+            "tok123",
+        )
+        assertEquals("192.168.3.106", restored.host)
+        assertEquals("6806", restored.port)
+        assertEquals("书摘批量导出", restored.subNotebookPath)
+        assertEquals(1, restored.cachedNotebooks.size)
+    }
 }

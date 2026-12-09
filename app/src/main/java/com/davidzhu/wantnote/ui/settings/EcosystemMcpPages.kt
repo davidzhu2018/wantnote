@@ -76,6 +76,8 @@ private enum class EcosystemPage(val title: String) {
     XINZHI("新枝"),
     NOTION("Notion"),
     OBSIDIAN("Obsidian"),
+    ATOMD("Atomd"),
+    SIYUAN("思源笔记"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -108,6 +110,17 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
         EcosystemPage.MENU -> {
             val titleStyle = MiuixTheme.textStyles.body1
             val descSizeSp = (titleStyle.fontSize.value - 2f).coerceAtLeast(11f).sp
+            val ecoCtx = LocalContext.current
+            val waCfg by com.davidzhu.wantnote.sync.WriteathonConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val yqCfg by com.davidzhu.wantnote.sync.YuqueConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val gnCfg by com.davidzhu.wantnote.sync.GetNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val xzCfg by com.davidzhu.wantnote.sync.XinzhiConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val obCfg by com.davidzhu.wantnote.sync.ObsidianConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val atCfg by com.davidzhu.wantnote.sync.AtomdConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val syCfg by com.davidzhu.wantnote.sync.SiyuanConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -115,10 +128,19 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "连接第三方笔记与阅读生态，支持单向拉取与快捷发送。",
+                    text = "连接第三方笔记与阅读生态，按双向同步与单向同步分组管理。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 12.dp),
+                )
+
+                // ================= 分组一：双向同步 =================
+                Text(
+                    text = "双向同步",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
                 )
                 Column(
                     modifier = Modifier
@@ -136,57 +158,6 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     EcosystemMenuRow(
-                        title = "Flomo",
-                        subtitle = if (settings.flomoWebhookUrl.isNotBlank()) {
-                            "已配置 Flomo API URL，可在主页长按或批量发送到 Flomo"
-                        } else {
-                            "配置 Flomo API URL，支持将笔记发送到 Flomo"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.FLOMO },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Readwise",
-                        subtitle = if (settings.readwiseToken.isNotBlank()) {
-                            "已配置 Token · 支持按类别同步到不同卡片盒（单向）"
-                        } else {
-                            "单向同步 Readwise 高亮与摘录，支持按类别归入不同卡片盒"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.READWISE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "微信读书",
-                        subtitle = if (settings.wereadApiKey.isNotBlank()) {
-                            "已配置 API Key · 支持同步划线与高亮到指定卡片盒（单向）"
-                        } else {
-                            "输入微信读书 API Key，单向同步划线与高亮到指定卡片盒"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.WEREAD },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val ecoCtx = LocalContext.current
-                    val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
-                    EcosystemMenuRow(
-                        title = "inBox 笔记",
-                        subtitle = if (inboxCfg.isConfigured()) {
-                            "已配置 API · 支持在主页卡片长按一键发送到 inBox 笔记"
-                        } else {
-                            "配置 inBox 笔记专属 API 地址，支持卡片一键发送到 inBox"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.INBOX },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val waCfg by com.davidzhu.wantnote.sync.WriteathonConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
-                    EcosystemMenuRow(
                         title = "写拉松 Writeathon",
                         subtitle = if (waCfg.isConfigured()) {
                             "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步与卡片发送"
@@ -198,7 +169,6 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.WRITEATHON },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val yqCfg by com.davidzhu.wantnote.sync.YuqueConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
                     EcosystemMenuRow(
                         title = "语雀",
                         subtitle = if (yqCfg.isConfigured()) {
@@ -211,7 +181,6 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.YUQUE },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val gnCfg by com.davidzhu.wantnote.sync.GetNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
                     EcosystemMenuRow(
                         title = "得到大脑（Get 笔记）",
                         subtitle = if (gnCfg.isConfigured()) {
@@ -224,7 +193,6 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.GET_NOTE },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val xzCfg by com.davidzhu.wantnote.sync.XinzhiConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
                     EcosystemMenuRow(
                         title = "新枝",
                         subtitle = if (xzCfg.isConfigured()) {
@@ -237,7 +205,60 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.XINZHI },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "Obsidian",
+                        subtitle = if (obCfg.isConfigured()) {
+                            "已关联「${obCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${obCfg.rules.size} 条"
+                        } else {
+                            "选择手机本地 Obsidian 仓库目录，支持自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.OBSIDIAN },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "Atomd",
+                        subtitle = if (atCfg.isConfigured()) {
+                            "已关联「${atCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${atCfg.rules.size} 条"
+                        } else {
+                            "选择手机本地 Atomd 仓库目录，支持自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.ATOMD },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "思源笔记",
+                        subtitle = if (syCfg.isConfigured()) {
+                            "已连接 ${syCfg.host}:${syCfg.port} · 笔记本 ${syCfg.cachedNotebooks.size} 个 · 同步规则 ${syCfg.rules.size} 条"
+                        } else {
+                            "配置网络地址、端口（6806）与 API token，支持双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.SIYUAN },
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // ================= 分组二：单向同步 =================
+                Text(
+                    text = "单向同步",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                ) {
                     EcosystemMenuRow(
                         title = "Notion",
                         subtitle = if (ntCfg.isConfigured()) {
@@ -250,19 +271,55 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         onClick = { page = EcosystemPage.NOTION },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    val obCfg by com.davidzhu.wantnote.sync.ObsidianConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
                     EcosystemMenuRow(
-                        title = "Obsidian",
-                        subtitle = if (obCfg.isConfigured()) {
-                            "已关联「${obCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${obCfg.rules.size} 条"
+                        title = "Flomo",
+                        subtitle = if (settings.flomoWebhookUrl.isNotBlank()) {
+                            "已配置 Flomo API URL，可在主页长按或批量发送到 Flomo"
                         } else {
-                            "选择手机本地 Obsidian 仓库目录，支持自定义双向同步规则"
+                            "配置 Flomo API URL，支持将笔记单向发送到 Flomo"
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.OBSIDIAN },
+                        onClick = { page = EcosystemPage.FLOMO },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "Readwise",
+                        subtitle = if (settings.readwiseToken.isNotBlank()) {
+                            "已配置 Token · 支持按类别单向拉取到不同卡片盒"
+                        } else {
+                            "单向同步 Readwise 高亮与摘录，支持按类别归入不同卡片盒"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.READWISE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "微信读书",
+                        subtitle = if (settings.wereadApiKey.isNotBlank()) {
+                            "已配置 API Key · 支持单向同步划线与高亮到指定卡片盒"
+                        } else {
+                            "输入微信读书 API Key，单向同步划线与高亮到指定卡片盒"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.WEREAD },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "inBox 笔记",
+                        subtitle = if (inboxCfg.isConfigured()) {
+                            "已配置 API · 支持在主页卡片长按一键发送到 inBox 笔记"
+                        } else {
+                            "配置 inBox 笔记专属 API 地址，支持卡片一键发送到 inBox"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.INBOX },
                     )
                 }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
 
@@ -340,6 +397,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "Obsidian", onBack = { page = EcosystemPage.MENU })
                 ObsidianSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.ATOMD -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Atomd", onBack = { page = EcosystemPage.MENU })
+                AtomdSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.SIYUAN -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "思源笔记", onBack = { page = EcosystemPage.MENU })
+                SiyuanSyncSubPage(snackbar = snackbar)
             }
         }
     }

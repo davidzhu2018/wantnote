@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.9",
+            date = "2026-12-08",
+            items = listOf(
+                "修复 Notion 同步中的图床图片链接无法渲染问题：自动将 Markdown 图片、HTML <img> 及裸图床链接转换为 Notion 原生 external image 图片块，支持图注与行内图文混排。",
+                "生态互联新增「Atomd」本地仓库双向同步：采用与 Obsidian 相同的本地目录授权与 YAML Frontmatter 方案，支持子目录扫描与自定义双向同步规则。",
+                "生态互联新增「思源笔记」双向同步：支持配置网络地址、端口号（默认 6806）、API token 及可选子笔记本路径，支持拉取笔记本、手动拉取与自定义双向同步规则。",
+                "生态互联主页重新分组为「双向同步」与「单向同步」两个清晰分组，查找与配置更直观。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.8",
             date = "2026-12-08",
             items = listOf(
