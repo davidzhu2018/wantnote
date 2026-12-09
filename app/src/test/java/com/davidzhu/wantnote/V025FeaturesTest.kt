@@ -866,4 +866,43 @@ class V025FeaturesTest {
         assertTrue("flomo:n1:1000" in restored.pushedExternalKeys)
         assertEquals(123456L, restored.lastSyncAt)
     }
+
+    @Test
+    fun v0400_sentinelNormalizationAndBridgeAutoCleanupFlag() {
+        // 1. 闪念贝壳：UNFILED / __UNFILED__ / __ALL__ / DEFAULT 均不得作为 folder_id 传入
+        val isUnfiled = com.davidzhu.wantnote.sync.IdeashellSyncService.buildNoteCreateArgs("测试", "正文", "UNFILED", emptyList())
+        assertTrue(!isUnfiled.has("folder_id"))
+        val isSentinel = com.davidzhu.wantnote.sync.IdeashellSyncService.buildNoteCreateArgs("测试", "正文", com.davidzhu.wantnote.sync.IdeashellSyncService.UNFILED_SENTINEL, emptyList())
+        assertTrue(!isSentinel.has("folder_id"))
+        val isReal = com.davidzhu.wantnote.sync.IdeashellSyncService.buildNoteCreateArgs("测试", "正文", "folder_abc123", emptyList())
+        assertEquals("folder_abc123", isReal.optString("folder_id"))
+
+        // 2. 腾讯 IMA：DEFAULT / __ALL__ / ALL 均不得作为 folder_id 传入
+        val imaDefault = com.davidzhu.wantnote.sync.ImaSyncService.buildImportDocPayload("测试", "正文", "DEFAULT", emptyList())
+        assertTrue(!imaDefault.has("folder_id"))
+        val imaAll = com.davidzhu.wantnote.sync.ImaSyncService.buildImportDocPayload("测试", "正文", com.davidzhu.wantnote.sync.ImaSyncService.ALL_NOTES_SENTINEL, emptyList())
+        assertTrue(!imaAll.has("folder_id"))
+        val imaReal = com.davidzhu.wantnote.sync.ImaSyncService.buildImportDocPayload("测试", "正文", "nb_987", emptyList())
+        assertEquals("nb_987", imaReal.optString("folder_id"))
+
+        // 3. 桥接空间哨兵规范化 + autoCleanupHubBox 默认勾选与持久化
+        assertEquals(
+            com.davidzhu.wantnote.sync.GetNoteConfig.ALL_NOTES_TOPIC_ID,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.GET_NOTE, "ALL"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.ImaSyncService.ALL_NOTES_SENTINEL,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.IMA, "DEFAULT"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.IdeashellSyncService.UNFILED_SENTINEL,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.IDEASHELL, "UNFILED"),
+        )
+
+        val defaultRule = com.davidzhu.wantnote.sync.BridgeRule()
+        assertTrue(defaultRule.autoCleanupHubBox)
+        val keepRule = defaultRule.copy(autoCleanupHubBox = false)
+        val restored = com.davidzhu.wantnote.sync.BridgeRule.fromJsonObj(keepRule.toJsonObj())!!
+        assertEquals(false, restored.autoCleanupHubBox)
+    }
 }

@@ -340,9 +340,15 @@ object ImaSyncService {
             .put("content", content)
     }
 
-    private fun normalizeFolderId(folderId: String?): String {
+    internal fun normalizeFolderId(folderId: String?): String {
         val raw = folderId?.trim().orEmpty()
-        return if (raw.isEmpty() || raw == ALL_NOTES_SENTINEL) "" else raw
+        return if (
+            raw.isEmpty() ||
+            raw.equals(ALL_NOTES_SENTINEL, ignoreCase = true) ||
+            raw.equals("ALL", ignoreCase = true) ||
+            raw.equals("DEFAULT", ignoreCase = true) ||
+            raw.equals("__DEFAULT__", ignoreCase = true)
+        ) "" else raw
     }
 
     internal fun contentHash(title: String, body: String): String {
@@ -786,7 +792,7 @@ object ImaSyncService {
             val cfg = ImaConfigStore.load(context)
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 腾讯 IMA」中配置 Client ID 与 API Key" }
 
-            val spaceKey = folderId.trim().ifBlank { "DEFAULT" }
+            val spaceKey = normalizeFolderId(folderId).ifBlank { ALL_NOTES_SENTINEL }
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = contentMarkdown.ifBlank { note.body }.trim()
             val lHash = contentHash(title, md)

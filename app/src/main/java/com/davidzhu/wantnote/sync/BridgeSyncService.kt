@@ -5,6 +5,7 @@ import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.NoteBox
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.NoteTabCompanions
+import com.davidzhu.wantnote.data.SearchText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,13 +17,14 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * 0.39.3：生态互联「桥接互联」——支持任意 A 平台与 B 平台通过想记中转卡片盒实现单向或双向互通。
+ * 0.39.3 / 0.40.0：生态互联「桥接互联」——支持任意 A 平台与 B 平台通过想记中转卡片盒实现单向或双向互通。
  *
  * 工作原理：
- * - 单向 A → B：先从 A 平台拉取到中转卡片盒（自动去重），再将中转卡片盒推送至 B 平台（自动去重）。
- * - 单向 B → A：先从 B 平台拉取到中转卡片盒，再推送至 A 平台。
- * - 双向 A ↔ B：先拉取 A → 中转盒、再拉取 B → 中转盒，最后分别推送 中转盒 → B 与 中转盒 → A，
- *   全链路复用各平台 [SyncDeduplicator] 与映射表，避免重复导入或回环写入。
+ * - 单向 A → B：从 A 平台拉取到中转卡片盒（若 A 平台笔记已同步在想记其他卡片盒中，也会自动补全至中转盒），
+ *   再将中转卡片盒推送至 B 平台（全链路自动去重）。
+ * - 单向 B → A：从 B 平台拉取并补全到中转卡片盒，再推送至 A 平台。
+ * - 双向 A ↔ B：先拉取 A 与 B 到中转盒，再分别推送至 B 与 A。
+ * - 支持「同步完自动删除中转卡片盒及盒内笔记」（默认开启），清理时同步修剪临时映射避免影响下次去重。
  */
 enum class BridgePlatform(
     val id: String,
@@ -76,6 +78,7 @@ data class BridgeRule(
     val bridgeBoxId: String = "",
     val bridgeBoxName: String = "",
     val tagFilter: String = "",
+    val autoCleanupHubBox: Boolean = true,
     val enabled: Boolean = true,
     val lastRunAt: Long = 0L,
     val lastStatus: String = "",
@@ -97,6 +100,7 @@ data class BridgeRule(
         put("bridgeBoxId", bridgeBoxId)
         put("bridgeBoxName", bridgeBoxName)
         put("tagFilter", tagFilter)
+        put("autoCleanupHubBox", autoCleanupHubBox)
         put("enabled", enabled)
         put("lastRunAt", lastRunAt)
         put("lastStatus", lastStatus)
@@ -120,6 +124,7 @@ data class BridgeRule(
                 bridgeBoxId = o.optString("bridgeBoxId").trim(),
                 bridgeBoxName = o.optString("bridgeBoxName").trim(),
                 tagFilter = o.optString("tagFilter").trim(),
+                autoCleanupHubBox = o.optBoolean("autoCleanupHubBox", true),
                 enabled = o.optBoolean("enabled", true),
                 lastRunAt = o.optLong("lastRunAt", 0L),
                 lastStatus = o.optString("lastStatus").trim(),
@@ -201,26 +206,65 @@ data class BridgeRunReport(
     val pushedToA: Int = 0,
     val pushedToB: Int = 0,
     val skipped: Int = 0,
+    val cleanedUpHubBox: Boolean = false,
 ) {
     fun summary(platformA: String, platformB: String): String = buildString {
         append("桥接完成：")
         val parts = mutableListOf<String>()
-        if (pulledFromA > 0) parts += "从 $platformA 拉取 $pulledFromA"
-        if (pulledFromB > 0) parts += "从 $platformB 拉取 $pulledFromB"
+        if (pulledFromA > 0) parts += "从 $platformA 同步 $pulledFromA"
+        if (pulledFromB > 0) parts += "从 $platformB 同步 $pulledFromB"
         if (pushedToB > 0) parts += "推送至 $platformB $pushedToB"
         if (pushedToA > 0) parts += "推送至 $platformA $pushedToA"
         if (parts.isEmpty()) append("无新增变更") else append(parts.joinToString("，"))
         if (skipped > 0) append("（跳过 $skipped）")
+        if (cleanedUpHubBox) append(" · 已自动清理中转盒")
     }
 }
 
 object BridgeSyncService {
 
     /**
+     * 将各平台的空间 ID 规范化为该平台 sync service 期望的标准哨兵值，兼容旧版保存的 "ALL"/"DEFAULT"/"UNFILED"。
+     */
+    internal fun normalizeSpaceId(platform: BridgePlatform, rawSpaceId: String): String {
+        val raw = rawSpaceId.trim()
+        return when (platform) {
+            BridgePlatform.GET_NOTE ->
+                if (raw.isBlank() || raw.equals("ALL", ignoreCase = true) || raw.equals("__ALL__", ignoreCase = true) || raw.equals("DEFAULT", ignoreCase = true)) {
+                    GetNoteConfig.ALL_NOTES_TOPIC_ID
+                } else raw
+            BridgePlatform.XINZHI ->
+                if (raw.isBlank() || raw.equals("ALL", ignoreCase = true) || raw.equals("__ALL__", ignoreCase = true) || raw.equals("DEFAULT", ignoreCase = true)) {
+                    XinzhiSyncService.DEFAULT_CONTAINER_SENTINEL
+                } else raw
+            BridgePlatform.OBSIDIAN -> raw.ifBlank { ObsidianSyncService.ROOT_FOLDER_SENTINEL }
+            BridgePlatform.ATOMD -> raw.ifBlank { AtomdSyncService.ROOT_FOLDER_SENTINEL }
+            BridgePlatform.IMA ->
+                if (raw.isBlank() || raw.equals("DEFAULT", ignoreCase = true) || raw.equals("__DEFAULT__", ignoreCase = true) || raw.equals("ALL", ignoreCase = true)) {
+                    ImaSyncService.ALL_NOTES_SENTINEL
+                } else raw
+            BridgePlatform.YINXIANG ->
+                if (raw.isBlank() || raw.equals("DEFAULT", ignoreCase = true) || raw.equals("__DEFAULT__", ignoreCase = true) || raw.equals("ALL", ignoreCase = true)) {
+                    YinxiangSyncService.ALL_NOTEBOOKS_SENTINEL
+                } else raw
+            BridgePlatform.IDEASHELL -> when {
+                raw.isBlank() || raw.equals("ALL", ignoreCase = true) || raw.equals("DEFAULT", ignoreCase = true) ->
+                    IdeashellSyncService.ALL_NOTES_SENTINEL
+                raw.equals("UNFILED", ignoreCase = true) ->
+                    IdeashellSyncService.UNFILED_SENTINEL
+                else -> raw
+            }
+            else -> raw
+        }
+    }
+
+    /**
      * 校验桥接规则的方向与平台读写能力是否兼容，返回 null 表示合法，否则返回中文错误提示。
      */
     fun validateRule(rule: BridgeRule): String? {
-        if (rule.platformA == rule.platformB && rule.spaceAId == rule.spaceBId) {
+        val normA = normalizeSpaceId(rule.platformA, rule.spaceAId)
+        val normB = normalizeSpaceId(rule.platformB, rule.spaceBId)
+        if (rule.platformA == rule.platformB && normA == normB) {
             return "A 平台与 B 平台不能指向完全相同的空间"
         }
         return when (rule.direction) {
@@ -265,12 +309,19 @@ object BridgeSyncService {
     }
 
     /**
-     * 读取某平台当前缓存的可选空间列表 (spaceId to displayName)。
+     * 读取某平台当前缓存的可选空间列表 (spaceId to displayName)，统一使用各服务标准哨兵值。
      */
     fun getCachedSpaces(context: Context, platform: BridgePlatform): List<Pair<String, String>> = when (platform) {
         BridgePlatform.YUQUE -> YuqueConfigStore.load(context).cachedRepos.map { it.id to it.name }
-        BridgePlatform.GET_NOTE -> listOf("ALL" to "全部笔记") + GetNoteConfigStore.load(context).cachedTopics.map { it.topicId to it.name }
-        BridgePlatform.XINZHI -> listOf("ALL" to "全部笔记 / 暂存箱") + XinzhiConfigStore.load(context).cachedContainers.map { it.id to it.title }
+        BridgePlatform.GET_NOTE -> {
+            val topics = GetNoteConfigStore.load(context).cachedTopics
+                .filterNot { it.topicId == GetNoteConfig.ALL_NOTES_TOPIC_ID }
+                .map { it.topicId to it.name }
+            listOf(GetNoteConfig.ALL_NOTES_TOPIC_ID to "全部笔记") + topics
+        }
+        BridgePlatform.XINZHI ->
+            listOf(XinzhiSyncService.DEFAULT_CONTAINER_SENTINEL to "全部笔记 / 暂存箱") +
+                XinzhiConfigStore.load(context).cachedContainers.map { it.id to it.title }
         BridgePlatform.OBSIDIAN -> {
             val list = ObsidianConfigStore.load(context).cachedFolders.map { it.relativePath to it.displayName }
             if (list.any { it.first == ObsidianSyncService.ROOT_FOLDER_SENTINEL }) list
@@ -282,9 +333,17 @@ object BridgeSyncService {
             else listOf(AtomdSyncService.ROOT_FOLDER_SENTINEL to "仓库根目录") + list
         }
         BridgePlatform.SIYUAN -> SiyuanConfigStore.load(context).cachedNotebooks.filterNot { it.closed }.map { it.id to it.name }
-        BridgePlatform.IMA -> listOf("DEFAULT" to "默认笔记本") + ImaConfigStore.load(context).cachedNotebooks.map { it.folderId to it.name }
-        BridgePlatform.YINXIANG -> listOf("DEFAULT" to "默认笔记本") + YinxiangConfigStore.load(context).cachedNotebooks.map { it.guid to it.name }
-        BridgePlatform.IDEASHELL -> listOf("UNFILED" to "未归档（默认）") + IdeashellConfigStore.load(context).cachedFolders.map { it.folderId to it.name }
+        BridgePlatform.IMA ->
+            listOf(ImaSyncService.ALL_NOTES_SENTINEL to "默认笔记本（全部）") +
+                ImaConfigStore.load(context).cachedNotebooks.map { it.folderId to it.name }
+        BridgePlatform.YINXIANG ->
+            listOf(YinxiangSyncService.ALL_NOTEBOOKS_SENTINEL to "默认笔记本（全部）") +
+                YinxiangConfigStore.load(context).cachedNotebooks.map { it.guid to it.name }
+        BridgePlatform.IDEASHELL ->
+            listOf(
+                IdeashellSyncService.ALL_NOTES_SENTINEL to "全部笔记",
+                IdeashellSyncService.UNFILED_SENTINEL to "未归档（默认）",
+            ) + IdeashellConfigStore.load(context).cachedFolders.map { it.folderId to it.name }
         BridgePlatform.NOTION -> listOf("NOTION_ROOT" to "Notion 总页面（按卡片盒分库）")
         BridgePlatform.FLOMO -> listOf("FLOMO_WEBHOOK" to "Flomo API 通道")
         BridgePlatform.INBOX -> listOf("INBOX_API" to "inBox 笔记 API 通道")
@@ -311,6 +370,9 @@ object BridgeSyncService {
                 "请先在生态互联中完成「${rule.platformB.displayName}」的配置"
             }
 
+            val spaceAId = normalizeSpaceId(rule.platformA, rule.spaceAId)
+            val spaceBId = normalizeSpaceId(rule.platformB, rule.spaceBId)
+
             onProgress(0.05f, "正在准备桥接中转卡片盒…")
             val hubBox = ensureBridgeHubBox(repository, rule)
             val cfg = BridgeConfigStore.load(context)
@@ -324,66 +386,76 @@ object BridgeSyncService {
 
             when (rule.direction) {
                 BridgeDirection.A_TO_B -> {
-                    onProgress(0.15f, "步骤 1/2：从 ${rule.platformA.displayName} 拉取到中转盒「${hubBox.name}」…")
-                    val r1 = pullFromPlatform(context, repository, settings, rule.platformA, rule.spaceAId, rule.spaceAName, hubBox, rule.tagFilter) { p, m ->
-                        onProgress(0.15f + p * 0.40f, m)
+                    onProgress(0.12f, "步骤 1/2：从 ${rule.platformA.displayName} 拉取到中转盒「${hubBox.name}」…")
+                    val r1 = pullFromPlatform(context, repository, settings, rule.platformA, spaceAId, rule.spaceAName, hubBox, rule.tagFilter) { p, m ->
+                        onProgress(0.12f + p * 0.36f, m)
                     }
-                    pulledA += r1.pulledNew + r1.pulledUpdated
-                    skipped += r1.skipped
+                    val stagedA = stageMappedNotesToHubBox(context, repository, rule.platformA, spaceAId, hubBox, rule.tagFilter)
+                    pulledA += r1.pulledNew + r1.pulledUpdated + stagedA
+                    skipped += (r1.skipped - stagedA).coerceAtLeast(0)
 
-                    onProgress(0.58f, "步骤 2/2：从中转盒「${hubBox.name}」推送至 ${rule.platformB.displayName}…")
-                    val r2 = pushToPlatform(context, repository, settings, rule.platformB, rule.spaceBId, rule.spaceBName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
-                        onProgress(0.58f + p * 0.38f, m)
+                    onProgress(0.54f, "步骤 2/2：从中转盒「${hubBox.name}」推送至 ${rule.platformB.displayName}…")
+                    val r2 = pushToPlatform(context, repository, settings, rule.platformB, spaceBId, rule.spaceBName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
+                        onProgress(0.54f + p * 0.38f, m)
                     }
                     pushedB += r2.pushedNew + r2.pushedUpdated
                     skipped += r2.skipped
                 }
 
                 BridgeDirection.B_TO_A -> {
-                    onProgress(0.15f, "步骤 1/2：从 ${rule.platformB.displayName} 拉取到中转盒「${hubBox.name}」…")
-                    val r1 = pullFromPlatform(context, repository, settings, rule.platformB, rule.spaceBId, rule.spaceBName, hubBox, rule.tagFilter) { p, m ->
-                        onProgress(0.15f + p * 0.40f, m)
+                    onProgress(0.12f, "步骤 1/2：从 ${rule.platformB.displayName} 拉取到中转盒「${hubBox.name}」…")
+                    val r1 = pullFromPlatform(context, repository, settings, rule.platformB, spaceBId, rule.spaceBName, hubBox, rule.tagFilter) { p, m ->
+                        onProgress(0.12f + p * 0.36f, m)
                     }
-                    pulledB += r1.pulledNew + r1.pulledUpdated
-                    skipped += r1.skipped
+                    val stagedB = stageMappedNotesToHubBox(context, repository, rule.platformB, spaceBId, hubBox, rule.tagFilter)
+                    pulledB += r1.pulledNew + r1.pulledUpdated + stagedB
+                    skipped += (r1.skipped - stagedB).coerceAtLeast(0)
 
-                    onProgress(0.58f, "步骤 2/2：从中转盒「${hubBox.name}」推送至 ${rule.platformA.displayName}…")
-                    val r2 = pushToPlatform(context, repository, settings, rule.platformA, rule.spaceAId, rule.spaceAName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
-                        onProgress(0.58f + p * 0.38f, m)
+                    onProgress(0.54f, "步骤 2/2：从中转盒「${hubBox.name}」推送至 ${rule.platformA.displayName}…")
+                    val r2 = pushToPlatform(context, repository, settings, rule.platformA, spaceAId, rule.spaceAName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
+                        onProgress(0.54f + p * 0.38f, m)
                     }
                     pushedA += r2.pushedNew + r2.pushedUpdated
                     skipped += r2.skipped
                 }
 
                 BridgeDirection.BIDIRECTIONAL -> {
-                    onProgress(0.10f, "步骤 1/4：从 ${rule.platformA.displayName} 拉取…")
-                    val rA = pullFromPlatform(context, repository, settings, rule.platformA, rule.spaceAId, rule.spaceAName, hubBox, rule.tagFilter) { p, m ->
-                        onProgress(0.10f + p * 0.22f, m)
+                    onProgress(0.08f, "步骤 1/4：从 ${rule.platformA.displayName} 拉取…")
+                    val rA = pullFromPlatform(context, repository, settings, rule.platformA, spaceAId, rule.spaceAName, hubBox, rule.tagFilter) { p, m ->
+                        onProgress(0.08f + p * 0.20f, m)
                     }
-                    pulledA += rA.pulledNew + rA.pulledUpdated
-                    skipped += rA.skipped
+                    val stagedA = stageMappedNotesToHubBox(context, repository, rule.platformA, spaceAId, hubBox, rule.tagFilter)
+                    pulledA += rA.pulledNew + rA.pulledUpdated + stagedA
+                    skipped += (rA.skipped - stagedA).coerceAtLeast(0)
 
-                    onProgress(0.34f, "步骤 2/4：从 ${rule.platformB.displayName} 拉取…")
-                    val rB = pullFromPlatform(context, repository, settings, rule.platformB, rule.spaceBId, rule.spaceBName, hubBox, rule.tagFilter) { p, m ->
-                        onProgress(0.34f + p * 0.22f, m)
+                    onProgress(0.30f, "步骤 2/4：从 ${rule.platformB.displayName} 拉取…")
+                    val rB = pullFromPlatform(context, repository, settings, rule.platformB, spaceBId, rule.spaceBName, hubBox, rule.tagFilter) { p, m ->
+                        onProgress(0.30f + p * 0.20f, m)
                     }
-                    pulledB += rB.pulledNew + rB.pulledUpdated
-                    skipped += rB.skipped
+                    val stagedB = stageMappedNotesToHubBox(context, repository, rule.platformB, spaceBId, hubBox, rule.tagFilter)
+                    pulledB += rB.pulledNew + rB.pulledUpdated + stagedB
+                    skipped += (rB.skipped - stagedB).coerceAtLeast(0)
 
-                    onProgress(0.58f, "步骤 3/4：推送至 ${rule.platformB.displayName}…")
-                    val pB = pushToPlatform(context, repository, settings, rule.platformB, rule.spaceBId, rule.spaceBName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
-                        onProgress(0.58f + p * 0.19f, m)
+                    onProgress(0.54f, "步骤 3/4：推送至 ${rule.platformB.displayName}…")
+                    val pB = pushToPlatform(context, repository, settings, rule.platformB, spaceBId, rule.spaceBName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
+                        onProgress(0.54f + p * 0.18f, m)
                     }
                     pushedB += pB.pushedNew + pB.pushedUpdated
                     skipped += pB.skipped
 
-                    onProgress(0.79f, "步骤 4/4：推送至 ${rule.platformA.displayName}…")
-                    val pA = pushToPlatform(context, repository, settings, rule.platformA, rule.spaceAId, rule.spaceAName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
-                        onProgress(0.79f + p * 0.19f, m)
+                    onProgress(0.74f, "步骤 4/4：推送至 ${rule.platformA.displayName}…")
+                    val pA = pushToPlatform(context, repository, settings, rule.platformA, spaceAId, rule.spaceAName, hubBox, rule.tagFilter, pushedKeys) { p, m ->
+                        onProgress(0.74f + p * 0.18f, m)
                     }
                     pushedA += pA.pushedNew + pA.pushedUpdated
                     skipped += pA.skipped
                 }
+            }
+
+            var cleanedUp = false
+            if (rule.autoCleanupHubBox) {
+                onProgress(0.95f, "正在自动清理中转卡片盒「${hubBox.name}」及盒内临时笔记…")
+                cleanedUp = cleanupHubBox(context, repository, hubBox, rule.platformA, rule.platformB)
             }
 
             val report = BridgeRunReport(
@@ -392,6 +464,7 @@ object BridgeSyncService {
                 pushedToA = pushedA,
                 pushedToB = pushedB,
                 skipped = skipped,
+                cleanedUpHubBox = cleanedUp,
             )
             val statusText = report.summary(rule.platformA.displayName, rule.platformB.displayName)
             val latest = BridgeConfigStore.load(context)
@@ -399,8 +472,10 @@ object BridgeSyncService {
             val updatedRules = latest.rules.map { r ->
                 if (r.id == rule.id) {
                     r.copy(
-                        bridgeBoxId = hubBox.id,
-                        bridgeBoxName = hubBox.name,
+                        spaceAId = spaceAId,
+                        spaceBId = spaceBId,
+                        bridgeBoxId = if (cleanedUp) "" else hubBox.id,
+                        bridgeBoxName = if (cleanedUp && r.bridgeBoxId.isBlank()) "" else hubBox.name,
                         lastRunAt = now,
                         lastStatus = statusText,
                     )
@@ -419,13 +494,160 @@ object BridgeSyncService {
         }
     }
 
+    /**
+     * 若源平台的笔记此前已通过普通同步落盘在想记其他卡片盒中，普通 pull 会因映射命中/全局去重而跳过；
+     * 此处将这些已映射笔记的副本补全至中转盒，确保目标平台能完整收到源平台内容。
+     */
+    private suspend fun stageMappedNotesToHubBox(
+        context: Context,
+        repository: NoteRepository,
+        sourcePlatform: BridgePlatform,
+        normalizedSpaceId: String,
+        hubBox: NoteBox,
+        tagFilter: String,
+    ): Int {
+        val mappings = getPlatformMappings(context, sourcePlatform)
+            .filter { normalizeSpaceId(sourcePlatform, it.remoteSpaceId) == normalizedSpaceId }
+        if (mappings.isEmpty()) return 0
+
+        val allNotes = repository.getAllNotes().filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+        val noteById = allNotes.associateBy { it.id }
+        val hubFingerprints = HashSet<String>()
+        allNotes.filter { it.boxId == hubBox.id }.forEach { n ->
+            val md = repository.loadContent(n).ifBlank { n.body }.trim()
+            val title = SearchText.displayTitle(n)
+            hubFingerprints += SyncDeduplicator.fingerprint(title, md)
+        }
+
+        var staged = 0
+        for (m in mappings) {
+            val src = noteById[m.localNoteId] ?: continue
+            if (src.boxId == hubBox.id) continue
+            val tags = repository.getTagsForNote(src.id).map { it.path }
+            if (tagFilter.isNotBlank() && tags.none { it.equals(tagFilter, ignoreCase = true) }) {
+                continue
+            }
+            val md = repository.loadContent(src).ifBlank { src.body }.trim()
+            val title = SearchText.displayTitle(src).ifBlank { "想记笔记" }
+            if (md.isBlank() && src.title.isBlank()) continue
+            val fp = SyncDeduplicator.fingerprint(title, md)
+            if (!hubFingerprints.add(fp)) continue
+
+            val created = repository.createBlank()
+            repository.assignNoteToBox(created.id, hubBox.id)
+            val saved = repository.saveMarkdown(created.id, title, md) ?: created
+            tags.forEach { t -> runCatching { repository.addTagToNote(saved.id, t) } }
+            staged += 1
+        }
+        return staged
+    }
+
+    private fun getPlatformMappings(context: Context, platform: BridgePlatform): List<ExternalNoteMapping> = when (platform) {
+        BridgePlatform.YUQUE -> YuqueConfigStore.load(context).mappings
+        BridgePlatform.GET_NOTE -> GetNoteConfigStore.load(context).mappings
+        BridgePlatform.XINZHI -> XinzhiConfigStore.load(context).mappings
+        BridgePlatform.OBSIDIAN -> ObsidianConfigStore.load(context).mappings
+        BridgePlatform.ATOMD -> AtomdConfigStore.load(context).mappings
+        BridgePlatform.SIYUAN -> SiyuanConfigStore.load(context).mappings
+        BridgePlatform.IMA -> ImaConfigStore.load(context).mappings
+        BridgePlatform.YINXIANG -> YinxiangConfigStore.load(context).mappings
+        BridgePlatform.IDEASHELL -> IdeashellConfigStore.load(context).mappings
+        BridgePlatform.NOTION -> NotionConfigStore.load(context).mappings
+        else -> emptyList()
+    }
+
+    private suspend fun cleanupHubBox(
+        context: Context,
+        repository: NoteRepository,
+        hubBox: NoteBox,
+        platformA: BridgePlatform,
+        platformB: BridgePlatform,
+    ): Boolean {
+        val hubNotes = repository.getAllNotes().filter { it.boxId == hubBox.id }
+        val deletedIds = hubNotes.map { it.id }.toSet()
+        hubNotes.forEach { n ->
+            runCatching { repository.deleteNote(n.id, recordTombstone = false) }
+        }
+        if (deletedIds.isNotEmpty()) {
+            pruneMappingsForDeletedNotes(context, platformA, deletedIds)
+            if (platformB != platformA) {
+                pruneMappingsForDeletedNotes(context, platformB, deletedIds)
+            }
+        }
+        return if (hubBox.id != NoteBox.DEFAULT_ID) {
+            runCatching { repository.deleteBox(hubBox.id) }.getOrDefault(false)
+        } else {
+            deletedIds.isNotEmpty()
+        }
+    }
+
+    private fun pruneMappingsForDeletedNotes(
+        context: Context,
+        platform: BridgePlatform,
+        deletedNoteIds: Set<String>,
+    ) {
+        when (platform) {
+            BridgePlatform.YUQUE -> {
+                val c = YuqueConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) YuqueConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.GET_NOTE -> {
+                val c = GetNoteConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) GetNoteConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.XINZHI -> {
+                val c = XinzhiConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) XinzhiConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.OBSIDIAN -> {
+                val c = ObsidianConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) ObsidianConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.ATOMD -> {
+                val c = AtomdConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) AtomdConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.SIYUAN -> {
+                val c = SiyuanConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) SiyuanConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.IMA -> {
+                val c = ImaConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) ImaConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.YINXIANG -> {
+                val c = YinxiangConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) YinxiangConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.IDEASHELL -> {
+                val c = IdeashellConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) IdeashellConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.NOTION -> {
+                val c = NotionConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) NotionConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            else -> Unit
+        }
+    }
+
     private suspend fun ensureBridgeHubBox(repository: NoteRepository, rule: BridgeRule): NoteBox {
         val allBoxes = repository.getAllBoxes()
         if (rule.bridgeBoxId.isNotBlank()) {
             allBoxes.firstOrNull { it.id == rule.bridgeBoxId }?.let { return it }
         }
         val desiredName = rule.bridgeBoxName.trim().ifBlank {
-            "桥接·${rule.platformA.displayName}↔${rule.platformB.displayName}".take(24)
+            "桥接·${rule.platformA.displayName}${rule.direction.arrow}${rule.platformB.displayName}".take(24)
         }
         allBoxes.firstOrNull { it.name.equals(desiredName, ignoreCase = true) }?.let { return it }
         return repository.createBox(desiredName)

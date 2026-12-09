@@ -448,7 +448,14 @@ object IdeashellSyncService {
                 put("tag", firstTag)
             }
             val fid = folderId?.trim().orEmpty()
-            if (fid.isNotEmpty() && fid != ALL_NOTES_SENTINEL && fid != UNFILED_SENTINEL) {
+            val isSentinel = fid.isEmpty() ||
+                fid.equals(ALL_NOTES_SENTINEL, ignoreCase = true) ||
+                fid.equals(UNFILED_SENTINEL, ignoreCase = true) ||
+                fid.equals("UNFILED", ignoreCase = true) ||
+                fid.equals("ALL", ignoreCase = true) ||
+                fid.equals("DEFAULT", ignoreCase = true) ||
+                fid.equals("__DEFAULT__", ignoreCase = true)
+            if (!isSentinel) {
                 put("folder_id", fid)
             }
         }
@@ -786,8 +793,8 @@ object IdeashellSyncService {
         spaceKey: String,
     ): List<IdeashellNoteItem> {
         val text = when (spaceKey) {
-            ALL_NOTES_SENTINEL -> session.callTool("recent_notes", JSONObject().put("limit", 50))
-            UNFILED_SENTINEL -> session.callTool("unfiled_notes", JSONObject().put("limit", 50))
+            ALL_NOTES_SENTINEL, "ALL", "DEFAULT", "__DEFAULT__", "" -> session.callTool("recent_notes", JSONObject().put("limit", 50))
+            UNFILED_SENTINEL, "UNFILED" -> session.callTool("unfiled_notes", JSONObject().put("limit", 50))
             else -> session.callTool("folder_notes", JSONObject().put("folder_id", spaceKey).put("limit", 50))
         }
         return parseNotesFromToolText(text)
@@ -1097,7 +1104,8 @@ object IdeashellSyncService {
             val session = McpSession(context, cfg)
             session.initialize()
 
-            val spaceKey = folderId.trim().ifBlank { "UNFILED" }
+            val rawFid = folderId.trim()
+            val spaceKey = if (rawFid.isBlank() || rawFid.equals("UNFILED", ignoreCase = true)) UNFILED_SENTINEL else rawFid
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = contentMarkdown.ifBlank { note.body }.trim()
             val lHash = contentHash(title, md)

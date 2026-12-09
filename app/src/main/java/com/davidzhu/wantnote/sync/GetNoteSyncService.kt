@@ -430,7 +430,7 @@ object GetNoteSyncService {
 
     private suspend fun listNotesForTopic(apiKey: String, clientId: String, topicId: String): List<GetNoteItem> {
         val all = mutableListOf<GetNoteItem>()
-        if (topicId.isBlank() || topicId == GetNoteConfig.ALL_NOTES_TOPIC_ID) {
+        if (topicId.isBlank() || topicId == GetNoteConfig.ALL_NOTES_TOPIC_ID || topicId.equals("ALL", ignoreCase = true) || topicId.equals("__ALL__", ignoreCase = true) || topicId.equals("DEFAULT", ignoreCase = true)) {
             var cursor = "0"
             for (page in 1..25) {
                 val q = if (cursor == "0" || cursor.isBlank()) "" else "?cursor=${URLEncoder.encode(cursor, "UTF-8")}"
@@ -490,7 +490,8 @@ object GetNoteSyncService {
             val cfg = GetNoteConfigStore.load(context)
             require(cfg.isConfigured()) { "请先配置得到大脑 API Key 与 X-Client-ID" }
 
-            val spaceKey = rule.remoteSpaceId.ifBlank { GetNoteConfig.ALL_NOTES_TOPIC_ID }
+            val rawSpace = rule.remoteSpaceId.trim()
+            val spaceKey = if (rawSpace.isBlank() || rawSpace.equals("ALL", ignoreCase = true) || rawSpace.equals("__ALL__", ignoreCase = true) || rawSpace.equals("DEFAULT", ignoreCase = true)) GetNoteConfig.ALL_NOTES_TOPIC_ID else rawSpace
             val box = repository.getBoxByName(rule.localBoxName)
                 ?: repository.createBox(rule.localBoxName)
                 ?: repository.ensureDefaultBox()

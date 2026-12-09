@@ -312,7 +312,7 @@ object YinxiangSyncService {
             put("title", cleanTitle)
             put("content", cleanBody)
             val guid = notebookGuid?.trim().orEmpty()
-            if (guid.isNotEmpty() && guid != ALL_NOTEBOOKS_SENTINEL) {
+            if (guid.isNotEmpty() && !guid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) && !guid.equals("DEFAULT", ignoreCase = true) && !guid.equals("__DEFAULT__", ignoreCase = true) && !guid.equals("ALL", ignoreCase = true)) {
                 put("notebookGuid", guid)
             }
         }
@@ -427,7 +427,7 @@ object YinxiangSyncService {
         }
         val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/searchNotesByFilter", payload)
         val all = parseSearchNotesResponse(raw).getOrThrow()
-        if (notebookGuid.isBlank() || notebookGuid == ALL_NOTEBOOKS_SENTINEL) {
+        if (notebookGuid.isBlank() || notebookGuid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) || notebookGuid.equals("DEFAULT", ignoreCase = true) || notebookGuid.equals("__DEFAULT__", ignoreCase = true) || notebookGuid.equals("ALL", ignoreCase = true)) {
             return all
         }
         return all.filter { item ->
@@ -736,7 +736,8 @@ object YinxiangSyncService {
             val cfg = YinxiangConfigStore.load(context)
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 印象笔记」中配置 Skill 授权 Token" }
 
-            val spaceKey = notebookGuid.trim().ifBlank { "DEFAULT" }
+            val rawGuid = notebookGuid.trim()
+            val spaceKey = if (rawGuid.isBlank() || rawGuid.equals("DEFAULT", ignoreCase = true) || rawGuid.equals("ALL", ignoreCase = true)) ALL_NOTEBOOKS_SENTINEL else rawGuid
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = contentMarkdown.ifBlank { note.body }.trim()
             val lHash = contentHash(title, md)

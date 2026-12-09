@@ -566,9 +566,9 @@ fun GenericEcosystemSendTargetDialog(
             else listOf(com.davidzhu.wantnote.sync.AtomdSyncService.ROOT_FOLDER_SENTINEL to "仓库根目录") + base
         }
         EcosystemSendPlatform.SIYUAN -> syCfg.cachedNotebooks.filterNot { it.closed }.map { it.id to it.name }
-        EcosystemSendPlatform.IMA -> listOf("DEFAULT" to "默认笔记本") + imaCfg.cachedNotebooks.map { it.folderId to it.name }
-        EcosystemSendPlatform.YINXIANG -> listOf("DEFAULT" to "默认笔记本") + yxCfg.cachedNotebooks.map { it.guid to it.name }
-        EcosystemSendPlatform.IDEASHELL -> listOf("UNFILED" to "未归档（默认）") + isCfg.cachedFolders.map { it.folderId to it.name }
+        EcosystemSendPlatform.IMA -> listOf(com.davidzhu.wantnote.sync.ImaSyncService.ALL_NOTES_SENTINEL to "默认笔记本") + imaCfg.cachedNotebooks.map { it.folderId to it.name }
+        EcosystemSendPlatform.YINXIANG -> listOf(com.davidzhu.wantnote.sync.YinxiangSyncService.ALL_NOTEBOOKS_SENTINEL to "默认笔记本") + yxCfg.cachedNotebooks.map { it.guid to it.name }
+        EcosystemSendPlatform.IDEASHELL -> listOf(com.davidzhu.wantnote.sync.IdeashellSyncService.UNFILED_SENTINEL to "未归档（默认）") + isCfg.cachedFolders.map { it.folderId to it.name }
     }
 
     var refreshing by remember { mutableStateOf(false) }

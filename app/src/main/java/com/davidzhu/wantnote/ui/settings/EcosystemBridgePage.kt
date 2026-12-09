@@ -42,7 +42,9 @@ import com.davidzhu.wantnote.sync.BridgeRule
 import com.davidzhu.wantnote.sync.BridgeSyncService
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.LocalSettings
+import androidx.compose.foundation.clickable
 import com.davidzhu.wantnote.ui.components.WantButton
+import com.davidzhu.wantnote.ui.components.WantCheckbox
 import com.davidzhu.wantnote.ui.components.WantFilterChip
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.components.WantTextButton
@@ -335,8 +337,9 @@ private fun BridgeRuleCard(
 
         val hubDesc = rule.bridgeBoxName.ifBlank { "自动创建中转卡片盒" }
         val filterDesc = if (rule.tagFilter.isNotBlank()) " · 仅标签 #${rule.tagFilter}" else ""
+        val cleanupDesc = if (rule.autoCleanupHubBox) " · 同步后自动清理中转盒" else " · 保留中转盒"
         Text(
-            text = "方向：${rule.direction.label} · 中转盒：$hubDesc$filterDesc",
+            text = "方向：${rule.direction.label} · 中转盒：$hubDesc$filterDesc$cleanupDesc",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -414,6 +417,7 @@ private fun BridgeRuleEditorDialog(
     var bridgeBoxId by remember(initial) { mutableStateOf(initial?.bridgeBoxId.orEmpty()) }
     var bridgeBoxName by remember(initial) { mutableStateOf(initial?.bridgeBoxName.orEmpty()) }
     var tagFilter by remember(initial) { mutableStateOf(initial?.tagFilter.orEmpty()) }
+    var autoCleanupHubBox by remember(initial) { mutableStateOf(initial?.autoCleanupHubBox ?: true) }
 
     val platformOptions = remember(settings) {
         BridgePlatform.entries.map { p ->
@@ -445,6 +449,7 @@ private fun BridgeRuleEditorDialog(
         bridgeBoxId = bridgeBoxId,
         bridgeBoxName = bridgeBoxName,
         tagFilter = tagFilter.trim().removePrefix("#"),
+        autoCleanupHubBox = autoCleanupHubBox,
         enabled = initial?.enabled ?: true,
         lastRunAt = initial?.lastRunAt ?: 0L,
         lastStatus = initial?.lastStatus.orEmpty(),
@@ -578,6 +583,38 @@ private fun BridgeRuleEditorDialog(
                         bridgeBoxName = if (id.isBlank()) "" else label
                     },
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                        .clickable { autoCleanupHubBox = !autoCleanupHubBox }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WantCheckbox(
+                        checked = autoCleanupHubBox,
+                        onCheckedChange = { autoCleanupHubBox = it },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "同步完自动删除中继卡片盒及盒内笔记",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (bridgeBoxId.isBlank()) {
+                                "默认勾选：同步结束后自动清理临时中转盒及盒内笔记，不占用想记空间"
+                            } else {
+                                "注意：勾选后将在同步完成后删除所选卡片盒及其中全部笔记"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
                 WantTextField(
                     value = tagFilter,

@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.0",
+            date = "2026-12-09",
+            items = listOf(
+                "修复卡片长按「发送到闪念贝壳」未归档模式误传 UNFILED 哨兵值导致 folder id not found 报错",
+                "修复卡片长按「发送到腾讯 IMA」默认笔记本误传 DEFAULT 哨兵值导致接口错误（code=310001 文件夹不存在）",
+                "修复桥接互联（如得到大脑 → 腾讯 IMA）因空间哨兵值不匹配及已映射笔记被跳过导致同步为空的问题，自动补全源平台已同步笔记至中继盒并统一规范各平台哨兵值",
+                "桥接规则新增「同步完自动删除中继卡片盒及盒内笔记」勾选项（默认勾选），清理时同步修剪临时映射，保持想记本地整洁且下次同步不重复",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.39.3",
             date = "2026-12-08",
             items = listOf(

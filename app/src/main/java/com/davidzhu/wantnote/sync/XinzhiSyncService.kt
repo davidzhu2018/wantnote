@@ -480,7 +480,7 @@ object XinzhiSyncService {
 
     private fun normalizeContainerId(containerId: String?): String {
         val raw = containerId?.trim().orEmpty()
-        return if (raw.isEmpty() || raw == DEFAULT_CONTAINER_SENTINEL) "" else raw
+        return if (raw.isEmpty() || raw.equals(DEFAULT_CONTAINER_SENTINEL, ignoreCase = true) || raw.equals("ALL", ignoreCase = true) || raw.equals("__ALL__", ignoreCase = true) || raw.equals("DEFAULT", ignoreCase = true)) "" else raw
     }
 
     private fun extractCreatedNoteId(data: Any?): String {
