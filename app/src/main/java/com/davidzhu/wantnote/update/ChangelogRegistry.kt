@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.39.2",
+            date = "2026-12-08",
+            items = listOf(
+                "生态互联新增「印象笔记」双向同步：对接印象笔记官方 Skill 授权接口（S=s... Token，Keystore 加密存储），支持拉取笔记本、手动拉取与创建多条自定义双向同步规则（接入统一去重）",
+                "生态互联新增「闪念贝壳」双向同步：对接闪念贝壳官方 Streamable HTTP MCP 与 OAuth 2.1 PKCE 授权（支持中国大陆与国际版区域、自动刷新 Token 及手动粘贴 Token），支持文件夹拉取与自定义双向同步规则（接入统一去重）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.39.1",
             date = "2026-12-08",
             items = listOf(

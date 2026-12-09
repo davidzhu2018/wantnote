@@ -1627,4 +1627,99 @@ class V025FeaturesTest {
         assertTrue(rewritten.contains("![远端](https://img.example.com/b.png)"))
         assertTrue(rewritten.contains("""<img src="attachments/c.webp" width="100"/>"""))
     }
+
+    @Test
+    fun v0392_yinxiangAndIdeashellParsersPayloadsAndConfigRoundTrip() {
+        // 1. 印象笔记解析与创建载荷
+        val yxBooks = com.davidzhu.wantnote.sync.YinxiangSyncService.parseNotebooksResponse(
+            """{"status":{"code":0},"data":{"noteBookList":[{"guid":"nb1","name":"工作笔记","defaultNotebook":true}]}}""",
+        ).getOrThrow()
+        assertEquals(1, yxBooks.size)
+        assertEquals("nb1", yxBooks[0].guid)
+        assertEquals("工作笔记", yxBooks[0].name)
+        assertTrue(yxBooks[0].isDefault)
+
+        val yxEmpty = com.davidzhu.wantnote.sync.YinxiangSyncService.parseSearchNotesResponse(
+            """{"status":{"code":1107,"message":"no result"}}""",
+        ).getOrThrow()
+        assertEquals(0, yxEmpty.size)
+
+        val yxNotes = com.davidzhu.wantnote.sync.YinxiangSyncService.parseSearchNotesResponse(
+            """{"status":{"code":0},"data":{"noteDetailList":[{"noteGuid":"g1","noteTitle":"周报","content":"<en-note><div>第一行</div><div>第二行</div></en-note>","notebookGuid":"nb1","notebookName":"工作笔记","tagList":[{"tagName":"周报"}]}]}}""",
+        ).getOrThrow()
+        assertEquals(1, yxNotes.size)
+        assertEquals("g1", yxNotes[0].noteGuid)
+        assertTrue(yxNotes[0].content.contains("第一行"))
+        assertTrue(!yxNotes[0].content.contains("<en-note>"))
+        assertEquals(listOf("周报"), yxNotes[0].tags)
+
+        val yxCreate = com.davidzhu.wantnote.sync.YinxiangSyncService.buildCreateNotePayload(
+            title = "会议纪要",
+            contentMarkdown = "要点内容",
+            notebookGuid = "nb1",
+            tags = listOf("产品"),
+        )
+        assertEquals("会议纪要", yxCreate.getString("title"))
+        assertEquals("nb1", yxCreate.getString("notebookGuid"))
+        assertTrue(yxCreate.getString("content").contains("#产品"))
+
+        val yxCfg = com.davidzhu.wantnote.sync.YinxiangConfig(
+            authToken = "S=s1:test",
+            cachedNotebooks = yxBooks,
+            lastSyncAt = 12345L,
+        )
+        val yxRound = com.davidzhu.wantnote.sync.YinxiangConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.YinxiangConfigStore.toMetaJson(yxCfg),
+            authToken = "S=s1:test",
+        )
+        assertEquals(1, yxRound.cachedNotebooks.size)
+        assertEquals("S=s1:test", yxRound.authToken)
+
+        // 2. 闪念贝壳 MCP SSE 解析、PKCE 与工具载荷
+        val (verifier, challenge) = com.davidzhu.wantnote.sync.IdeashellSyncService.generatePkcePair()
+        assertTrue(verifier.length >= 40)
+        assertTrue(challenge.length >= 40)
+        assertTrue(verifier != challenge)
+
+        val sseResp = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"folders\\\":[{\\\"folder_id\\\":\\\"f01\\\",\\\"name\\\":\\\"灵感收集\\\",\\\"note_count\\\":5}]}\"}]}}\n\n"
+        val mcpRes = com.davidzhu.wantnote.sync.IdeashellSyncService.parseMcpPayload(sseResp).getOrThrow()
+        val toolText = com.davidzhu.wantnote.sync.IdeashellSyncService.extractToolText(mcpRes)
+        val folders = com.davidzhu.wantnote.sync.IdeashellSyncService.parseFoldersFromToolText(toolText)
+        assertEquals(1, folders.size)
+        assertEquals("f01", folders[0].folderId)
+        assertEquals("灵感收集", folders[0].name)
+        assertEquals(5, folders[0].noteCount)
+
+        val createArgs = com.davidzhu.wantnote.sync.IdeashellSyncService.buildNoteCreateArgs(
+            title = "闪念测试",
+            contentMarkdown = "正文内容",
+            folderId = "f01",
+            tags = listOf("灵感", "工作"),
+        )
+        assertEquals("灵感", createArgs.getString("tag"))
+        assertEquals("f01", createArgs.getString("folder_id"))
+
+        val updateArgs = com.davidzhu.wantnote.sync.IdeashellSyncService.buildNoteUpdateArgs(
+            noteId = "0123456789abcdef0123456789abcdef",
+            title = "闪念更新",
+            contentMarkdown = "新内容",
+            tags = listOf("灵感", "工作"),
+        )
+        assertEquals(2, updateArgs.getJSONArray("tags").length())
+
+        val isCfg = com.davidzhu.wantnote.sync.IdeashellConfig(
+            region = com.davidzhu.wantnote.sync.IdeashellRegion.GLOBAL,
+            clientId = "cli_1",
+            accessToken = "acc_1",
+            refreshToken = "ref_1",
+            cachedFolders = folders,
+        )
+        val isRound = com.davidzhu.wantnote.sync.IdeashellConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.IdeashellConfigStore.toMetaJson(isCfg),
+            accessToken = "acc_1",
+            refreshToken = "ref_1",
+        )
+        assertEquals(com.davidzhu.wantnote.sync.IdeashellRegion.GLOBAL, isRound.region)
+        assertEquals(1, isRound.cachedFolders.size)
+    }
 }

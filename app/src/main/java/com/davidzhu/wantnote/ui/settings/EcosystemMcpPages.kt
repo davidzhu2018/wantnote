@@ -79,6 +79,8 @@ private enum class EcosystemPage(val title: String) {
     ATOMD("Atomd"),
     SIYUAN("思源笔记"),
     IMA("腾讯 IMA"),
+    YINXIANG("印象笔记"),
+    IDEASHELL("闪念贝壳"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -120,6 +122,8 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val atCfg by com.davidzhu.wantnote.sync.AtomdConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val syCfg by com.davidzhu.wantnote.sync.SiyuanConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
 
@@ -253,6 +257,30 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.IMA },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "印象笔记",
+                        subtitle = if (yxCfg.isConfigured()) {
+                            "已授权连接 · 笔记本 ${yxCfg.cachedNotebooks.size} 个 · 同步规则 ${yxCfg.rules.size} 条"
+                        } else {
+                            "配置印象笔记 Skill 授权 Token，支持笔记本拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.YINXIANG },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "闪念贝壳",
+                        subtitle = if (isCfg.isConfigured()) {
+                            "已授权（${isCfg.region.label}）· 文件夹 ${isCfg.cachedFolders.size} 个 · 同步规则 ${isCfg.rules.size} 条"
+                        } else {
+                            "通过官方 MCP + OAuth 连接闪念贝壳，支持文件夹拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.IDEASHELL },
                     )
                 }
 
@@ -432,6 +460,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "腾讯 IMA", onBack = { page = EcosystemPage.MENU })
                 ImaSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.YINXIANG -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "印象笔记", onBack = { page = EcosystemPage.MENU })
+                YinxiangSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.IDEASHELL -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "闪念贝壳", onBack = { page = EcosystemPage.MENU })
+                IdeashellSyncSubPage(snackbar = snackbar)
             }
         }
     }
