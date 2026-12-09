@@ -1470,4 +1470,99 @@ class V025FeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun v0390_imaEnvelopeNotebooksNotesPayloadsAndConfigRoundTrip() {
+        val okData = com.davidzhu.wantnote.sync.ImaSyncService.parseEnvelope(
+            """{"code":0,"msg":"ok","data":{"note_folder_infos":[{"folder_id":"f1","name":"产品思考","note_number":12,"folder_type":0}]}}""",
+        ).getOrThrow()
+        val notebooks = com.davidzhu.wantnote.sync.ImaSyncService.parseNotebooks(okData)
+        assertEquals(1, notebooks.size)
+        assertEquals("f1", notebooks[0].folderId)
+        assertEquals("产品思考", notebooks[0].name)
+        assertEquals(12, notebooks[0].noteNumber)
+
+        val authErr = com.davidzhu.wantnote.sync.ImaSyncService.parseEnvelope(
+            """{"code":20004,"msg":"invalid api key"}""",
+        )
+        assertTrue(authErr.isFailure)
+        assertTrue(authErr.exceptionOrNull()?.message?.contains("鉴权失败") == true)
+
+        val deletedErr = com.davidzhu.wantnote.sync.ImaSyncService.parseEnvelope(
+            """{"code":210006,"msg":"deleted"}""",
+        )
+        assertTrue(deletedErr.isFailure)
+        assertEquals("IMA_NOTE_DELETED", deletedErr.exceptionOrNull()?.message)
+
+        val noteData = com.davidzhu.wantnote.sync.ImaSyncService.parseEnvelope(
+            """{"code":0,"data":{"note_book_list":[{"note_id":"n99","title":"会议纪要","summary":"要点","create_time":1700000000000,"modify_time":1700000100000,"note_ext_info":{"folder_id":"f1","folder_name":"产品思考"}}]}}""",
+        ).getOrThrow()
+        val notes = com.davidzhu.wantnote.sync.ImaSyncService.parseNoteList(noteData)
+        assertEquals(1, notes.size)
+        assertEquals("n99", notes[0].noteId)
+        assertEquals("会议纪要", notes[0].title)
+        assertEquals("f1", notes[0].folderId)
+
+        val importPayload = com.davidzhu.wantnote.sync.ImaSyncService.buildImportDocPayload(
+            title = "测试笔记",
+            bodyMarkdown = "正文内容",
+            folderId = "f1",
+            tags = listOf("产品", "#IMA"),
+        )
+        assertEquals(1, importPayload.getInt("content_format"))
+        assertEquals("f1", importPayload.getString("folder_id"))
+        assertTrue(importPayload.getString("content").contains("# 测试笔记"))
+        assertTrue(importPayload.getString("content").contains("#产品 #IMA"))
+
+        val allFolderPayload = com.davidzhu.wantnote.sync.ImaSyncService.buildImportDocPayload(
+            title = "无目录笔记",
+            bodyMarkdown = "# 无目录笔记\n内容",
+            folderId = com.davidzhu.wantnote.sync.ImaSyncService.ALL_NOTES_SENTINEL,
+            tags = emptyList(),
+        )
+        assertTrue(!allFolderPayload.has("folder_id"))
+
+        val appendPayload = com.davidzhu.wantnote.sync.ImaSyncService.buildAppendDocPayload("n99", "新增段落")
+        assertEquals("n99", appendPayload.getString("note_id"))
+        assertEquals(1, appendPayload.getInt("content_format"))
+        assertTrue(appendPayload.getString("content").contains("新增段落"))
+
+        val cfg = com.davidzhu.wantnote.sync.ImaConfig(
+            clientId = "cid_123",
+            apiKey = "secret_key",
+            cachedNotebooks = notebooks,
+            rules = listOf(
+                com.davidzhu.wantnote.sync.ExternalSyncRule(
+                    id = "r1",
+                    name = "产品双向同步",
+                    direction = com.davidzhu.wantnote.sync.ExternalSyncDirection.BIDIRECTIONAL,
+                    remoteSpaceId = "f1",
+                    remoteSpaceName = "产品思考",
+                    localBoxName = "工作",
+                    enabled = true,
+                ),
+            ),
+            mappings = listOf(
+                com.davidzhu.wantnote.sync.ExternalNoteMapping(
+                    localNoteId = "local_1",
+                    remoteId = "n99",
+                    remoteSpaceId = "f1",
+                    lastSyncedRemoteUpdatedMs = 123456L,
+                    lastSyncedLocalUpdatedMs = 123456L,
+                    contentHash = "abc",
+                ),
+            ),
+            lastSyncAt = 123456L,
+        )
+        val roundTripped = com.davidzhu.wantnote.sync.ImaConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.ImaConfigStore.toMetaJson(cfg),
+            apiKey = "secret_key",
+        )
+        assertEquals("cid_123", roundTripped.clientId)
+        assertEquals("secret_key", roundTripped.apiKey)
+        assertEquals(1, roundTripped.cachedNotebooks.size)
+        assertEquals(1, roundTripped.rules.size)
+        assertEquals(1, roundTripped.mappings.size)
+        assertEquals("n99", roundTripped.mappings[0].remoteId)
+    }
 }

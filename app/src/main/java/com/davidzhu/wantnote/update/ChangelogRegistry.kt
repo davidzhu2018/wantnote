@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.39.0",
+            date = "2026-12-08",
+            items = listOf(
+                "生态互联新增「腾讯 IMA」双向同步：支持配置 IMA OpenAPI 的 Client ID 与 API Key（本机 Keystore 加密保存），验证并拉取 IMA 笔记本列表",
+                "支持自定义 IMA 同步规则（仅拉取 / 仅推送 / 双向同步）与按笔记本手动拉取，自动过滤伴生笔记并记录双向映射与冲突防覆盖",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.9",
             date = "2026-12-08",
             items = listOf(

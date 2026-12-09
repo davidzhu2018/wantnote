@@ -78,6 +78,7 @@ private enum class EcosystemPage(val title: String) {
     OBSIDIAN("Obsidian"),
     ATOMD("Atomd"),
     SIYUAN("思源笔记"),
+    IMA("腾讯 IMA"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -118,6 +119,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val obCfg by com.davidzhu.wantnote.sync.ObsidianConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val atCfg by com.davidzhu.wantnote.sync.AtomdConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val syCfg by com.davidzhu.wantnote.sync.SiyuanConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
 
@@ -239,6 +241,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.SIYUAN },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "腾讯 IMA",
+                        subtitle = if (imaCfg.isConfigured()) {
+                            "已连接 OpenAPI · 笔记本 ${imaCfg.cachedNotebooks.size} 个 · 同步规则 ${imaCfg.rules.size} 条"
+                        } else {
+                            "配置 IMA Client ID 与 API Key，支持笔记本拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.IMA },
                     )
                 }
 
@@ -411,6 +425,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "思源笔记", onBack = { page = EcosystemPage.MENU })
                 SiyuanSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.IMA -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "腾讯 IMA", onBack = { page = EcosystemPage.MENU })
+                ImaSyncSubPage(snackbar = snackbar)
             }
         }
     }
