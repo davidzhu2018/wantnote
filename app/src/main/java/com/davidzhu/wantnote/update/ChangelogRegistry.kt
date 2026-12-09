@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.38.8",
+            date = "2026-12-08",
+            items = listOf(
+                "生态互联「新枝」升级为双向同步：参考语雀双向同步方案，新增自定义同步规则（支持单向拉取 / 单向推送 / 双向同步、按专辑与卡片盒映射、可选标签过滤与防重映射），并保留快速推送与手动拉取。",
+                "生态互联新增「Notion」单向同步：支持绑定 Integration Token 与目标总页面，自动在总页面下按卡片盒创建子页面并在每个子页面内生成专属笔记数据库（标题、标签、卡片盒、创建/更新时间及 Markdown 正文块），支持增量更新。",
+                "生态互联新增「Obsidian」双向同步：支持通过系统目录选择器关联手机本地 Obsidian 仓库，扫描仓库子目录并创建自定义拉取/推送/双向同步规则，自动通过 YAML Frontmatter 互通标签与防重映射。",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.38.7",
             date = "2026-12-08",
             items = listOf(

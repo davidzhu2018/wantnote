@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,16 +15,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,15 +44,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.Dates
+import com.davidzhu.wantnote.sync.ExternalSyncRule
 import com.davidzhu.wantnote.sync.XinzhiConfigStore
-import com.davidzhu.wantnote.sync.XinzhiContainer
 import com.davidzhu.wantnote.sync.XinzhiSyncService
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.components.WantAlertDialog
 import com.davidzhu.wantnote.ui.components.WantButton
+import com.davidzhu.wantnote.ui.components.WantFilterChip
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
-import com.davidzhu.wantnote.ui.components.WantTextField
 import com.davidzhu.wantnote.ui.components.WantTextButton
+import com.davidzhu.wantnote.ui.components.WantTextField
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -57,11 +62,11 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 0.38.7：生态互联 → 新枝（Xinzhi）单向同步配置页。
+ * 0.38.7 / 0.38.8：生态互联 → 新枝（Xinzhi）双向同步与自定义规则配置页。
  *
- * 参考用户提供的连接与已连上设计稿：
  * - 未连接态：两步指引（复制 CLI AccessToken → 贴到下面加密保存）+ 令牌输入框 + 样张预览；
- * - 已连接态：已连上状态卡片（发到 / 上次发送 / 在新枝里打开）+ 目标专辑单向同步 + 断开新枝 + 样张预览。
+ * - 已连接态：已连上状态卡片 + 手动单向拉取（新枝专辑 → 想记卡片盒）+ 快速推送（想记 → 新枝专辑）
+ *   + 自定义同步规则（参考语雀双向同步：支持单向拉取 / 单向推送 / 双向同步）+ 断开新枝 + 样张预览。
  */
 @Composable
 internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
@@ -70,6 +75,7 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
     val cfg by XinzhiConfigStore.observe(context).collectAsStateWithLifecycle()
     val boxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
+    val localBoxNames = remember(boxes) { boxes.map { it.name }.filter { it.isNotBlank() } }
 
     var tokenInput by remember(cfg.cliToken) { mutableStateOf(cfg.cliToken) }
     var busy by remember { mutableStateOf(false) }
@@ -77,14 +83,26 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
     var syncTotal by remember { mutableIntStateOf(0) }
     var syncCurrentTitle by remember { mutableStateOf("") }
 
+    var ruleProgress by remember { mutableFloatStateOf(0f) }
+    var ruleStage by remember { mutableStateOf("") }
+    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
     var selectedBoxId by remember { mutableStateOf("") } // "" = 全部笔记
     var selectedContainerId by remember(cfg.defaultContainerId) { mutableStateOf(cfg.defaultContainerId) }
     var selectedContainerTitle by remember(cfg.defaultContainerTitle) { mutableStateOf(cfg.defaultContainerTitle) }
     var skipSynced by remember { mutableStateOf(true) }
 
+    var pullContainerId by remember(cfg.cachedContainers) {
+        mutableStateOf(cfg.cachedContainers.firstOrNull()?.id ?: XinzhiSyncService.DEFAULT_CONTAINER_SENTINEL)
+    }
+    var pullBoxName by remember { mutableStateOf("新枝") }
+
     var containerPickerOpen by remember { mutableStateOf(false) }
     var boxPickerOpen by remember { mutableStateOf(false) }
     var disconnectConfirmOpen by remember { mutableStateOf(false) }
+
+    var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
+    var showRuleDialog by remember { mutableStateOf(false) }
 
     // 已连接但本地尚未缓存专辑时，自动拉取一次
     LaunchedEffect(cfg.cliToken) {
@@ -102,6 +120,11 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 )
             }
         }
+    }
+
+    val remoteSpaceOptions = remember(cfg.cachedContainers) {
+        listOf(XinzhiSyncService.DEFAULT_CONTAINER_SENTINEL to "默认暂存箱（全部）") +
+            cfg.cachedContainers.map { it.id to it.title }
     }
 
     fun openXinzhiWeb() {
@@ -135,7 +158,6 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 )
             }
 
-            // 两步指引卡片
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -196,7 +218,6 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 }
             }
 
-            // 令牌输入框 + 连接按钮
             WantTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
@@ -262,7 +283,7 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "已连上",
+                        text = "已连上 · 支持双向同步与自定义规则",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF10B981),
@@ -290,7 +311,7 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 }
             }
 
-            // 状态信息卡片（发到 / 上次发送 / 在新枝里打开）
+            // 状态信息卡片
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,11 +320,11 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
             ) {
-                StatusInfoRow(label = "发到", value = cfg.username.ifBlank { "新枝账号" })
+                StatusInfoRow(label = "账号", value = cfg.username.ifBlank { "新枝账号" })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 StatusInfoRow(
-                    label = "上次发送",
-                    value = if (cfg.lastSyncAt > 0L) Dates.formatTime(cfg.lastSyncAt) else "尚未发送",
+                    label = "上次同步",
+                    value = if (cfg.lastSyncAt > 0L) Dates.formatTime(cfg.lastSyncAt) else "尚未同步",
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 Row(
@@ -329,13 +350,135 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 }
             }
 
-            Text(
-                text = "每篇想记笔记单向同步为新枝文档，自动附带标签；开启去重后，再发一次只发新的。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 实时进度与状态提示
+            if (busy && ruleStage.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(ruleStage, style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(
+                        progress = { ruleProgress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    )
+                }
+            }
+            statusBanner?.let { (ok, msg) ->
+                Text(
+                    text = if (ok) "✓ $msg" else "✗ $msg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
 
-            // 单向同步配置卡片（选择想记范围 + 选择目标新枝专辑）
+            // 自定义双向同步规则（参考语雀双向同步）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("自定义同步规则（${cfg.rules.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WantButton(
+                        onClick = {
+                            editingRule = null
+                            showRuleDialog = true
+                        },
+                        enabled = !busy,
+                    ) { Text("新建规则") }
+                    if (cfg.rules.any { it.enabled }) {
+                        WantButton(
+                            onClick = {
+                                if (busy) return@WantButton
+                                busy = true
+                                ruleProgress = 0.05f
+                                ruleStage = "正在顺序执行全部已启用规则…"
+                                statusBanner = null
+                                scope.launch {
+                                    val enabledRules = cfg.rules.filter { it.enabled }
+                                    var okCount = 0
+                                    var failMsg = ""
+                                    for ((idx, r) in enabledRules.withIndex()) {
+                                        ruleStage = "执行规则 (${idx + 1}/${enabledRules.size})：${r.name}"
+                                        val res = XinzhiSyncService.runRule(context, repository, r, persistRuleStatus = true) { p, s ->
+                                            ruleProgress = (idx + p) / enabledRules.size.coerceAtLeast(1)
+                                            ruleStage = s
+                                        }
+                                        res.fold(
+                                            onSuccess = { okCount += 1 },
+                                            onFailure = { e -> failMsg = e.message.orEmpty() },
+                                        )
+                                    }
+                                    busy = false
+                                    ruleStage = ""
+                                    val msg = if (failMsg.isBlank()) {
+                                        "已完成全部 $okCount 条新枝同步规则"
+                                    } else {
+                                        "已执行 $okCount/${enabledRules.size} 条规则（失败：$failMsg）"
+                                    }
+                                    statusBanner = failMsg.isBlank() to msg
+                                    snackbar.showSnackbar(msg)
+                                }
+                            },
+                            enabled = !busy,
+                        ) { Text("执行全部") }
+                    }
+                }
+            }
+
+            if (cfg.rules.isEmpty()) {
+                Text(
+                    text = "暂无自定义同步规则。点击「新建规则」即可配置指定新枝专辑与本地卡片盒的单向拉取、单向推送或双向同步。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                cfg.rules.forEach { rule ->
+                    ExternalSyncRuleCard(
+                        rule = rule,
+                        remotePlatformLabel = "新枝专辑",
+                        busy = busy,
+                        onToggle = { enabled ->
+                            val next = cfg.copy(rules = cfg.rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
+                            XinzhiConfigStore.save(context, next)
+                        },
+                        onRunNow = {
+                            if (busy) return@ExternalSyncRuleCard
+                            busy = true
+                            ruleProgress = 0.05f
+                            ruleStage = "正在执行规则「${rule.name}」…"
+                            statusBanner = null
+                            scope.launch {
+                                val res = XinzhiSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, s ->
+                                    ruleProgress = p
+                                    ruleStage = s
+                                }
+                                busy = false
+                                ruleStage = ""
+                                res.fold(
+                                    onSuccess = { rep ->
+                                        val msg = rep.summary("规则「${rule.name}」")
+                                        statusBanner = true to msg
+                                        snackbar.showSnackbar(msg)
+                                    },
+                                    onFailure = { err ->
+                                        val m = err.message ?: "规则执行失败"
+                                        statusBanner = false to m
+                                        snackbar.showSnackbar(m)
+                                    },
+                                )
+                            }
+                        },
+                        onEdit = {
+                            editingRule = rule
+                            showRuleDialog = true
+                        },
+                        onDelete = {
+                            XinzhiConfigStore.save(context, cfg.copy(rules = cfg.rules.filterNot { it.id == rule.id }))
+                            scope.launch { snackbar.showSnackbar("已删除规则「${rule.name}」") }
+                        },
+                    )
+                }
+            }
+
+            // 手动单向拉取卡片（新枝专辑 → 想记卡片盒）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -346,7 +489,96 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "单向同步到新枝",
+                    text = "手动单向拉取（新枝专辑 → 想记卡片盒）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    remoteSpaceOptions.forEach { (id, label) ->
+                        WantFilterChip(
+                            selected = pullContainerId == id,
+                            onClick = { pullContainerId = id },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (localBoxNames.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        localBoxNames.forEach { boxName ->
+                            WantFilterChip(
+                                selected = pullBoxName == boxName,
+                                onClick = { pullBoxName = boxName },
+                                label = { Text(boxName) },
+                            )
+                        }
+                    }
+                }
+                WantTextField(
+                    value = pullBoxName,
+                    onValueChange = { pullBoxName = it },
+                    placeholder = "输入或选择本地卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                WantButton(
+                    onClick = {
+                        if (busy) return@WantButton
+                        val label = remoteSpaceOptions.firstOrNull { it.first == pullContainerId }?.second ?: "默认暂存箱"
+                        busy = true
+                        ruleProgress = 0.05f
+                        ruleStage = "正在启动新枝单向拉取…"
+                        statusBanner = null
+                        scope.launch {
+                            val res = XinzhiSyncService.manualPullFromContainer(
+                                context = context,
+                                repository = repository,
+                                containerId = pullContainerId,
+                                containerTitle = label,
+                                localBoxName = pullBoxName.trim().ifBlank { "新枝" },
+                                onProgress = { p, s -> ruleProgress = p; ruleStage = s },
+                            )
+                            busy = false
+                            ruleStage = ""
+                            res.fold(
+                                onSuccess = { rep ->
+                                    val msg = rep.summary("新枝拉取")
+                                    statusBanner = true to msg
+                                    snackbar.showSnackbar(msg)
+                                },
+                                onFailure = { err ->
+                                    val m = err.message ?: "新枝拉取失败"
+                                    statusBanner = false to m
+                                    snackbar.showSnackbar(m)
+                                },
+                            )
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("立即拉取到卡片盒")
+                }
+            }
+
+            // 快速单向推送卡片（想记 → 新枝专辑）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "快速推送到新枝（想记 → 新枝专辑）",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -387,7 +619,7 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 if (busy && syncTotal > 0) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "正在同步 ($syncProgress/$syncTotal)：$syncCurrentTitle",
+                            text = "正在推送 ($syncProgress/$syncTotal)：$syncCurrentTitle",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -425,14 +657,17 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                             res.fold(
                                 onSuccess = { r ->
                                     val msg = buildString {
-                                        append("同步完成：新增发送 ${r.pushedCount} 篇")
+                                        append("推送完成：新增发送 ${r.pushedCount} 篇")
                                         if (r.skippedCount > 0) append("，跳过 ${r.skippedCount} 篇")
                                         if (r.failedCount > 0) append("，失败 ${r.failedCount} 篇（${r.lastError}）")
                                     }
+                                    statusBanner = (r.failedCount == 0) to msg
                                     snackbar.showSnackbar(msg)
                                 },
                                 onFailure = { err ->
-                                    snackbar.showSnackbar(err.message ?: "同步到新枝失败")
+                                    val m = err.message ?: "推送到新枝失败"
+                                    statusBanner = false to m
+                                    snackbar.showSnackbar(m)
                                 },
                             )
                         }
@@ -440,7 +675,7 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (busy) "正在同步到新枝…" else "立即同步到新枝")
+                    Text(if (busy && syncTotal > 0) "正在推送到新枝…" else "立即推送到新枝")
                 }
             }
 
@@ -464,9 +699,29 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
             }
         }
 
-        // ================= 样张预览卡片（未连接与已连接均展示） =================
         XinzhiPreviewSampleCard()
         Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (showRuleDialog) {
+        ExternalSyncRuleEditorDialog(
+            platformLabel = "新枝专辑",
+            remoteSpaces = remoteSpaceOptions,
+            localBoxes = localBoxNames,
+            initial = editingRule,
+            onDismiss = { showRuleDialog = false },
+            onSave = { newRule ->
+                val exists = cfg.rules.any { it.id == newRule.id }
+                val updatedList = if (exists) {
+                    cfg.rules.map { if (it.id == newRule.id) newRule else it }
+                } else {
+                    cfg.rules + newRule
+                }
+                XinzhiConfigStore.save(context, cfg.copy(rules = updatedList))
+                showRuleDialog = false
+                scope.launch { snackbar.showSnackbar("已保存新枝同步规则「${newRule.name}」") }
+            },
+        )
     }
 
     if (containerPickerOpen) {

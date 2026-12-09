@@ -74,6 +74,8 @@ private enum class EcosystemPage(val title: String) {
     YUQUE("语雀"),
     GET_NOTE("得到大脑（Get 笔记）"),
     XINZHI("新枝"),
+    NOTION("Notion"),
+    OBSIDIAN("Obsidian"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -226,13 +228,39 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     EcosystemMenuRow(
                         title = "新枝",
                         subtitle = if (xzCfg.isConfigured()) {
-                            "已连上 ${xzCfg.username.ifBlank { "新枝账号" }} · 专辑 ${xzCfg.cachedContainers.size} 个"
+                            "已连上 ${xzCfg.username.ifBlank { "新枝账号" }} · 专辑 ${xzCfg.cachedContainers.size} 个 · 同步规则 ${xzCfg.rules.size} 条"
                         } else {
-                            "粘贴 CLI AccessToken，支持单向同步笔记到指定新枝专辑"
+                            "粘贴 CLI AccessToken，支持新枝双向同步与自定义同步规则"
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.XINZHI },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "Notion",
+                        subtitle = if (ntCfg.isConfigured()) {
+                            "已绑定「${ntCfg.rootPageTitle.ifBlank { "想记总页面" }}」· 卡片盒数据库 ${ntCfg.boxDatabaseIds.size} 个"
+                        } else {
+                            "单向同步至 Notion 总页面，按卡片盒自动创建子页面与笔记数据库"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.NOTION },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    val obCfg by com.davidzhu.wantnote.sync.ObsidianConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+                    EcosystemMenuRow(
+                        title = "Obsidian",
+                        subtitle = if (obCfg.isConfigured()) {
+                            "已关联「${obCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${obCfg.rules.size} 条"
+                        } else {
+                            "选择手机本地 Obsidian 仓库目录，支持自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.OBSIDIAN },
                     )
                 }
             }
@@ -298,6 +326,20 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "新枝", onBack = { page = EcosystemPage.MENU })
                 XinzhiSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.NOTION -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Notion", onBack = { page = EcosystemPage.MENU })
+                NotionSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.OBSIDIAN -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Obsidian", onBack = { page = EcosystemPage.MENU })
+                ObsidianSyncSubPage(snackbar = snackbar)
             }
         }
     }

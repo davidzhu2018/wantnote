@@ -600,4 +600,146 @@ class V025FeaturesTest {
         assertEquals(2, roundTrip.cachedContainers.size)
     }
 
+
+    @Test
+    fun v0388_xinzhiBidirectionalRulesAndNoteListParsing() {
+        val listJson = """
+            {"success":true,"data":{"list":[
+              {"id":"xz1","title":"双链思考","content":"正文A","editTime":1733600000,"tagNames":["阅读","复盘"]},
+              {"id":"xz2","title":"第二篇","description":"摘要B","updatedAt":"2026-12-08T10:00:00Z","tags":[{"name":"产品"}]}
+            ]}}
+        """.trimIndent()
+        val data = com.davidzhu.wantnote.sync.XinzhiSyncService.parseEnvelopeData(listJson).getOrThrow()
+        val notes = com.davidzhu.wantnote.sync.XinzhiSyncService.parseNoteList(data)
+        assertEquals(2, notes.size)
+        assertEquals("xz1", notes[0].id)
+        assertEquals(1733600000000L, notes[0].updatedMs)
+        assertEquals(listOf("阅读", "复盘"), notes[0].tagNames)
+        assertEquals(listOf("产品"), notes[1].tagNames)
+
+        val updPayload = com.davidzhu.wantnote.sync.XinzhiSyncService.buildUpdateNotePayload(
+            remoteId = "xz1",
+            title = "更新标题",
+            contentMarkdown = "更新正文",
+            containerId = com.davidzhu.wantnote.sync.XinzhiSyncService.DEFAULT_CONTAINER_SENTINEL,
+            tagNames = listOf("阅读"),
+        )
+        assertEquals("xz1", updPayload.getString("id"))
+        assertFalse(updPayload.has("containerId"))
+
+        val rule = com.davidzhu.wantnote.sync.ExternalSyncRule(
+            id = "r1",
+            name = "读书双向",
+            direction = com.davidzhu.wantnote.sync.ExternalSyncDirection.BIDIRECTIONAL,
+            remoteSpaceId = "c1",
+            remoteSpaceName = "产品调研",
+            localBoxName = "读书盒",
+            tagFilter = "读书",
+        )
+        val cfg = com.davidzhu.wantnote.sync.XinzhiConfig(
+            cliToken = "tok",
+            username = "测试",
+            rules = listOf(rule),
+            mappings = listOf(com.davidzhu.wantnote.sync.ExternalNoteMapping("n1", "xz1", "c1", 10L, 20L, "hash1")),
+        )
+        val restored = com.davidzhu.wantnote.sync.XinzhiConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.XinzhiConfigStore.toMetaJson(cfg),
+            "tok",
+        )
+        assertEquals(1, restored.rules.size)
+        assertEquals(com.davidzhu.wantnote.sync.ExternalSyncDirection.BIDIRECTIONAL, restored.rules[0].direction)
+        assertEquals(1, restored.mappings.size)
+        assertEquals("xz1", restored.mappings[0].remoteId)
+    }
+
+    @Test
+    fun v0388_notionPageIdExtractionAndMarkdownToBlocks() {
+        val fromUrl = com.davidzhu.wantnote.sync.NotionSyncService.extractNotionPageId(
+            "https://www.notion.so/WantNote-Home-1234567890abcdef1234567890abcdef?pvs=4",
+        )
+        assertEquals("12345678-90ab-cdef-1234-567890abcdef", fromUrl)
+
+        val fromRaw = com.davidzhu.wantnote.sync.NotionSyncService.extractNotionPageId(
+            "12345678-90AB-CDEF-1234-567890ABCDEF",
+        )
+        assertEquals("12345678-90ab-cdef-1234-567890abcdef", fromRaw)
+
+        val md = """
+            # 一级标题
+            ## 二级标题
+            - 列表项
+            - [x] 已完成待办
+            > 引用一段话
+            ```kotlin
+            val x = 1
+            ```
+            普通正文段落
+        """.trimIndent()
+        val blocks = com.davidzhu.wantnote.sync.NotionSyncService.markdownToNotionBlocks(md)
+        val types = blocks.map { it.getString("type") }
+        assertEquals(
+            listOf("heading_1", "heading_2", "bulleted_list_item", "to_do", "quote", "code", "paragraph"),
+            types,
+        )
+        assertTrue(blocks[3].getJSONObject("to_do").getBoolean("checked"))
+        assertEquals("kotlin", blocks[5].getJSONObject("code").getString("language"))
+
+        val nCfg = com.davidzhu.wantnote.sync.NotionConfig(
+            token = "ntn_abc",
+            rootPageId = "12345678-90ab-cdef-1234-567890abcdef",
+            rootPageTitle = "想记总页面",
+            boxPageIds = mapOf("box1" to "page1"),
+            boxDatabaseIds = mapOf("box1" to "db1"),
+        )
+        val nRestored = com.davidzhu.wantnote.sync.NotionConfigStore.parseMetaJson(
+            com.davidzhu.wantnote.sync.NotionConfigStore.toMetaJson(nCfg),
+            "ntn_abc",
+        )
+        assertEquals("想记总页面", nRestored.rootPageTitle)
+        assertEquals("page1", nRestored.boxPageIds["box1"])
+        assertEquals("db1", nRestored.boxDatabaseIds["box1"])
+    }
+
+    @Test
+    fun v0388_obsidianFrontmatterEncodeDecodeAndConfigRoundTrip() {
+        val encoded = com.davidzhu.wantnote.sync.ObsidianMarkdownCodec.encode(
+            noteId = "note-42",
+            title = "卡片盒笔记",
+            bodyMarkdown = "这是正文内容\n\n第二段",
+            boxName = "灵感盒",
+            tags = listOf("阅读", "#灵感"),
+            updatedAtMs = 1733600000000L,
+        )
+        assertTrue(encoded.startsWith("---"))
+        assertTrue(encoded.contains("wantnote_id: \"note-42\""))
+
+        val decoded = com.davidzhu.wantnote.sync.ObsidianMarkdownCodec.decode("卡片盒笔记.md", encoded)
+        assertEquals("卡片盒笔记", decoded.title)
+        assertEquals("note-42", decoded.wantNoteId)
+        assertEquals(listOf("阅读", "灵感"), decoded.tags)
+        assertEquals("这是正文内容\n\n第二段", decoded.body)
+
+        val safeName = com.davidzhu.wantnote.sync.ObsidianMarkdownCodec.sanitizeFileName("A/B:C*D?E", "id123")
+        assertEquals("A B C D E.md", safeName)
+
+        val oCfg = com.davidzhu.wantnote.sync.ObsidianConfig(
+            vaultTreeUri = "content://com.android.externalstorage.documents/tree/primary%3AObsidian",
+            vaultDisplayName = "MyVault",
+            cachedFolders = listOf(com.davidzhu.wantnote.sync.ObsidianFolder("Inbox", "Inbox")),
+            rules = listOf(
+                com.davidzhu.wantnote.sync.ExternalSyncRule(
+                    id = "ob1",
+                    name = "收件箱双向",
+                    direction = com.davidzhu.wantnote.sync.ExternalSyncDirection.BIDIRECTIONAL,
+                    remoteSpaceId = "Inbox",
+                    remoteSpaceName = "Inbox",
+                    localBoxName = "默认卡片盒",
+                ),
+            ),
+        )
+        val oRestored = com.davidzhu.wantnote.sync.ObsidianConfig.fromJson(oCfg.toJson())
+        assertEquals("MyVault", oRestored.vaultDisplayName)
+        assertEquals(1, oRestored.cachedFolders.size)
+        assertEquals(1, oRestored.rules.size)
+    }
 }

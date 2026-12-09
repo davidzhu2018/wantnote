@@ -847,7 +847,7 @@ internal fun GetNoteSyncSubPage(snackbar: SnackbarHostState) {
 // ==================== 公共规则卡片与新建/编辑规则弹窗 ====================
 
 @Composable
-private fun ExternalSyncRuleCard(
+internal fun ExternalSyncRuleCard(
     rule: ExternalSyncRule,
     remotePlatformLabel: String,
     busy: Boolean,
@@ -909,7 +909,7 @@ private fun ExternalSyncRuleCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExternalSyncRuleEditorDialog(
+internal fun ExternalSyncRuleEditorDialog(
     platformLabel: String,
     remoteSpaces: List<Pair<String, String>>,
     localBoxes: List<String>,
