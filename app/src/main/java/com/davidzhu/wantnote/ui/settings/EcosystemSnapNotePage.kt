@@ -50,8 +50,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
     val cfg by SnapNoteConfigStore.observe(context).collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var hostInput by remember(cfg.host) { mutableStateOf(cfg.host.ifBlank { "127.0.0.1" }) }
-    var portInput by remember(cfg.port) { mutableStateOf(cfg.port.ifBlank { "31090" }) }
+    var hostInput by remember(cfg.host, cfg.port) { mutableStateOf(SnapNoteSyncService.displayEndpoint(cfg)) }
     var tokenInput by remember(cfg.apiToken) { mutableStateOf(cfg.apiToken) }
 
     var busy by remember { mutableStateOf(false) }
@@ -78,7 +77,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
         progress = 0.25f
         progressText = "正在连接闪念笔记并拉取标签树…"
         scope.launch {
-            val res = SnapNoteSyncService.verifyAndFetchTags(context, hostInput, portInput, tokenInput)
+            val res = SnapNoteSyncService.verifyAndFetchTags(context, hostInput, "", tokenInput)
             busy = false
             progress = 0f
             progressText = ""
@@ -87,7 +86,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
                     snackbar.showSnackbar("闪念笔记连接成功，已拉取 ${tags.size} 个标签")
                 },
                 onFailure = { err ->
-                    snackbar.showSnackbar("连接失败：${err.message ?: "请检查服务地址、端口和 Token"}")
+                    snackbar.showSnackbar("连接失败：${err.message ?: "请检查服务地址和 Token"}")
                 },
             )
         }
@@ -169,21 +168,13 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
             WantTextField(
                 value = hostInput,
                 onValueChange = { hostInput = it },
-                label = "HTTP 服务地址（IP 或完整 URL）",
-                placeholder = "例如 http://192.168.3.106:31090 或 192.168.3.106",
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            WantTextField(
-                value = portInput,
-                onValueChange = { portInput = it },
-                label = "端口号（可选，默认 31090）",
-                placeholder = "31090（若地址已包含端口可留空）",
+                label = "HTTP 服务地址（含端口）",
+                placeholder = "例如 http://192.168.3.106:31090 或 192.168.3.106:31090",
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                text = "实际请求地址：${SnapNoteSyncService.buildDataSourceUrl(hostInput, portInput)}",
+                text = "实际请求地址：${SnapNoteSyncService.buildDataSourceUrlPreview(hostInput)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -226,7 +217,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
             if (cfg.isConfigured()) {
                 val syncTime = if (cfg.lastSyncAt > 0L) " · 上次同步 ${Dates.formatTime(cfg.lastSyncAt)}" else ""
                 Text(
-                    text = "已连接 ${cfg.host}:${cfg.port} · 标签 ${cfg.cachedTags.size} 个 · 同步规则 ${cfg.rules.size} 条$syncTime",
+                    text = "已连接 ${SnapNoteSyncService.displayEndpoint(cfg)} · 标签 ${cfg.cachedTags.size} 个 · 同步规则 ${cfg.rules.size} 条$syncTime",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

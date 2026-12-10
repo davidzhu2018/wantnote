@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -210,7 +211,10 @@ object WpsNoteConfigStore {
 
 object WpsNoteSyncService {
     const val ALL_NOTES_SENTINEL = "__ALL__"
-    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    internal val JSON_MEDIA = "application/json".toMediaType()
+
+    internal fun buildJsonRequestBody(payload: JSONObject): RequestBody =
+        payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -395,9 +399,8 @@ object WpsNoteSyncService {
         val cleanKey = cleanRawKey(apiKey)
         val reqBuilder = Request.Builder()
             .url(mcpUrl)
-            .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json, text/event-stream")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .post(buildJsonRequestBody(payload))
         // 云端 MCP 仅使用 X-API-Key；若同时携带 Authorization: Bearer 会触发 OAuth 校验返回 HTTP 401
         when (authMode) {
             WpsAuthMode.X_API_KEY -> reqBuilder.addHeader("X-API-Key", cleanKey)
@@ -437,7 +440,7 @@ object WpsNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.40.6")
+                    put("version", "0.40.7")
                 })
             })
         }

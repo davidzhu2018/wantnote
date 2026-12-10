@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.7",
+            date = "2026-12-09",
+            items = listOf(
+                "修复 WPS笔记云端 MCP 连接报 HTTP 415（Content-Type must be 'application/json'）：改用字节数组构造严格无 charset 后缀的 application/json 请求体",
+                "修复生态互联闪念笔记配置页删除清空 HTTP 服务地址输入框时闪退的问题，并移除冗余的独立端口输入框（支持直接在地址中携带端口，未写端口时默认补全 31090）",
+                "增强闪念笔记标签树解析与多级兜底：兼容包裹结构、数组结构、camelCase/别名字段及 parent_uuid 扁平树，并在 tag_tree 返回空时自动回退 tag_search 与近期笔记标签汇总",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.6",
             date = "2026-12-09",
             items = listOf(

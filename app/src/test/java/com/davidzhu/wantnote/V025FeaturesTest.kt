@@ -1161,4 +1161,46 @@ class V025FeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun v0407_wpsStrictContentTypeAndSnapNoteFixes() {
+        // 1. WPS笔记 RequestBody 必须严格输出 application/json（不可带 ; charset=utf-8，避免 HTTP 415）
+        val body = com.davidzhu.wantnote.sync.WpsNoteSyncService.buildJsonRequestBody(
+            org.json.JSONObject().put("jsonrpc", "2.0").put("id", 1),
+        )
+        assertEquals("application/json", body.contentType().toString())
+
+        // 2. 闪念笔记删空输入框预览不闪退，且支持直接写含端口地址
+        val emptyPreview = com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrlPreview("")
+        assertTrue(emptyPreview.isNotBlank())
+        val partialPreview = com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrlPreview("http://")
+        assertTrue(partialPreview.isNotBlank())
+        assertEquals(
+            "http://192.168.3.106:31090/snapnote/data-source",
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrl("http://192.168.3.106:31090"),
+        )
+        assertEquals(
+            "http://192.168.3.106:31090/snapnote/data-source",
+            com.davidzhu.wantnote.sync.SnapNoteSyncService.buildDataSourceUrl("192.168.3.106"),
+        )
+
+        // 3. 闪念笔记标签树兼容包裹 tag 对象、parent_uuid 扁平列表与纯字符串数组
+        val wrappedTree = org.json.JSONObject(
+            """{"ok":true,"structured_data":{"items":[{"tag":{"tag_uuid":"t1","tag_name":"工作"},"children":[{"tag":{"tag_uuid":"t2","tag_name":"项目"}}]}]}}""",
+        )
+        val wrappedTags = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseTagTree(wrappedTree)
+        assertEquals(listOf("工作", "工作/项目"), wrappedTags.map { it.fullPath })
+
+        val flatTree = org.json.JSONObject(
+            """{"structured_data":{"items":[{"uuid":"p1","title":"学习"},{"uuid":"c1","title":"安卓","parent_uuid":"p1"}]}}""",
+        )
+        val flatTags = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseTagTree(flatTree)
+        assertEquals(listOf("学习", "学习/安卓"), flatTags.map { it.fullPath })
+
+        val stringArrTree = org.json.JSONObject(
+            """{"result":{"content":[{"type":"text","text":"{\"tags\":[\"#灵感\",\"读书\"]}"}]}}""",
+        )
+        val stringTags = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseTagTree(stringArrTree)
+        assertEquals(listOf("灵感", "读书"), stringTags.map { it.fullPath })
+    }
 }

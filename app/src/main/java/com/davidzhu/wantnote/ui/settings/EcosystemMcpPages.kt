@@ -316,7 +316,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     EcosystemMenuRow(
                         title = "闪念笔记（SnapNote）",
                         subtitle = if (snCfg.isConfigured()) {
-                            "已连接 ${snCfg.host}:${snCfg.port} · 标签 ${snCfg.cachedTags.size} 个 · 同步规则 ${snCfg.rules.size} 条"
+                            "已连接 ${com.davidzhu.wantnote.sync.SnapNoteSyncService.displayEndpoint(snCfg)} · 标签 ${snCfg.cachedTags.size} 个 · 同步规则 ${snCfg.rules.size} 条"
                         } else {
                             "通过本地/局域网 HTTP Data Source 接口连接闪念笔记，支持标签拉取与自定义双向同步规则"
                         },

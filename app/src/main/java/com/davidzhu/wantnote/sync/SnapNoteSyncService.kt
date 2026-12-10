@@ -219,7 +219,8 @@ object SnapNoteConfigStore {
 
 object SnapNoteSyncService {
     const val ALL_NOTES_SENTINEL = "__ALL__"
-    private val JSON_MT = "application/json; charset=utf-8".toMediaType()
+    const val DEFAULT_PORT = "31090"
+    private val JSON_MT = "application/json".toMediaType()
 
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -229,29 +230,51 @@ object SnapNoteSyncService {
 
     /**
      * 构造闪念笔记 HTTP 数据源根地址，例如 `http://192.168.3.106:31090/snapnote/data-source`。
+     * 0.40.7：端口输入框已合并进地址输入；若地址已含端口则直接使用，未含端口且为 http 时默认补全 31090。
      */
-    internal fun buildDataSourceUrl(host: String, port: String): String {
+    internal fun buildDataSourceUrl(host: String, port: String = ""): String {
         var h = host.trim().trimEnd('/')
-        require(h.isNotEmpty()) { "请填写闪念笔记服务地址（例如 192.168.3.106 或 127.0.0.1）" }
+        require(h.isNotEmpty()) { "请填写闪念笔记服务地址（例如 http://192.168.3.106:31090）" }
         val hasScheme = h.startsWith("http://", ignoreCase = true) || h.startsWith("https://", ignoreCase = true)
         if (!hasScheme) {
             h = "http://$h"
         }
+        val scheme = h.substringBefore("://")
+        val afterScheme = h.substringAfter("://")
+        val hostPart = afterScheme.substringBefore('/')
+        require(hostPart.isNotBlank()) { "请填写完整的服务地址（例如 http://192.168.3.106:31090）" }
         if (h.endsWith("/snapnote/data-source", ignoreCase = true)) {
             return h
         }
-        val cleanPort = port.trim()
-        val afterScheme = h.substringAfter("://")
-        val hostPart = afterScheme.substringBefore('/')
-        val base = if (cleanPort.isNotEmpty() && !hostPart.contains(':')) {
-            val scheme = h.substringBefore("://")
+        val effectivePort = port.trim().ifBlank {
+            if (scheme.equals("http", ignoreCase = true)) DEFAULT_PORT else ""
+        }
+        val base = if (effectivePort.isNotEmpty() && !hostPart.contains(':')) {
             val restPath = afterScheme.substringAfter('/', "")
-            val prefix = "$scheme://$hostPart:$cleanPort"
+            val prefix = "$scheme://$hostPart:$effectivePort"
             if (restPath.isBlank()) prefix else "$prefix/$restPath"
         } else {
             h
         }
         return "${base.trimEnd('/')}/snapnote/data-source"
+    }
+
+    /**
+     * 安全预览地址，永不抛异常，避免用户在输入框删空或输入不完整地址时触发 Compose 闪退。
+     */
+    internal fun buildDataSourceUrlPreview(host: String, port: String = ""): String {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty()) return "请输入 HTTP 服务地址（例如 http://192.168.3.106:31090）"
+        return runCatching { buildDataSourceUrl(trimmed, port) }
+            .getOrElse { "请输入完整的 HTTP 服务地址（例如 http://192.168.3.106:31090）" }
+    }
+
+    internal fun displayEndpoint(cfg: SnapNoteConfig): String {
+        val h = cfg.host.trim()
+        if (h.isEmpty()) return "http://127.0.0.1:$DEFAULT_PORT"
+        val hostPart = h.substringAfter("://", h).substringBefore('/')
+        val p = cfg.port.trim()
+        return if (hostPart.contains(':') || p.isEmpty()) h else "$h:$p"
     }
 
     internal fun normalizeSpaceKey(spaceKey: String?): String {
@@ -265,60 +288,197 @@ object SnapNoteSyncService {
         ) ALL_NOTES_SENTINEL else raw
     }
 
+    private fun tryParseEmbeddedJsonObject(obj: JSONObject): JSONObject? {
+        val contentArr = obj.optJSONArray("content")
+        if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+                val block = contentArr.optJSONObject(i) ?: continue
+                val text = block.optString("text").trim()
+                if (text.startsWith("{")) {
+                    runCatching { JSONObject(text) }.getOrNull()?.let { return it }
+                } else if (text.startsWith("[")) {
+                    runCatching { JSONArray(text) }.getOrNull()?.let { arr ->
+                        return JSONObject().put("items", arr)
+                    }
+                }
+            }
+        }
+        for (key in listOf("text", "output", "payload")) {
+            val raw = obj.optString(key).trim()
+            if (raw.startsWith("{")) {
+                runCatching { JSONObject(raw) }.getOrNull()?.let { return it }
+            } else if (raw.startsWith("[")) {
+                runCatching { JSONArray(raw) }.getOrNull()?.let { arr ->
+                    return JSONObject().put("items", arr)
+                }
+            }
+        }
+        return null
+    }
+
     internal fun extractPayloadData(root: JSONObject): JSONObject {
         root.optJSONObject("structured_data")?.let { return it }
+        root.optJSONObject("structuredContent")?.let { return it }
+        root.optJSONArray("structured_data")?.let { return JSONObject().put("items", it) }
+        root.optJSONArray("structuredContent")?.let { return JSONObject().put("items", it) }
         root.optJSONObject("data")?.let { d ->
             d.optJSONObject("structured_data")?.let { return it }
+            d.optJSONObject("structuredContent")?.let { return it }
+            d.optJSONArray("structured_data")?.let { return JSONObject().put("items", it) }
+            tryParseEmbeddedJsonObject(d)?.let { return it }
             return d
         }
+        root.optJSONArray("data")?.let { return JSONObject().put("items", it) }
         root.optJSONObject("result")?.let { r ->
             r.optJSONObject("structured_data")?.let { return it }
+            r.optJSONObject("structuredContent")?.let { return it }
+            r.optJSONArray("structured_data")?.let { return JSONObject().put("items", it) }
+            tryParseEmbeddedJsonObject(r)?.let { return it }
             return r
         }
+        root.optJSONObject("payload")?.let { p ->
+            p.optJSONObject("structured_data")?.let { return it }
+            return p
+        }
+        tryParseEmbeddedJsonObject(root)?.let { return it }
         return root
+    }
+
+    private fun extractTagArray(data: JSONObject): JSONArray {
+        val candidateKeys = listOf(
+            "items", "tags", "tree", "tag_tree", "tagTree",
+            "roots", "nodes", "list", "data", "children",
+        )
+        for (k in candidateKeys) {
+            data.optJSONArray(k)?.let { if (it.length() > 0) return it }
+            data.optJSONObject(k)?.let { nested ->
+                for (nk in candidateKeys) {
+                    nested.optJSONArray(nk)?.let { if (it.length() > 0) return it }
+                }
+            }
+        }
+        for (k in candidateKeys) {
+            data.optJSONArray(k)?.let { return it }
+        }
+        return JSONArray()
     }
 
     internal fun parseTagTree(root: JSONObject): List<SnapNoteTag> {
         val data = extractPayloadData(root)
-        val items = data.optJSONArray("items")
-            ?: data.optJSONArray("tags")
-            ?: data.optJSONArray("tree")
-            ?: JSONArray()
-        val out = ArrayList<SnapNoteTag>()
+        val items = extractTagArray(data)
+        data class RawTagNode(
+            val uuid: String,
+            val name: String,
+            val explicitPath: String,
+            val parentUuid: String,
+            val nestedPath: String,
+        )
+        val rawNodes = ArrayList<RawTagNode>()
+
+        fun optFirstString(obj: JSONObject, vararg keys: String): String {
+            for (k in keys) {
+                val v = obj.optString(k).trim()
+                if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) return v
+            }
+            return ""
+        }
 
         fun walk(arr: JSONArray, parentPath: String) {
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val uuid = obj.optString("tag_uuid")
-                    .ifBlank { obj.optString("uuid") }
-                    .ifBlank { obj.optString("id") }
-                    .trim()
-                val name = obj.optString("tag_name")
-                    .ifBlank { obj.optString("name") }
-                    .trim()
-                val explicitPath = obj.optString("full_path")
-                    .ifBlank { obj.optString("path") }
-                    .trim()
-                val path = when {
+                val obj = arr.optJSONObject(i)
+                if (obj == null) {
+                    val str = arr.optString(i).trim().removePrefix("#").trim()
+                    if (str.isNotEmpty()) {
+                        val full = if (parentPath.isNotEmpty()) "$parentPath/$str" else str
+                        rawNodes += RawTagNode(
+                            uuid = full,
+                            name = str.substringAfterLast('/'),
+                            explicitPath = full,
+                            parentUuid = "",
+                            nestedPath = full,
+                        )
+                    }
+                    continue
+                }
+                val core = obj.optJSONObject("tag") ?: obj.optJSONObject("node") ?: obj
+                val uuid = optFirstString(core, "tag_uuid", "tagUuid", "uuid", "id")
+                    .ifBlank { optFirstString(obj, "tag_uuid", "tagUuid", "uuid", "id") }
+                val name = optFirstString(
+                    core,
+                    "tag_name", "tagName", "name", "title", "label", "display_name", "displayName", "text",
+                ).ifBlank {
+                    optFirstString(
+                        obj,
+                        "tag_name", "tagName", "name", "title", "label", "display_name", "displayName", "text",
+                    )
+                }.removePrefix("#").trim()
+                val explicitPath = optFirstString(
+                    core,
+                    "full_path", "fullPath", "tag_path", "tagPath", "path", "full_name", "fullName",
+                ).ifBlank {
+                    optFirstString(
+                        obj,
+                        "full_path", "fullPath", "tag_path", "tagPath", "path", "full_name", "fullName",
+                    )
+                }.removePrefix("#").trim()
+                val parentUuid = optFirstString(core, "parent_uuid", "parentUuid", "parent_id", "parentId")
+                    .ifBlank { optFirstString(obj, "parent_uuid", "parentUuid", "parent_id", "parentId") }
+                val nestedPath = when {
                     explicitPath.isNotEmpty() -> explicitPath
                     parentPath.isNotEmpty() && name.isNotEmpty() -> "$parentPath/$name"
                     else -> name
                 }
-                if (path.isNotEmpty()) {
-                    out += SnapNoteTag(
-                        uuid = uuid.ifBlank { path },
-                        name = name.ifBlank { path.substringAfterLast('/') },
-                        fullPath = path,
+                if (nestedPath.isNotEmpty()) {
+                    rawNodes += RawTagNode(
+                        uuid = uuid,
+                        name = name.ifBlank { nestedPath.substringAfterLast('/') },
+                        explicitPath = explicitPath,
+                        parentUuid = parentUuid,
+                        nestedPath = nestedPath,
                     )
                 }
-                val children = obj.optJSONArray("children") ?: obj.optJSONArray("sub_tags")
+                val children = obj.optJSONArray("children")
+                    ?: obj.optJSONArray("sub_tags")
+                    ?: obj.optJSONArray("subTags")
+                    ?: obj.optJSONArray("child_tags")
+                    ?: obj.optJSONArray("childTags")
+                    ?: obj.optJSONArray("items")
+                    ?: obj.optJSONArray("nodes")
+                    ?: core.optJSONArray("children")
+                    ?: core.optJSONArray("sub_tags")
+                    ?: core.optJSONArray("subTags")
                 if (children != null && children.length() > 0) {
-                    walk(children, path)
+                    walk(children, nestedPath)
                 }
             }
         }
         walk(items, "")
-        return out.distinctBy { it.fullPath }
+
+        val byUuid = rawNodes.filter { it.uuid.isNotEmpty() }.associateBy { it.uuid }
+        fun resolveFullPath(node: RawTagNode): String {
+            if (node.explicitPath.isNotEmpty()) return node.explicitPath
+            if (node.nestedPath.contains('/')) return node.nestedPath
+            if (node.parentUuid.isEmpty()) return node.nestedPath
+            val chain = ArrayList<String>()
+            val visited = HashSet<String>()
+            var cur: RawTagNode? = node
+            while (cur != null) {
+                if (cur.uuid.isNotEmpty() && !visited.add(cur.uuid)) break
+                chain += cur.name
+                cur = if (cur.parentUuid.isNotEmpty()) byUuid[cur.parentUuid] else null
+            }
+            return chain.asReversed().joinToString("/")
+        }
+
+        return rawNodes.mapNotNull { n ->
+            val fullPath = resolveFullPath(n).trim().removePrefix("#").trim()
+            if (fullPath.isEmpty()) null
+            else SnapNoteTag(
+                uuid = n.uuid.ifBlank { fullPath },
+                name = n.name.ifBlank { fullPath.substringAfterLast('/') },
+                fullPath = fullPath,
+            )
+        }.distinctBy { it.fullPath }
     }
 
     internal fun parseMemoItem(obj: JSONObject): SnapNoteMemoItem? {
@@ -468,9 +628,8 @@ object SnapNoteSyncService {
         val req = Request.Builder()
             .url("$baseUrl/capabilities/call")
             .addHeader("Authorization", "Bearer ${token.trim()}")
-            .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json")
-            .post(payload.toString().toRequestBody(JSON_MT))
+            .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MT))
             .build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
@@ -490,11 +649,12 @@ object SnapNoteSyncService {
 
     /**
      * 1. 验证连接并拉取闪念笔记标签树。
+     * 0.40.7：若 tag_tree 返回空列表，自动回退尝试 tag_search 及近期笔记中的标签汇总，确保标签不遗漏。
      */
     suspend fun verifyAndFetchTags(
         context: Context,
         host: String,
-        port: String,
+        port: String = "",
         apiToken: String,
     ): Result<List<SnapNoteTag>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -502,14 +662,61 @@ object SnapNoteSyncService {
             require(cleanToken.isNotEmpty()) { "请填写闪念笔记 Token（st_xxx...）" }
             val baseUrl = buildDataSourceUrl(host, port)
             getServiceInfo(baseUrl, cleanToken)
-            val resp = callCapability(baseUrl, cleanToken, "snapnote.tag_tree", JSONObject())
-            val tags = parseTagTree(resp)
+            var tags = runCatching {
+                val resp = callCapability(baseUrl, cleanToken, "snapnote.tag_tree", JSONObject())
+                parseTagTree(resp)
+            }.getOrDefault(emptyList())
+            if (tags.isEmpty()) {
+                tags = runCatching {
+                    val searchResp = callCapability(
+                        baseUrl,
+                        cleanToken,
+                        "snapnote.tag_search",
+                        JSONObject().put("query", "").put("limit", 200),
+                    )
+                    parseTagTree(searchResp)
+                }.getOrDefault(emptyList())
+            }
+            if (tags.isEmpty()) {
+                tags = runCatching {
+                    val memoResp = callCapability(
+                        baseUrl,
+                        cleanToken,
+                        "snapnote.memo_search",
+                        JSONObject()
+                            .put("page", 1)
+                            .put("num", 50)
+                            .put("sort_field", "updated_at")
+                            .put("sort_order", "desc")
+                            .put("response_mode", "compact")
+                            .put("date_field", "updated_at")
+                            .put("date_from", "2000-01-01")
+                            .put("date_to", "2099-12-31"),
+                    )
+                    val data = extractPayloadData(memoResp)
+                    val items = data.optJSONArray("items") ?: JSONArray()
+                    val collected = LinkedHashSet<String>()
+                    for (i in 0 until items.length()) {
+                        val item = items.optJSONObject(i) ?: continue
+                        parseMemoItem(item)?.tags?.forEach { t ->
+                            val clean = t.trim().removePrefix("#").trim()
+                            if (clean.isNotEmpty()) collected += clean
+                        }
+                    }
+                    collected.map { path ->
+                        SnapNoteTag(uuid = path, name = path.substringAfterLast('/'), fullPath = path)
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val cleanHost = host.trim()
+            val hostHasPort = cleanHost.substringAfter("://", cleanHost).substringBefore('/').contains(':')
+            val savedPort = if (hostHasPort) "" else port.trim().ifBlank { DEFAULT_PORT }
             val cur = SnapNoteConfigStore.load(context)
             SnapNoteConfigStore.save(
                 context,
                 cur.copy(
-                    host = host.trim(),
-                    port = port.trim().ifBlank { "31090" },
+                    host = cleanHost,
+                    port = savedPort,
                     apiToken = cleanToken,
                     cachedTags = tags,
                 ),
