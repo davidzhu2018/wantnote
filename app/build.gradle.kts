@@ -36,8 +36,8 @@ android {
         applicationId = "com.davidzhu.wantnote"
         minSdk = 24
         targetSdk = 36
-        versionCode = 122
-        versionName = "0.41.9"
+        versionCode = 123
+        versionName = "0.42.0"
         buildConfigField("boolean", "SUPPORTS_ALL_FILES_ACCESS", "true")
     }
 

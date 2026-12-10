@@ -937,7 +937,7 @@ object BridgeSyncService {
                     if (platform == BridgePlatform.FLOMO) {
                         ExternalReadingSyncService.sendNoteToFlomo(settings.flomoWebhookUrl, note, tags).getOrThrow()
                     } else {
-                        val md = repository.loadContent(note)
+                        val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note))
                         InboxNoteService.sendNote(context, note, md, tags).getOrThrow()
                     }
                     pushedKeys += dedupKey

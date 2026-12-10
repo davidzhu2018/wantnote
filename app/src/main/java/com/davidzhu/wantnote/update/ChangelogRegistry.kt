@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.0",
+            date = "2026-12-10",
+            items = listOf(
+                "修复含 gallery 图集组件的笔记发送到一木笔记及其他全部生态平台时显示为代码块源码：推送前自动提取图集代码块内的全部图片链接并展开为标准 Markdown 图片语法，全平台同步与单篇发送均已统一接入",
+                "修复含图床链接的笔记发送到话袋时不显示图片：推送含公网图片的笔记到话袋时自动编码为 Quill Delta 富文本图片节点（Quill Delta image 节点）并附带 images/img_urls 字段，确保图片在话袋内正常展示",
+                "修复从话袋拉取到想记的笔记图片显示 JSON 源码乱码：全面解析话袋 Quill 内嵌与纯文本中的 styled-image 富文本图片对象，自动通过 Open API 与 CDN 节点解析并下载图片到本地 MediaStorage，彻底消除乱码",
+                "修复腾讯文档 MCP 连接成功但未获取到目录：修正 query_space_node 的 0 起始分页参数（num=0），并发兼容 manage.folder_list / query_space_node / query_space_list 多工具目录聚合与 rawText 兜底解析",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.9",
             date = "2026-12-10",
             items = listOf(

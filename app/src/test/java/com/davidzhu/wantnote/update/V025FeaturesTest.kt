@@ -1880,4 +1880,67 @@ class V025FeaturesTest {
         assertTrue(com.davidzhu.wantnote.sync.KDocsConfig.TOKEN_PORTAL_URL.startsWith("https://"))
         assertTrue(com.davidzhu.wantnote.sync.KDocsConfig.AUTH_GUIDE_URL.startsWith("https://"))
     }
+
+    @Test
+    fun v0420_galleryHuadaiAndTencentDocsFixes() {
+        // 1. gallery 图集代码块展开为标准 Markdown 图片
+        val galleryMd = """
+            前言
+            ```gallery
+            https://s3.bitiful.net/inbox3422/wantnote/1.jpg
+            https://s3.bitiful.net/inbox3422/wantnote/2.jpg
+            ```
+            结语
+        """.trimIndent()
+        val expanded = com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(galleryMd)
+        assertFalse(expanded.contains("```gallery"))
+        assertTrue(expanded.contains("![](https://s3.bitiful.net/inbox3422/wantnote/1.jpg)"))
+        assertTrue(expanded.contains("![](https://s3.bitiful.net/inbox3422/wantnote/2.jpg)"))
+        assertEquals(
+            listOf(
+                "https://s3.bitiful.net/inbox3422/wantnote/1.jpg",
+                "https://s3.bitiful.net/inbox3422/wantnote/2.jpg",
+            ),
+            com.davidzhu.wantnote.sync.SyncImageResolver.extractRemoteImageUrls(galleryMd),
+        )
+
+        // 2. 话袋含图推送自动编码为 Quill Delta JSON（含 {"insert":{"image":url}}）
+        val uploadPayload = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
+            title = "图集推送话袋",
+            bodyMarkdown = galleryMd,
+            folderId = "0",
+        )
+        val deltaStr = uploadPayload.getString("content")
+        assertTrue(deltaStr.startsWith("["))
+        assertTrue(deltaStr.contains(""""image":"https://s3.bitiful.net/inbox3422/wantnote/1.jpg""""))
+        assertEquals(2, uploadPayload.getJSONArray("images").length())
+
+        // 3. 话袋拉取 {"styled-image":{...}} 彻底替换，不残留 JSON 乱码
+        val rawHuadaiText = """
+            深入理解ISP Pipeline
+            {"styled-image":{"action":3,"create_time":1782518748,"file_id":"agpqmzmuz2yconpewbp24b2j74rhfpm4","name":"agpqmzmxebmkexxkrsc3rsj2hy.png","path":"pro/642/block/20260627/agpqmzmxebmkexxkrsc3rsj2hy.png","ratio":"0.415","size":545759,"style":"height: auto;"}}
+            正文继续
+        """.trimIndent()
+        val cleaned = com.davidzhu.wantnote.sync.HuadaiSyncService.quillDeltaOrTextToMarkdown(rawHuadaiText)
+        assertFalse(cleaned.contains("styled-image"))
+        assertTrue(cleaned.contains("huadai-file://resolve?"))
+        assertTrue(cleaned.contains("pro%2F642%2Fblock%2F20260627%2Fagpqmzmxebmkexxkrsc3rsj2hy.png"))
+
+        // 4. 腾讯文档 MCP 多格式目录解析（manage.folder_list / query_space_node / rawText）
+        val folderListPayload = org.json.JSONObject(
+            """{"data":{"folders":[{"folder_id":"fld_101","folder_name":"产品文档"},{"folder_id":"fld_102","folder_name":"研发周报"}]}}""",
+        )
+        val (parsedFolders, _) = com.davidzhu.wantnote.sync.TencentDocsSyncService.parseNodesFromPayload(
+            folderListPayload,
+            treatUnknownAsFolder = true,
+        )
+        assertEquals(2, parsedFolders.size)
+        assertEquals("fld_101", parsedFolders[0].id)
+        assertEquals("产品文档", parsedFolders[0].name)
+
+        val rawTextPayload = org.json.JSONObject().put("rawText", "- [文件夹] 团队知识库 (folder_id: sp_999)")
+        val (rawFolders, _) = com.davidzhu.wantnote.sync.TencentDocsSyncService.parseNodesFromPayload(rawTextPayload)
+        assertEquals(1, rawFolders.size)
+        assertEquals("sp_999", rawFolders[0].id)
+    }
 }

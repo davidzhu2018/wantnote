@@ -391,7 +391,7 @@ object WorkflowySyncService {
 
             candidates.forEachIndexed { idx, note ->
                 onProgress(0.15f + 0.8f * ((idx + 1).toFloat() / candidates.size.coerceAtLeast(1)), "正在同步：${note.title}")
-                val localMd = repository.loadContent(note)
+                val localMd = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note))
                 val nodeTitle = formatNodeTitle(note.title)
                 val nodeTags = repository.getTagsForNote(note.id).map { it.path }
                 val nodeNote = formatNodeNote(localMd, nodeTags)

@@ -827,7 +827,7 @@ object NotionSyncService {
                     val ratio = 0.10f + 0.88f * (processedNotes.toFloat() / totalNotes)
                     onProgress(ratio, "正在同步「${box.name}」($processedNotes/$totalNotes)：${title.take(18)}")
 
-                    val md = repository.loadContent(note).ifBlank { note.body }.trim()
+                    val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note).ifBlank { note.body }.trim())
                     if (md.isBlank() && note.title.isBlank()) {
                         skippedNotes += 1
                         continue

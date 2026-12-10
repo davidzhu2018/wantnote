@@ -19,6 +19,10 @@ import java.util.Locale
 object SyncImageResolver {
     private val MD_IMAGE_REGEX = Regex("""!\[([^\]\n]*)]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
     private val HTML_IMAGE_REGEX = Regex("""<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val GALLERY_BLOCK_REGEX = Regex(
+        """(?m)^[ \t]*(`{3,}|~{3,})[ \t]*gallery[^\n]*\r?\n([\s\S]*?)^[ \t]*\1[ \t]*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun isRemoteUrl(src: String): Boolean {
         val s = src.trim()
@@ -26,15 +30,39 @@ object SyncImageResolver {
     }
 
     /**
-     * 提取 Markdown / HTML 中的全部公网图片 URL（去重保序）。
+     * 0.42.0：将想记自定义图集代码块（```gallery ... ``` / ~~~gallery ... ~~~）展开为标准 Markdown 图片语法，
+     * 避免推送到一木笔记、话袋、腾讯文档、Notion、语雀等外部平台时以代码块源码形式展示。
+     */
+    fun expandGalleryBlocksToMarkdown(markdown: String): String {
+        if (markdown.isBlank() || !markdown.contains("gallery", ignoreCase = true)) return markdown
+        return GALLERY_BLOCK_REGEX.replace(markdown) { m ->
+            val body = m.groupValues[2]
+            val items = body.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { line ->
+                    when {
+                        MD_IMAGE_REGEX.containsMatchIn(line) -> line
+                        HTML_IMAGE_REGEX.containsMatchIn(line) -> line
+                        else -> "![]($line)"
+                    }
+                }
+                .toList()
+            if (items.isEmpty()) "" else items.joinToString("\n\n")
+        }
+    }
+
+    /**
+     * 提取 Markdown / HTML / gallery 图集中的全部公网图片 URL（去重保序）。
      */
     fun extractRemoteImageUrls(markdown: String): List<String> {
+        val expanded = expandGalleryBlocksToMarkdown(markdown)
         val urls = LinkedHashSet<String>()
-        MD_IMAGE_REGEX.findAll(markdown).forEach { m ->
+        MD_IMAGE_REGEX.findAll(expanded).forEach { m ->
             val src = m.groupValues[2].trim()
             if (isRemoteUrl(src)) urls += src
         }
-        HTML_IMAGE_REGEX.findAll(markdown).forEach { m ->
+        HTML_IMAGE_REGEX.findAll(expanded).forEach { m ->
             val src = m.groupValues[1].trim()
             if (isRemoteUrl(src)) urls += src
         }
@@ -66,8 +94,9 @@ object SyncImageResolver {
         context: Context,
         markdown: String,
     ): Triple<String, Int, Int> {
-        // 先将 HTML <img src="..."> 统一规范化为 Markdown ![图片](src)
-        var working = HTML_IMAGE_REGEX.replace(markdown) { m ->
+        // 0.42.0：先将 ```gallery 图集代码块展开为标准 Markdown 图片，再将 HTML <img src="..."> 统一规范化为 Markdown ![图片](src)
+        val galleryExpanded = expandGalleryBlocksToMarkdown(markdown)
+        var working = HTML_IMAGE_REGEX.replace(galleryExpanded) { m ->
             val src = m.groupValues[1].trim()
             val alt = Regex("""alt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
                 .find(m.value)?.groupValues?.get(1)?.trim().orEmpty()
@@ -237,5 +266,68 @@ object SyncImageResolver {
         val (bytes, ct) = fetched
         val ext = guessImageExtension(ct, url, bytes) ?: return null
         return runCatching { media.saveBytes(bytes, ext) }.getOrNull()
+    }
+
+    private fun isLikelyImageBytes(contentType: String?, bytes: ByteArray): Boolean {
+        if (bytes.size >= 4) {
+            if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return true
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return true
+            if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) return true
+            if (bytes.size >= 12 &&
+                bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            ) return true
+        }
+        val mime = contentType?.lowercase(Locale.US)?.substringBefore(';')?.trim().orEmpty()
+        return mime.startsWith("image/")
+    }
+
+    /**
+     * 0.42.0：依次尝试一组候选图片 URL，严格校验图片魔数或图片 MIME Content-Type，
+     * 成功后保存到本地 MediaStorage 并返回 `(本地相对路径, 命中的 URL)`。
+     */
+    fun downloadFirstValidImageToMedia(
+        context: Context,
+        candidateUrls: List<String>,
+        httpClient: OkHttpClient,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authHostHint: String? = null,
+        bearerToken: String? = null,
+    ): Pair<String, String>? {
+        if (candidateUrls.isEmpty()) return null
+        val media = MediaStorage(context)
+        for (url in candidateUrls.distinct()) {
+            if (!isRemoteUrl(url)) continue
+            val shouldSendAuthFirst = !authHostHint.isNullOrBlank() && url.contains(authHostHint, ignoreCase = true)
+            val attempts = if (shouldSendAuthFirst) listOf(true, false) else listOf(false, true)
+            for (includeAuth in attempts) {
+                val fetched = runCatching {
+                    val rb = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    extraHeaders.forEach { (k, v) -> rb.header(k, v) }
+                    if (includeAuth && !bearerToken.isNullOrBlank()) {
+                        rb.header("Authorization", "Bearer $bearerToken")
+                    }
+                    httpClient.newCall(rb.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val bytes = resp.body?.bytes() ?: return@runCatching null
+                        val ct = resp.header("Content-Type")
+                        if (bytes.isEmpty() || !isLikelyImageBytes(ct, bytes)) return@runCatching null
+                        bytes to ct
+                    }
+                }.getOrNull()
+                if (fetched != null) {
+                    val (bytes, ct) = fetched
+                    val ext = guessImageExtension(ct, url, bytes) ?: "png"
+                    val saved = runCatching { media.saveBytes(bytes, ext) }.getOrNull()
+                    if (!saved.isNullOrBlank()) {
+                        return saved to url
+                    }
+                }
+            }
+        }
+        return null
     }
 }

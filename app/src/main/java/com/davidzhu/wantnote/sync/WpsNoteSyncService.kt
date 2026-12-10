@@ -1460,7 +1460,7 @@ object WpsNoteSyncService {
                     }
                     candidates.forEachIndexed { idx, note ->
                         onProgress(0.55f + 0.4f * ((idx + 1).toFloat() / candidates.size.coerceAtLeast(1)), "正在推送：${note.title}")
-                        val localMd = repository.loadContent(note)
+                        val localMd = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note))
                         val title = note.title.trim().ifBlank { "想记笔记" }
                         val lHash = contentHash(title, localMd)
                         val existingMap = byLocal[note.id]

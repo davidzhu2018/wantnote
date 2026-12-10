@@ -387,7 +387,7 @@ object MusesSyncService {
 
             filtered.forEachIndexed { idx, note ->
                 val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
-                val md = repository.loadContent(note).ifBlank { note.body }.trim()
+                val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note).ifBlank { note.body }.trim())
                 val hash = contentHash(title, md, targetSpace)
                 val existing = spaceMappings[note.id]
                 if (existing != null && existing.contentHash == hash) {

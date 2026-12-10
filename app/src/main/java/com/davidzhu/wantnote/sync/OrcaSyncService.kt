@@ -740,7 +740,7 @@ object OrcaSyncService {
 
                     toPush.forEachIndexed { idx, note ->
                         val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
-                        val md = repository.loadContent(note).ifBlank { note.body }.trim()
+                        val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note).ifBlank { note.body }.trim())
                         val lHash = contentHash(title, md)
                         val existingMap = byLocal[note.id]
                         if (existingMap != null && existingMap.contentHash == lHash) {

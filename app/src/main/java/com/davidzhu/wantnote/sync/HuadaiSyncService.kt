@@ -230,6 +230,30 @@ object HuadaiSyncService {
     const val UNFILED_FOLDER_ID = "0"
     private val JSON_MT = "application/json".toMediaType()
 
+    private const val HUADAI_FILE_SCHEME = "huadai-file://resolve"
+    private val HUADAI_MARKER_REGEX = Regex("""!\[([^\]\n]*)]\(\s*(huadai-file://resolve\?[^)\s]+)\s*\)""")
+    private val MD_INLINE_IMG_REGEX = Regex("""!\[([^\]\n]*)]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
+
+    @Volatile
+    private var cachedHuadaiCdnHost: String? = null
+
+    private val HUADAI_CANDIDATE_HOSTS = listOf(
+        "https://static.ihuadai.cn",
+        "https://cdn.ihuadai.cn",
+        "https://oss.ihuadai.cn",
+        "https://file.ihuadai.cn",
+        "https://img.ihuadai.cn",
+        "https://media.ihuadai.cn",
+        "https://ihuadai.oss-cn-hangzhou.aliyuncs.com",
+        "https://ihuadai.oss-cn-beijing.aliyuncs.com",
+        "https://ihuadai.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai.oss-cn-hangzhou.aliyuncs.com",
+        "https://huadai-pro.oss-cn-hangzhou.aliyuncs.com",
+        "https://huadai-file.oss-cn-hangzhou.aliyuncs.com",
+        "https://ihuadai-file.oss-cn-hangzhou.aliyuncs.com",
+        "https://openapi.ihuadai.cn",
+    )
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -276,6 +300,236 @@ object HuadaiSyncService {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    private fun buildHuadaiFileMarker(path: String, fileId: String, name: String): String {
+        val encPath = java.net.URLEncoder.encode(path.trim().trimStart('/'), "UTF-8")
+        val encId = java.net.URLEncoder.encode(fileId.trim(), "UTF-8")
+        val encName = java.net.URLEncoder.encode(name.trim(), "UTF-8")
+        return "$HUADAI_FILE_SCHEME?path=$encPath&file_id=$encId&name=$encName"
+    }
+
+    internal fun extractStyledImageRef(obj: JSONObject): String? {
+        val styled = obj.optJSONObject("styled-image")
+            ?: obj.optJSONObject("styled_image")
+            ?: obj.optJSONObject("styledImage")
+        val target = styled ?: obj
+        extractUrlFromAny(target)?.let { return it }
+        val innerKeys = listOf("image", "img", "picture", "photo", "file", "attachment", "media")
+        for (k in innerKeys) {
+            extractUrlFromAny(target.opt(k))?.let { return it }
+        }
+        val path = target.optString("path").ifBlank { target.optString("oss_path") }.trim()
+        val fileId = target.optString("file_id").ifBlank { target.optString("fileId") }.trim()
+        val name = target.optString("name").ifBlank { target.optString("file_name") }.trim()
+        if (path.isNotBlank() || fileId.isNotBlank()) {
+            if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
+                return path
+            }
+            return buildHuadaiFileMarker(path, fileId, name)
+        }
+        return null
+    }
+
+    /**
+     * 0.42.0：扫描并替换正文中的内嵌 `{"styled-image":{...}}` JSON 文本块，防止拉取到想记时出现源码乱码。
+     */
+    internal fun replaceEmbeddedStyledImageJson(text: String): String {
+        if (!text.contains("styled-image", ignoreCase = true) && !text.contains("styled_image", ignoreCase = true)) {
+            return text
+        }
+        val out = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            if (text[i] == '{') {
+                val probe = text.substring(i, minOf(n, i + 40))
+                if (probe.contains("\"styled-image\"", ignoreCase = true) ||
+                    probe.contains("\"styled_image\"", ignoreCase = true)
+                ) {
+                    var depth = 0
+                    var inStr = false
+                    var escaped = false
+                    var end = -1
+                    for (j in i until n) {
+                        val c = text[j]
+                        if (inStr) {
+                            if (escaped) {
+                                escaped = false
+                            } else if (c == '\\') {
+                                escaped = true
+                            } else if (c == '"') {
+                                inStr = false
+                            }
+                        } else {
+                            when (c) {
+                                '"' -> inStr = true
+                                '{' -> depth += 1
+                                '}' -> {
+                                    depth -= 1
+                                    if (depth == 0) {
+                                        end = j
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (end > i) {
+                        val rawJson = text.substring(i, end + 1)
+                        val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
+                        val ref = parsed?.let { extractStyledImageRef(it) }
+                        if (!ref.isNullOrBlank()) {
+                            out.append("\n\n![图片]($ref)\n\n")
+                        }
+                        i = end + 1
+                        continue
+                    }
+                }
+            }
+            out.append(text[i])
+            i += 1
+        }
+        return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    /**
+     * 0.42.0：将含公网图片的 Markdown 转换为话袋富文本块兼容的 Quill Delta JSON 数组，
+     * 让话袋编辑器能以图片节点（`{"insert":{"image":"https://..."}}`）原生渲染图片而非纯文本源码。
+     */
+    internal fun markdownToQuillDeltaJson(markdown: String): String {
+        val expanded = SyncImageResolver.expandGalleryBlocksToMarkdown(markdown)
+        val ops = JSONArray()
+
+        fun appendInlineText(segment: String) {
+            if (segment.isEmpty()) return
+            // 处理常见行内链接 [text](url) 与加粗 **text**
+            val tokenRegex = Regex("""(\[([^\]\n]+)]\((https?://[^)\s]+)\)|\*\*([^*\n]+)\*\*)""")
+            var cursor = 0
+            for (m in tokenRegex.findAll(segment)) {
+                if (m.range.first > cursor) {
+                    ops.put(JSONObject().put("insert", segment.substring(cursor, m.range.first)))
+                }
+                val linkText = m.groupValues[2]
+                val linkUrl = m.groupValues[3]
+                val boldText = m.groupValues[4]
+                if (linkUrl.isNotBlank()) {
+                    ops.put(
+                        JSONObject()
+                            .put("insert", linkText)
+                            .put("attributes", JSONObject().put("link", linkUrl)),
+                    )
+                } else if (boldText.isNotBlank()) {
+                    ops.put(
+                        JSONObject()
+                            .put("insert", boldText)
+                            .put("attributes", JSONObject().put("bold", true)),
+                    )
+                }
+                cursor = m.range.last + 1
+            }
+            if (cursor < segment.length) {
+                ops.put(JSONObject().put("insert", segment.substring(cursor)))
+            }
+        }
+
+        val lines = expanded.replace("\r\n", "\n").split('\n')
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                ops.put(JSONObject().put("insert", "\n"))
+                continue
+            }
+            val imgMatches = MD_INLINE_IMG_REGEX.findAll(rawLine).toList()
+            if (imgMatches.isNotEmpty()) {
+                var cursor = 0
+                for (im in imgMatches) {
+                    val before = rawLine.substring(cursor, im.range.first).trim()
+                    if (before.isNotEmpty()) {
+                        appendInlineText(before)
+                        ops.put(JSONObject().put("insert", "\n"))
+                    }
+                    val src = im.groupValues[2].trim()
+                    if (SyncImageResolver.isRemoteUrl(src)) {
+                        ops.put(JSONObject().put("insert", JSONObject().put("image", src)))
+                        ops.put(JSONObject().put("insert", "\n"))
+                    } else {
+                        appendInlineText(im.value)
+                        ops.put(JSONObject().put("insert", "\n"))
+                    }
+                    cursor = im.range.last + 1
+                }
+                val after = rawLine.substring(cursor).trim()
+                if (after.isNotEmpty()) {
+                    appendInlineText(after)
+                    ops.put(JSONObject().put("insert", "\n"))
+                }
+                continue
+            }
+
+            val headingMatch = Regex("""^(#{1,6})\s+(.*)$""").find(trimmed)
+            val checkedMatch = Regex("""^[-*+]\s+\[[xX]]\s+(.*)$""").find(trimmed)
+            val uncheckedMatch = Regex("""^[-*+]\s+\[\s]\s+(.*)$""").find(trimmed)
+            val bulletMatch = Regex("""^[-*+]\s+(.*)$""").find(trimmed)
+            val orderedMatch = Regex("""^\d+\.\s+(.*)$""").find(trimmed)
+            val quoteMatch = Regex("""^>\s?(.*)$""").find(trimmed)
+
+            when {
+                headingMatch != null -> {
+                    appendInlineText(headingMatch.groupValues[2].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("header", headingMatch.groupValues[1].length)),
+                    )
+                }
+                checkedMatch != null -> {
+                    appendInlineText(checkedMatch.groupValues[1].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("list", "checked")),
+                    )
+                }
+                uncheckedMatch != null -> {
+                    appendInlineText(uncheckedMatch.groupValues[1].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("list", "unchecked")),
+                    )
+                }
+                bulletMatch != null -> {
+                    appendInlineText(bulletMatch.groupValues[1].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("list", "bullet")),
+                    )
+                }
+                orderedMatch != null -> {
+                    appendInlineText(orderedMatch.groupValues[1].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("list", "ordered")),
+                    )
+                }
+                quoteMatch != null -> {
+                    appendInlineText(quoteMatch.groupValues[1].trim())
+                    ops.put(
+                        JSONObject()
+                            .put("insert", "\n")
+                            .put("attributes", JSONObject().put("blockquote", true)),
+                    )
+                }
+                else -> {
+                    appendInlineText(rawLine)
+                    ops.put(JSONObject().put("insert", "\n"))
+                }
+            }
+        }
+        return ops.toString()
+    }
+
     /**
      * 兼容话袋返回的 Markdown 字符串或 Quill Delta JSON 数组（`[{"insert":"...","attributes":{...}}]`），统一转为标准 Markdown。
      */
@@ -290,12 +544,12 @@ object HuadaiSyncService {
                     trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
                     trimmed.startsWith("{") && trimmed.contains("\"ops\"") ->
                         runCatching { JSONObject(trimmed).optJSONArray("ops") }.getOrNull()
-                    else -> return trimmed
+                    else -> return replaceEmbeddedStyledImageJson(trimmed)
                 }
             }
-            else -> return raw.toString().trim()
+            else -> return replaceEmbeddedStyledImageJson(raw.toString().trim())
         }
-        if (opsArray == null) return raw.toString().trim()
+        if (opsArray == null) return replaceEmbeddedStyledImageJson(raw.toString().trim())
 
         val lines = ArrayList<String>()
         val curLine = StringBuilder()
@@ -348,13 +602,7 @@ object HuadaiSyncService {
                     }
                 }
                 is JSONObject -> {
-                    val imgUrl = extractUrlFromAny(insertVal.opt("image"))
-                        ?: extractUrlFromAny(insertVal.opt("img"))
-                        ?: extractUrlFromAny(insertVal.opt("picture"))
-                        ?: extractUrlFromAny(insertVal.opt("photo"))
-                        ?: extractUrlFromAny(insertVal.opt("file"))
-                        ?: extractUrlFromAny(insertVal.opt("attachment"))
-                        ?: extractUrlFromAny(insertVal.opt("media"))
+                    val imgUrl = extractStyledImageRef(insertVal)
                     if (!imgUrl.isNullOrBlank()) {
                         curLine.append("\n\n![图片]($imgUrl)\n\n")
                     }
@@ -364,7 +612,9 @@ object HuadaiSyncService {
         if (curLine.isNotEmpty()) {
             lines += curLine.toString()
         }
-        return lines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+        return replaceEmbeddedStyledImageJson(lines.joinToString("\n"))
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     private fun checkResponse(root: JSONObject) {
@@ -732,6 +982,102 @@ object HuadaiSyncService {
         return all.values.toList()
     }
 
+    private fun parseQueryParam(markerUrl: String, key: String): String {
+        val q = markerUrl.substringAfter('?', "")
+        if (q.isBlank()) return ""
+        for (pair in q.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq) == key) {
+                return runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault("")
+            }
+        }
+        return ""
+    }
+
+    private fun resolveHuadaiFileUrlViaApi(
+        origin: String,
+        apiKey: String,
+        fileId: String,
+        path: String,
+    ): String? {
+        val endpoints = ArrayList<String>()
+        if (fileId.isNotBlank()) {
+            val encId = java.net.URLEncoder.encode(fileId, "UTF-8")
+            endpoints += "/file/$encId"
+            endpoints += "/files/$encId"
+            endpoints += "/file/url?file_id=$encId"
+        }
+        if (path.isNotBlank()) {
+            val encPath = java.net.URLEncoder.encode(path, "UTF-8")
+            endpoints += "/file/url?path=$encPath"
+            if (fileId.isNotBlank()) {
+                val encId = java.net.URLEncoder.encode(fileId, "UTF-8")
+                endpoints += "/block/file?file_id=$encId&path=$encPath"
+            }
+        }
+        for (ep in endpoints) {
+            val resp = runCatching { getJson(origin, apiKey, ep) }.getOrNull() ?: continue
+            val dataObj = resp.optJSONObject("data") ?: resp
+            extractUrlFromAny(dataObj)?.let { return it }
+            extractUrlFromAny(resp.opt("data"))?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveHuadaiFileMarkers(
+        context: Context,
+        origin: String,
+        apiKey: String,
+        markdown: String,
+    ): String {
+        if (!markdown.contains(HUADAI_FILE_SCHEME)) return markdown
+        val cleanKey = cleanApiKey(apiKey)
+        val headers = mapOf(
+            "Referer" to "https://ihuadai.cn/",
+            "Origin" to "https://ihuadai.cn",
+        )
+        return HUADAI_MARKER_REGEX.replace(markdown) { m ->
+            val alt = m.groupValues[1].ifBlank { "图片" }
+            val markerUrl = m.groupValues[2]
+            val path = parseQueryParam(markerUrl, "path").trimStart('/')
+            val fileId = parseQueryParam(markerUrl, "file_id")
+            val name = parseQueryParam(markerUrl, "name")
+
+            val candidates = ArrayList<String>()
+            resolveHuadaiFileUrlViaApi(origin, apiKey, fileId, path)?.let { candidates += it }
+            if (path.isNotBlank()) {
+                cachedHuadaiCdnHost?.let { host ->
+                    candidates += "${host.trimEnd('/')}/$path"
+                }
+                HUADAI_CANDIDATE_HOSTS.forEach { host ->
+                    candidates += "${host.trimEnd('/')}/$path"
+                }
+            }
+            val downloaded = SyncImageResolver.downloadFirstValidImageToMedia(
+                context = context,
+                candidateUrls = candidates,
+                httpClient = httpClient,
+                extraHeaders = headers,
+                authHostHint = "ihuadai.cn",
+                bearerToken = cleanKey,
+            )
+            if (downloaded != null) {
+                val (localPath, winningUrl) = downloaded
+                val schemeEnd = winningUrl.indexOf("://")
+                if (schemeEnd > 0) {
+                    val slashIdx = winningUrl.indexOf('/', schemeEnd + 3)
+                    if (slashIdx > 0) {
+                        cachedHuadaiCdnHost = winningUrl.substring(0, slashIdx)
+                    }
+                }
+                "![$alt]($localPath)"
+            } else {
+                val label = name.ifBlank { fileId.ifBlank { path.substringAfterLast('/') } }.ifBlank { "未命名图片" }
+                "> [话袋图片：$label]"
+            }
+        }
+    }
+
     internal fun buildUploadBlockPayload(
         title: String,
         bodyMarkdown: String,
@@ -739,12 +1085,18 @@ object HuadaiSyncService {
         createTimeSec: Long = System.currentTimeMillis() / 1000L,
     ): JSONObject {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
-        val cleanBody = bodyMarkdown.trim().ifBlank { cleanTitle }
+        val cleanBody = SyncImageResolver.expandGalleryBlocksToMarkdown(bodyMarkdown).trim().ifBlank { cleanTitle }
         val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
+        // 0.42.0：含远程图片时将正文编码为话袋 Quill Delta JSON（{"insert":{"image":url}}），确保图片在话袋内正常渲染
+        val payloadContent = if (imageUrls.isNotEmpty()) {
+            markdownToQuillDeltaJson(cleanBody)
+        } else {
+            cleanBody
+        }
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
-            put("content", cleanBody)
+            put("content", payloadContent)
             put("create_time", createTimeSec)
             put("is_collect", 0)
             put("is_todo", 0)
@@ -784,10 +1136,15 @@ object HuadaiSyncService {
 
         if (!existingUniqueId.isNullOrBlank()) {
             val imageUrls = SyncImageResolver.extractRemoteImageUrls(finalBody)
+            val updateContent = if (imageUrls.isNotEmpty()) {
+                markdownToQuillDeltaJson(finalBody)
+            } else {
+                finalBody
+            }
             val updatePayload = JSONObject().apply {
                 put("unique_id", existingUniqueId)
                 put("type", 1)
-                put("content", finalBody)
+                put("content", updateContent)
                 if (imageUrls.isNotEmpty()) {
                     put("images", JSONArray(imageUrls))
                     put("img_urls", JSONArray(imageUrls))
@@ -895,9 +1252,15 @@ object HuadaiSyncService {
                         skipped += 1
                         return@forEachIndexed
                     }
+                    val resolvedBody = resolveHuadaiFileMarkers(
+                        context = context,
+                        origin = origin,
+                        apiKey = cfg.apiKey,
+                        markdown = rawBody,
+                    )
                     val body = SyncImageResolver.localizeRemoteImages(
                         context = context,
-                        markdown = rawBody,
+                        markdown = resolvedBody,
                         httpClient = httpClient,
                         extraHeaders = mapOf(
                             "Referer" to "https://ihuadai.cn/",

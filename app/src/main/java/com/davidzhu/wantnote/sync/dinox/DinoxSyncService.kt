@@ -560,7 +560,7 @@ class DinoxSyncService(
             ?: return@withContext Result.failure(DinoxApiException("笔记不存在"))
         val titles = notes.getAllNotes().associate { it.id to SearchText.displayTitle(it) }
         val content = NoteLinkCodec.renderPlain(
-            notes.loadContent(note),
+            com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(notes.loadContent(note)),
             resolveTitle = { titles[it] },
             missingLabel = "笔记链接",
         )

@@ -990,7 +990,7 @@ fun HomeScreen(
                 busyLabel = "正在发送到语雀「$repoName」…"
                 scope.launch {
                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        repository.loadContent(target.note)
+                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                     }
                     val res = com.davidzhu.wantnote.sync.YuqueSyncService.sendNoteToRepo(
                         context = context,
@@ -1022,7 +1022,7 @@ fun HomeScreen(
                 busyLabel = "正在发送到得到大脑「$topicName」…"
                 scope.launch {
                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        repository.loadContent(target.note)
+                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                     }
                     val res = com.davidzhu.wantnote.sync.GetNoteSyncService.sendNoteToTopic(
                         context = context,
@@ -1055,7 +1055,7 @@ fun HomeScreen(
                 busyLabel = "正在发送到新枝「$containerTitle」…"
                 scope.launch {
                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        repository.loadContent(target.note)
+                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                     }
                     val res = com.davidzhu.wantnote.sync.XinzhiSyncService.sendNoteToContainer(
                         context = context,
@@ -1091,7 +1091,7 @@ fun HomeScreen(
                 busyLabel = "正在发送到 ${platform.displayName}「$spaceName」…"
                 scope.launch {
                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        repository.loadContent(target.note)
+                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                     }
                     val res: Result<String> = when (platform) {
                         com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.OBSIDIAN ->
@@ -1431,7 +1431,7 @@ fun HomeScreen(
                                 busyLabel = "正在发送到 inBox 笔记…"
                                 scope.launch {
                                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        repository.loadContent(target.note)
+                                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                                     }
                                     val result = com.davidzhu.wantnote.sync.InboxNoteService.sendNote(
                                         context = context,
@@ -1455,7 +1455,7 @@ fun HomeScreen(
                                 busyLabel = "正在发送到写拉松 Writeathon…"
                                 scope.launch {
                                     val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        repository.loadContent(target.note)
+                                        com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                                     }
                                     val result = com.davidzhu.wantnote.sync.WriteathonSyncService.sendNoteToWriteathon(
                                         context = context,
@@ -1521,7 +1521,7 @@ fun HomeScreen(
                                     val tagPaths = target.tags.map { it.path }
                                     scope.launch {
                                         val md = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            repository.loadContent(target.note)
+                                            com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(target.note))
                                         }
                                         val result = com.davidzhu.wantnote.sync.NotionSyncService.sendSingleNote(
                                             context = context,

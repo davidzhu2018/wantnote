@@ -917,7 +917,7 @@ object OneNoteSyncService {
 
                 val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
-                    val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
+                    val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(localNote).ifBlank { localNote.body }.trim())
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
                     if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
                     if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {

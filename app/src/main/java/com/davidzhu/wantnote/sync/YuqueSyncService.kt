@@ -715,7 +715,7 @@ object YuqueSyncService {
                 }
                 val seenLocalPushFps = HashSet<String>()
                 filteredLocals.forEachIndexed { idx, localNote ->
-                    val md = repository.loadContent(localNote)
+                    val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(localNote))
                     if (localNote.title.isBlank() && md.isBlank()) return@forEachIndexed
                     val pushTitle = localNote.title.ifBlank { "想记笔记" }
                     if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(pushTitle, md))) {
