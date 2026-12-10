@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.6",
+            date = "2026-12-10",
+            items = listOf(
+                "修复一木笔记拉取报错「没有给 noteIds」：严格按照官方 MCP 工具命名优先调用 note_recent / note_search 获取笔记列表，再按每批 10 篇传入 noteIds 调用 note_get 批量拉取全文，并兼容 tag_list / folder_list 层级目录与 note_create / note_update 写入",
+                "生态互联新增「话袋（Huadai）」Open API 双向同步：配置页面内嵌话袋 API Key 获取超链接（https://ihuadai.cn/desktop/openai），支持按文件夹手动单向拉取、创建单向/双向同步规则、Quill Delta/Markdown 自动转换与后台全局进度 Toast",
+                "将话袋正式加入跨平台「桥接互联」双向平台池与首页卡片长按「发送到话袋」快捷入口",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.5",
             date = "2026-12-09",
             items = listOf(

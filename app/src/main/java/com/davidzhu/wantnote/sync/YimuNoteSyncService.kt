@@ -30,14 +30,17 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 0.41.5：一木笔记（Yimu Note）云端 MCP 双向同步服务。
+ * 0.41.5 / 0.41.6：一木笔记（Yimu Note）云端 MCP 双向同步服务。
  *
- * 接入规范（参考一木笔记官方 MCP 接入指南）：
+ * 接入规范（参考官方文档 https://yimunote.com/note/manual/mcp.html）：
  * - 传输方式：Streamable HTTP（`streamable-http`）
  * - 默认云端地址：`https://yimunote.com/mcp`
- * - 认证请求头：`Authorization: Bearer <令牌>`
- * - 令牌获取：一木笔记 App →「设置 → MCP 连接 → 创建令牌」（支持直接粘贴令牌或完整 JSON/TOML 配置片段）
- * - 通过标准 MCP `initialize` + `tools/list` 动态发现远端工具及参数 Schema，支持拉取、推送、双向同步与跨平台桥接。
+ * - 认证请求头：`Authorization: Bearer <令牌>`（`ymn_mcp_...`）
+ * - 核心工具：
+ *   - 检索/列表：`note_search`（按关键词/标签/文件夹/时间检索，每次最多 50 条）、`note_recent`（最近 1~90 天）
+ *   - 批量读取全文：`note_get`（传 `noteIds` 数组，每次最多 10 篇）
+ *   - 空间列表：`tag_list` / `folder_list`
+ *   - 写入：`note_create` / `note_update`
  */
 data class YimuSpaceItem(
     val id: String,
@@ -255,13 +258,6 @@ object YimuNoteSyncService {
     internal fun buildJsonRequestBody(payload: JSONObject): RequestBody =
         payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA)
 
-    /**
-     * 支持用户直接粘贴：
-     * 1. 一木笔记 App「复制配置片段」完整 JSON（`mcpServers.yimu-note`）
-     * 2. Codex TOML 配置片段（`url = "..."` + `Authorization = "Bearer ..."`）
-     * 3. Claude Code 命令片段（`--header "Authorization: Bearer ..."`）
-     * 4. `Authorization: Bearer <令牌>`、`Bearer <令牌>` 或裸令牌
-     */
     internal fun parseEndpointAndToken(rawEndpoint: String, rawInput: String): Pair<String, String> {
         val epDefault = rawEndpoint.trim().ifBlank { YimuNoteConfig.DEFAULT_ENDPOINT }
         val trimmed = rawInput.trim()
@@ -309,7 +305,7 @@ object YimuNoteSyncService {
             }
         }
 
-        // 2. TOML / CLI 命令片段解析（含 Authorization: Bearer ... 或 Authorization = "Bearer ..."）
+        // 2. TOML / CLI 命令片段解析
         val urlMatch = Regex("""https?://[^\s"'`]+/mcp[^\s"'`]*""", RegexOption.IGNORE_CASE).find(trimmed)
         val bearerMatch = Regex("""Bearer\s+([A-Za-z0-9._\-+/=]+)""", RegexOption.IGNORE_CASE).find(trimmed)
         if (bearerMatch != null) {
@@ -483,7 +479,7 @@ object YimuNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.41.5")
+                    put("version", "0.41.6")
                 })
             })
         }
@@ -563,7 +559,7 @@ object YimuNoteSyncService {
         block(McpSessionContext(toolsMap, caller))
     }
 
-    private fun pickTool(
+    internal fun pickTool(
         tools: Map<String, YimuMcpTool>,
         exactPriority: List<String>,
         fuzzyPredicate: (YimuMcpTool) -> Boolean,
@@ -573,6 +569,37 @@ object YimuNoteSyncService {
             tools.values.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
         }
         return tools.values.firstOrNull(fuzzyPredicate)
+    }
+
+    internal fun pickNoteListTool(tools: Map<String, YimuMcpTool>, hasFilter: Boolean): YimuMcpTool? {
+        val priority = if (hasFilter) {
+            listOf("note_search", "search_notes", "note_recent", "note_list", "list_notes", "query_notes", "find_notes")
+        } else {
+            listOf("note_recent", "note_search", "note_list", "list_notes", "search_notes", "query_notes", "find_notes")
+        }
+        return pickTool(tools, priority) { t ->
+            val n = t.name.lowercase()
+            val requiresNoteIds = t.paramKeys.any {
+                it.equals("noteIds", ignoreCase = true) ||
+                    it.equals("note_ids", ignoreCase = true) ||
+                    it.equals("noteId", ignoreCase = true) ||
+                    it.equals("note_id", ignoreCase = true)
+            }
+            !requiresNoteIds &&
+                (n.contains("note") || n.contains("memo")) &&
+                (n.contains("search") || n.contains("recent") || n.contains("list") || n.contains("find") || n.contains("query")) &&
+                !n.contains("get") && !n.contains("detail") && !n.contains("create") && !n.contains("update") && !n.contains("delete")
+        }
+    }
+
+    internal fun pickNoteReadTool(tools: Map<String, YimuMcpTool>): YimuMcpTool? = pickTool(
+        tools,
+        listOf("note_get", "get_notes", "get_note", "read_note", "note_read", "get_note_detail", "note_detail"),
+    ) { t ->
+        val n = t.name.lowercase()
+        (n.contains("note") || n.contains("memo")) &&
+            (n.contains("get") || n.contains("read") || n.contains("detail")) &&
+            !n.contains("list") && !n.contains("search") && !n.contains("recent")
     }
 
     private fun extractArrayFromPayload(payload: JSONObject, vararg keys: String): JSONArray? {
@@ -608,9 +635,9 @@ object YimuNoteSyncService {
 
     internal fun parseNoteSummary(o: JSONObject): YimuNoteSummary? {
         val obj = o.optJSONObject("note") ?: o
-        val id = obj.optString("id")
+        val id = obj.optString("noteId")
             .ifBlank { obj.optString("note_id") }
-            .ifBlank { obj.optString("noteId") }
+            .ifBlank { obj.optString("id") }
             .ifBlank { obj.optString("uuid") }
             .ifBlank { obj.optString("guid") }
             .ifBlank { obj.optString("_id") }
@@ -621,6 +648,7 @@ object YimuNoteSyncService {
             .ifBlank { obj.optString("body") }
             .ifBlank { obj.optString("text") }
             .ifBlank { obj.optString("md") }
+            .ifBlank { obj.optString("preview") }
             .ifBlank { obj.optString("summary") }
             .ifBlank { obj.optString("snippet") }
             .trim()
@@ -637,7 +665,7 @@ object YimuNoteSyncService {
                 .ifBlank { "一木笔记" }
         }
         val tags = ArrayList<String>()
-        val tagArr = obj.optJSONArray("tags") ?: obj.optJSONArray("tagList") ?: obj.optJSONArray("labels")
+        val tagArr = obj.optJSONArray("tags") ?: obj.optJSONArray("tagNames") ?: obj.optJSONArray("tagList") ?: obj.optJSONArray("labels")
         if (tagArr != null) {
             for (i in 0 until tagArr.length()) {
                 val tObj = tagArr.optJSONObject(i)
@@ -656,28 +684,29 @@ object YimuNoteSyncService {
                 }
             }
         }
-        val folderId = obj.optString("folder_id")
-            .ifBlank { obj.optString("folderId") }
-            .ifBlank { obj.optString("notebook_id") }
+        val folderId = obj.optString("folderId")
+            .ifBlank { obj.optString("folder_id") }
             .ifBlank { obj.optString("notebookId") }
-            .ifBlank { obj.optString("category_id") }
+            .ifBlank { obj.optString("notebook_id") }
             .ifBlank { obj.optString("categoryId") }
+            .ifBlank { obj.optString("category_id") }
             .trim()
-        val folderName = obj.optString("folder_name")
-            .ifBlank { obj.optString("folderName") }
+        val folderName = obj.optString("folderName")
+            .ifBlank { obj.optString("folder_name") }
             .ifBlank { obj.optString("folder") }
-            .ifBlank { obj.optString("notebook_name") }
+            .ifBlank { obj.optString("notebookName") }
             .ifBlank { obj.optString("notebook") }
             .ifBlank { obj.optString("category") }
             .trim()
         val updatedAtMs = parseTimestampMs(
-            obj.opt("updated_at")
-                ?: obj.opt("updatedAt")
-                ?: obj.opt("update_time")
+            obj.opt("updatedAt")
+                ?: obj.opt("updated_at")
                 ?: obj.opt("updateTime")
+                ?: obj.opt("update_time")
+                ?: obj.opt("modifiedAt")
                 ?: obj.opt("modified_at")
-                ?: obj.opt("created_at")
-                ?: obj.opt("createdAt"),
+                ?: obj.opt("createdAt")
+                ?: obj.opt("created_at"),
         )
         return YimuNoteSummary(
             id = id,
@@ -692,32 +721,33 @@ object YimuNoteSyncService {
 
     private fun parseSpacesFromPayload(payload: JSONObject, kind: String): List<YimuSpaceItem> {
         val out = ArrayList<YimuSpaceItem>()
-        val arr = extractArrayFromPayload(
-            payload,
-            "tags", "folders", "notebooks", "categories", "spaces", "items", "list", "records", "results",
-        )
-        if (arr != null) {
+        fun collectArr(arr: JSONArray?, parentPrefix: String = "") {
+            if (arr == null) return
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i)
                 if (obj != null) {
-                    val name = obj.optString("name")
+                    val rawName = obj.optString("name")
                         .ifBlank { obj.optString("title") }
                         .ifBlank { obj.optString("tag") }
+                        .ifBlank { obj.optString("tagName") }
                         .ifBlank { obj.optString("label") }
+                        .ifBlank { obj.optString("folderName") }
                         .ifBlank { obj.optString("folder_name") }
                         .trim()
                         .trimStart('#')
                         .trim()
-                    val id = obj.optString("id")
+                    val fullName = if (parentPrefix.isNotBlank() && rawName.isNotBlank()) "$parentPrefix/$rawName" else rawName
+                    val id = obj.optString("folderId")
                         .ifBlank { obj.optString("folder_id") }
-                        .ifBlank { obj.optString("notebook_id") }
-                        .ifBlank { obj.optString("category_id") }
-                        .ifBlank { obj.optString("tag_id") }
-                        .ifBlank { name }
+                        .ifBlank { obj.optString("id") }
+                        .ifBlank { obj.optString("notebookId") }
+                        .ifBlank { obj.optString("tagId") }
+                        .ifBlank { rawName }
                         .trim()
-                    if (name.isNotBlank()) {
-                        out += YimuSpaceItem(id = id, name = name, kind = kind)
+                    if (fullName.isNotBlank()) {
+                        out += YimuSpaceItem(id = id, name = fullName, kind = kind)
                     }
+                    collectArr(obj.optJSONArray("children") ?: obj.optJSONArray("subFolders"), fullName)
                 } else {
                     val str = arr.optString(i).trim().trimStart('#').trim()
                     if (str.isNotBlank()) {
@@ -725,6 +755,13 @@ object YimuNoteSyncService {
                     }
                 }
             }
+        }
+        val arr = extractArrayFromPayload(
+            payload,
+            "tags", "folders", "notebooks", "categories", "spaces", "items", "list", "records", "results",
+        )
+        if (arr != null) {
+            collectArr(arr)
         } else {
             val rawText = payload.optString("rawText").trim()
             if (rawText.isNotBlank()) {
@@ -752,10 +789,10 @@ object YimuNoteSyncService {
             val spaces = withMcpSession(endpoint, token) { session ->
                 val collected = LinkedHashMap<String, YimuSpaceItem>()
 
-                // 1. 拉取标签列表
+                // 1. 拉取标签列表（优先匹配一木笔记 noun-first 命名 tag_list / tags_list）
                 val tagTool = pickTool(
                     session.tools,
-                    listOf("list_tags", "get_tags", "find_tags", "search_tags", "tags"),
+                    listOf("tag_list", "tags_list", "list_tags", "get_tags", "find_tags", "search_tags", "tags"),
                 ) { t ->
                     val n = t.name.lowercase()
                     n.contains("tag") && (n.contains("list") || n.contains("get") || n.contains("find") || n == "tags")
@@ -769,14 +806,14 @@ object YimuNoteSyncService {
                     }
                 }
 
-                // 2. 拉取文件夹/笔记本/分类列表
+                // 2. 拉取文件夹层级（优先匹配 folder_list / folder_tree）
                 val folderTool = pickTool(
                     session.tools,
-                    listOf("list_folders", "get_folders", "list_notebooks", "get_notebooks", "list_categories", "get_categories"),
+                    listOf("folder_list", "folders_list", "folder_tree", "list_folders", "get_folders", "list_notebooks", "list_categories"),
                 ) { t ->
                     val n = t.name.lowercase()
                     (n.contains("folder") || n.contains("notebook") || n.contains("categor")) &&
-                        (n.contains("list") || n.contains("get") || n.contains("find"))
+                        (n.contains("list") || n.contains("tree") || n.contains("get") || n.contains("find"))
                 }
                 if (folderTool != null) {
                     runCatching {
@@ -831,23 +868,21 @@ object YimuNoteSyncService {
         }
     }
 
-    private fun fetchRemoteNoteList(
-        session: McpSessionContext,
-        spaceKey: String,
-        maxPages: Int = 30,
-        onProgress: (Float, String) -> Unit = { _, _ -> },
-    ): List<YimuNoteSummary> {
-        val listTool = pickTool(
-            session.tools,
-            listOf("list_notes", "get_notes", "search_notes", "query_notes", "find_notes", "list_memos", "get_memos"),
-        ) { t ->
-            val n = t.name.lowercase()
-            (n.contains("note") || n.contains("memo")) &&
-                (n.contains("list") || n.contains("search") || n.contains("get") || n.contains("find") || n.contains("query")) &&
-                !n.contains("detail") && !n.contains("create") && !n.contains("update") && !n.contains("delete")
-        } ?: error("一木笔记 MCP 未提供笔记列表/搜索工具（已发现工具：${session.tools.keys.joinToString(", ")}）")
+    private fun putIntOrString(args: JSONObject, tool: YimuMcpTool, key: String, value: String) {
+        if (key in tool.intParamKeys) {
+            value.toLongOrNull()?.let { args.put(key, it); return }
+        }
+        args.put(key, value)
+    }
 
-        val (filterKind, filterVal) = parseSpaceFilter(spaceKey)
+    private fun invokeNoteListTool(
+        session: McpSessionContext,
+        listTool: YimuMcpTool,
+        filterKind: String?,
+        filterVal: String?,
+        maxPages: Int,
+        onProgress: (Float, String) -> Unit,
+    ): List<YimuNoteSummary> {
         val collected = LinkedHashMap<String, YimuNoteSummary>()
         val pageSize = 50
         var page = 1
@@ -856,43 +891,43 @@ object YimuNoteSyncService {
         while (page <= maxPages) {
             val args = JSONObject()
             val pKeys = listTool.paramKeys
-            // 分页参数适配
+            // note_recent 支持 days（官方 1~90 天，拉全量时尽量取最大 90 天）
+            if ("days" in pKeys) {
+                args.put("days", 90)
+            }
             when {
                 "cursor" in pKeys && !cursor.isNullOrBlank() -> args.put("cursor", cursor)
-                "page" in pKeys -> args.put("page", page)
-                "page_num" in pKeys -> args.put("page_num", page)
-                "pageNum" in pKeys -> args.put("pageNum", page)
                 "offset" in pKeys -> args.put("offset", (page - 1) * pageSize)
+                "page" in pKeys -> args.put("page", page)
+                "pageNum" in pKeys -> args.put("pageNum", page)
+                "page_num" in pKeys -> args.put("page_num", page)
             }
             when {
-                "page_size" in pKeys -> args.put("page_size", pageSize)
-                "pageSize" in pKeys -> args.put("pageSize", pageSize)
                 "limit" in pKeys -> args.put("limit", pageSize)
+                "pageSize" in pKeys -> args.put("pageSize", pageSize)
+                "page_size" in pKeys -> args.put("page_size", pageSize)
                 "size" in pKeys -> args.put("size", pageSize)
             }
-            // 标签或文件夹过滤参数适配
             if (filterKind == YimuSpaceItem.KIND_TAG && !filterVal.isNullOrBlank()) {
                 when {
                     "tag" in pKeys -> args.put("tag", filterVal)
-                    "tag_name" in pKeys -> args.put("tag_name", filterVal)
                     "tagName" in pKeys -> args.put("tagName", filterVal)
+                    "tag_name" in pKeys -> args.put("tag_name", filterVal)
                     "tags" in pKeys -> {
                         if ("tags" in listTool.arrayParamKeys) args.put("tags", JSONArray().put(filterVal))
                         else args.put("tags", filterVal)
                     }
-                    "keyword" in pKeys -> args.put("keyword", "#$filterVal")
-                    "query" in pKeys -> args.put("query", "#$filterVal")
+                    "keyword" in pKeys -> args.put("keyword", filterVal)
+                    "query" in pKeys -> args.put("query", filterVal)
                 }
             } else if (filterKind == YimuSpaceItem.KIND_FOLDER && !filterVal.isNullOrBlank()) {
                 when {
-                    "folder_id" in pKeys -> args.put("folder_id", filterVal)
-                    "folderId" in pKeys -> args.put("folderId", filterVal)
+                    "folderId" in pKeys -> putIntOrString(args, listTool, "folderId", filterVal)
+                    "folder_id" in pKeys -> putIntOrString(args, listTool, "folder_id", filterVal)
                     "folder" in pKeys -> args.put("folder", filterVal)
-                    "notebook_id" in pKeys -> args.put("notebook_id", filterVal)
-                    "notebookId" in pKeys -> args.put("notebookId", filterVal)
-                    "notebook" in pKeys -> args.put("notebook", filterVal)
-                    "category_id" in pKeys -> args.put("category_id", filterVal)
-                    "category" in pKeys -> args.put("category", filterVal)
+                    "folderName" in pKeys -> args.put("folderName", filterVal)
+                    "notebookId" in pKeys -> putIntOrString(args, listTool, "notebookId", filterVal)
+                    "notebook_id" in pKeys -> putIntOrString(args, listTool, "notebook_id", filterVal)
                 }
             }
 
@@ -903,7 +938,6 @@ object YimuNoteSyncService {
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
                     val summary = parseNoteSummary(item) ?: continue
-                    // 客户端兜底空间过滤
                     val matchesSpace = when {
                         filterVal.isNullOrBlank() -> true
                         filterKind == YimuSpaceItem.KIND_TAG ->
@@ -926,16 +960,18 @@ object YimuNoteSyncService {
                 "正在扫描一木笔记列表（已发现 ${collected.size} 篇）…",
             )
 
-            val nextCursor = payload.optString("next_cursor")
-                .ifBlank { payload.optString("nextCursor") }
+            val nextCursor = payload.optString("nextCursor")
+                .ifBlank { payload.optString("next_cursor") }
+                .ifBlank { payload.optJSONObject("data")?.optString("nextCursor").orEmpty() }
                 .ifBlank { payload.optJSONObject("data")?.optString("next_cursor").orEmpty() }
                 .trim()
-            val hasMore = payload.optBoolean("has_more", false) ||
-                payload.optBoolean("hasMore", false) ||
+            val hasMore = payload.optBoolean("hasMore", false) ||
+                payload.optBoolean("has_more", false) ||
+                payload.optJSONObject("data")?.optBoolean("hasMore", false) == true ||
                 payload.optJSONObject("data")?.optBoolean("has_more", false) == true ||
                 nextCursor.isNotBlank()
 
-            val supportsPagination = "page" in pKeys || "page_num" in pKeys || "pageNum" in pKeys ||
+            val supportsPagination = "page" in pKeys || "pageNum" in pKeys || "page_num" in pKeys ||
                 "offset" in pKeys || "cursor" in pKeys
             if (!supportsPagination || addedThisPage == 0 || (arr != null && arr.length() < pageSize && !hasMore)) {
                 break
@@ -946,40 +982,101 @@ object YimuNoteSyncService {
         return collected.values.toList()
     }
 
-    private fun readRemoteNoteContent(session: McpSessionContext, summary: YimuNoteSummary): String {
-        val readTool = pickTool(
-            session.tools,
-            listOf("get_note", "read_note", "get_note_detail", "note_detail", "get_memo", "read_memo"),
-        ) { t ->
-            val n = t.name.lowercase()
-            (n.contains("note") || n.contains("memo")) &&
-                (n.contains("get") || n.contains("read") || n.contains("detail")) &&
-                !n.contains("list") && !n.contains("search") && !n.contains("notes")
-        }
-        if (readTool == null) return summary.content
+    private fun fetchRemoteNoteList(
+        session: McpSessionContext,
+        spaceKey: String,
+        maxPages: Int = 20,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): List<YimuNoteSummary> {
+        val (filterKind, filterVal) = parseSpaceFilter(spaceKey)
+        val hasFilter = !filterVal.isNullOrBlank()
+        val primaryTool = pickNoteListTool(session.tools, hasFilter)
+            ?: error("一木笔记 MCP 未提供笔记检索/列表工具（已发现工具：${session.tools.keys.joinToString(", ")}）")
 
-        val args = JSONObject()
-        val pKeys = readTool.paramKeys
-        when {
-            "note_id" in pKeys -> args.put("note_id", summary.id)
-            "noteId" in pKeys -> args.put("noteId", summary.id)
-            "memo_id" in pKeys -> args.put("memo_id", summary.id)
-            "uuid" in pKeys -> args.put("uuid", summary.id)
-            "guid" in pKeys -> args.put("guid", summary.id)
-            else -> args.put("id", summary.id)
+        val merged = LinkedHashMap<String, YimuNoteSummary>()
+        val primaryRes = runCatching {
+            invokeNoteListTool(session, primaryTool, filterKind, filterVal, maxPages, onProgress)
         }
-        return runCatching {
-            val payload = session.call(readTool.name, args)
-            val dataObj = payload.optJSONObject("data") ?: payload.optJSONObject("note") ?: payload
-            val detailContent = dataObj.optString("content")
-                .ifBlank { dataObj.optString("markdown") }
-                .ifBlank { dataObj.optString("body") }
-                .ifBlank { dataObj.optString("text") }
-                .ifBlank { payload.optString("content") }
-                .ifBlank { payload.optString("rawText") }
-                .trim()
-            detailContent.ifBlank { summary.content }
-        }.getOrDefault(summary.content)
+        primaryRes.getOrNull()?.forEach { merged[it.id] = it }
+
+        // 若主工具（例如 note_search 无关键词时）返回为空或报错，自动回退另一检索工具（note_recent / note_search）
+        if (merged.isEmpty()) {
+            val fallbackName = if (primaryTool.name.equals("note_recent", ignoreCase = true)) "note_search" else "note_recent"
+            val fallbackTool = session.tools[fallbackName]
+                ?: session.tools.values.firstOrNull { it.name.equals(fallbackName, ignoreCase = true) }
+            if (fallbackTool != null) {
+                runCatching {
+                    invokeNoteListTool(session, fallbackTool, filterKind, filterVal, maxPages, onProgress)
+                }.getOrNull()?.forEach { merged[it.id] = it }
+            }
+        }
+        if (merged.isEmpty() && primaryRes.isFailure) {
+            throw primaryRes.exceptionOrNull()!!
+        }
+        return merged.values.toList()
+    }
+
+    /**
+     * 0.41.6：严格遵循一木笔记 MCP `note_get` 规范——传 `noteIds` 数组批量读取全文（每批最多 10 篇）。
+     */
+    private fun batchReadRemoteNoteContents(
+        session: McpSessionContext,
+        summaries: List<YimuNoteSummary>,
+    ): Map<String, YimuNoteSummary> {
+        val readTool = pickNoteReadTool(session.tools) ?: return emptyMap()
+        val pKeys = readTool.paramKeys
+        val batchKey = when {
+            "noteIds" in pKeys -> "noteIds"
+            "note_ids" in pKeys -> "note_ids"
+            "ids" in pKeys -> "ids"
+            else -> null
+        }
+
+        val resolved = LinkedHashMap<String, YimuNoteSummary>()
+        if (batchKey != null) {
+            summaries.chunked(10).forEach { chunk ->
+                val idsArr = JSONArray().apply { chunk.forEach { put(it.id) } }
+                val args = JSONObject().put(batchKey, idsArr)
+                runCatching {
+                    val payload = session.call(readTool.name, args)
+                    val arr = extractArrayFromPayload(payload, "notes", "items", "list", "results")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val parsed = parseNoteSummary(obj) ?: continue
+                            resolved[parsed.id] = parsed
+                        }
+                    } else {
+                        parseNoteSummary(payload)?.let { resolved[it.id] = it }
+                    }
+                }
+            }
+            return resolved
+        }
+
+        // 单篇读取兼容模式
+        for (item in summaries) {
+            val args = JSONObject()
+            when {
+                "noteId" in pKeys -> args.put("noteId", item.id)
+                "note_id" in pKeys -> args.put("note_id", item.id)
+                "uuid" in pKeys -> args.put("uuid", item.id)
+                else -> args.put("id", item.id)
+            }
+            runCatching {
+                val payload = session.call(readTool.name, args)
+                val dataObj = payload.optJSONObject("data") ?: payload.optJSONObject("note") ?: payload
+                val fullContent = dataObj.optString("content")
+                    .ifBlank { dataObj.optString("markdown") }
+                    .ifBlank { dataObj.optString("body") }
+                    .ifBlank { payload.optString("rawText") }
+                    .trim()
+                if (fullContent.isNotBlank()) {
+                    resolved[item.id] = item.copy(content = fullContent)
+                }
+            }
+        }
+        return resolved
     }
 
     private fun createOrUpdateRemoteNote(
@@ -1001,16 +1098,17 @@ object YimuNoteSyncService {
         val updateTool = if (!existingRemoteId.isNullOrBlank()) {
             pickTool(
                 session.tools,
-                listOf("update_note", "edit_note", "modify_note", "update_memo", "edit_memo"),
+                listOf("note_update", "note_edit", "note_replace", "update_note", "edit_note", "modify_note"),
             ) { t ->
                 val n = t.name.lowercase()
-                (n.contains("note") || n.contains("memo")) && (n.contains("update") || n.contains("edit") || n.contains("modify"))
+                (n.contains("note") || n.contains("memo")) &&
+                    (n.contains("update") || n.contains("edit") || n.contains("modify") || n.contains("replace"))
             }
         } else null
 
         val createTool = pickTool(
             session.tools,
-            listOf("create_note", "add_note", "new_note", "save_note", "write_note", "create_memo", "add_memo"),
+            listOf("note_create", "create_note", "add_note", "new_note", "save_note", "write_note"),
         ) { t ->
             val n = t.name.lowercase()
             (n.contains("note") || n.contains("memo")) &&
@@ -1024,9 +1122,8 @@ object YimuNoteSyncService {
         val args = JSONObject()
         if (updateTool != null && !existingRemoteId.isNullOrBlank()) {
             when {
-                "note_id" in pKeys -> args.put("note_id", existingRemoteId)
                 "noteId" in pKeys -> args.put("noteId", existingRemoteId)
-                "memo_id" in pKeys -> args.put("memo_id", existingRemoteId)
+                "note_id" in pKeys -> args.put("note_id", existingRemoteId)
                 "uuid" in pKeys -> args.put("uuid", existingRemoteId)
                 else -> args.put("id", existingRemoteId)
             }
@@ -1044,7 +1141,7 @@ object YimuNoteSyncService {
                 append("# ").append(title).append("\n\n")
             }
             append(bodyMarkdown.trim().ifBlank { title })
-            if (mergedTags.isNotEmpty() && "tags" !in pKeys && "tag" !in pKeys && "tag_names" !in pKeys) {
+            if (mergedTags.isNotEmpty() && "tags" !in pKeys && "tag" !in pKeys && "tagNames" !in pKeys && "tag_names" !in pKeys) {
                 val missing = mergedTags.filter { t -> !bodyMarkdown.contains("#$t", ignoreCase = true) }
                 if (missing.isNotEmpty()) {
                     append("\n\n").append(missing.joinToString(" ") { "#$it" })
@@ -1067,6 +1164,10 @@ object YimuNoteSyncService {
                     if ("tags" in targetTool.arrayParamKeys) args.put("tags", JSONArray(mergedTags))
                     else args.put("tags", mergedTags.joinToString(","))
                 }
+                "tagNames" in pKeys -> {
+                    if ("tagNames" in targetTool.arrayParamKeys) args.put("tagNames", JSONArray(mergedTags))
+                    else args.put("tagNames", mergedTags.joinToString(","))
+                }
                 "tag_names" in pKeys -> {
                     if ("tag_names" in targetTool.arrayParamKeys) args.put("tag_names", JSONArray(mergedTags))
                     else args.put("tag_names", mergedTags.joinToString(","))
@@ -1077,25 +1178,23 @@ object YimuNoteSyncService {
 
         if (filterKind == YimuSpaceItem.KIND_FOLDER && !filterVal.isNullOrBlank()) {
             when {
-                "folder_id" in pKeys -> args.put("folder_id", filterVal)
-                "folderId" in pKeys -> args.put("folderId", filterVal)
+                "folderId" in pKeys -> putIntOrString(args, targetTool, "folderId", filterVal)
+                "folder_id" in pKeys -> putIntOrString(args, targetTool, "folder_id", filterVal)
                 "folder" in pKeys -> args.put("folder", filterVal)
-                "notebook_id" in pKeys -> args.put("notebook_id", filterVal)
-                "notebookId" in pKeys -> args.put("notebookId", filterVal)
-                "notebook" in pKeys -> args.put("notebook", filterVal)
-                "category_id" in pKeys -> args.put("category_id", filterVal)
-                "category" in pKeys -> args.put("category", filterVal)
+                "folderName" in pKeys -> args.put("folderName", filterVal)
+                "notebookId" in pKeys -> putIntOrString(args, targetTool, "notebookId", filterVal)
+                "notebook_id" in pKeys -> putIntOrString(args, targetTool, "notebook_id", filterVal)
             }
         }
 
         val resp = session.call(targetTool.name, args)
         val dataObj = resp.optJSONObject("data") ?: resp.optJSONObject("note") ?: resp
-        val returnedId = dataObj.optString("id")
+        val returnedId = dataObj.optString("noteId")
             .ifBlank { dataObj.optString("note_id") }
-            .ifBlank { dataObj.optString("noteId") }
+            .ifBlank { dataObj.optString("id") }
             .ifBlank { dataObj.optString("uuid") }
+            .ifBlank { resp.optString("noteId") }
             .ifBlank { resp.optString("id") }
-            .ifBlank { resp.optString("note_id") }
             .trim()
         if (returnedId.isNotBlank()) return returnedId
         return existingRemoteId?.takeIf { it.isNotBlank() } ?: "yimu_${System.currentTimeMillis()}"
@@ -1164,9 +1263,29 @@ object YimuNoteSyncService {
                     }
                     remoteCandidatesLoaded = true
 
-                    remoteNotes.forEachIndexed { idx, item ->
-                        val ratio = 0.16f + 0.42f * ((idx + 1).toFloat() / remoteNotes.size.coerceAtLeast(1))
-                        onProgress(ratio, "正在拉取一木笔记 (${idx + 1}/${remoteNotes.size})：${item.title.take(18)}")
+                    // 筛选需要读取全文的笔记并按 10 篇/批调用 note_get(noteIds)
+                    val needFetchFull = remoteNotes.filter { item ->
+                        val existing = byRemote[item.id]
+                        val existingLocal = existing?.let { localById[it.localNoteId] }
+                        !(existing != null && existingLocal != null &&
+                            item.updatedAtMs > 0L && item.updatedAtMs <= existing.lastSyncedRemoteUpdatedMs)
+                    }
+                    onProgress(0.20f, "正在批量读取一木笔记全文（共 ${needFetchFull.size} 篇）…")
+                    val fullNoteMap = if (needFetchFull.isNotEmpty()) {
+                        batchReadRemoteNoteContents(session, needFetchFull)
+                    } else emptyMap()
+
+                    remoteNotes.forEachIndexed { idx, summaryItem ->
+                        val ratio = 0.24f + 0.36f * ((idx + 1).toFloat() / remoteNotes.size.coerceAtLeast(1))
+                        val item = fullNoteMap[summaryItem.id]?.let { full ->
+                            summaryItem.copy(
+                                title = full.title.ifBlank { summaryItem.title },
+                                content = full.content.ifBlank { summaryItem.content },
+                                tags = (summaryItem.tags + full.tags).distinct(),
+                                updatedAtMs = full.updatedAtMs.takeIf { it > 0L } ?: summaryItem.updatedAtMs,
+                            )
+                        } ?: summaryItem
+                        onProgress(ratio, "正在导入一木笔记 (${idx + 1}/${remoteNotes.size})：${item.title.take(18)}")
 
                         val existing = byRemote[item.id]
                         val existingLocalNote = existing?.let { localById[it.localNoteId] }
@@ -1177,7 +1296,7 @@ object YimuNoteSyncService {
                             return@forEachIndexed
                         }
 
-                        val body = readRemoteNoteContent(session, item).trim()
+                        val body = item.content.trim()
                         if (item.title.isBlank() && body.isBlank()) {
                             skipped += 1
                             return@forEachIndexed
@@ -1336,7 +1455,7 @@ object YimuNoteSyncService {
                         byLocal[localNote.id] = newMap
                         remoteCandidates += SyncDeduplicator.RemoteDocCandidate(remoteId, title, md)
                         if (existing != null) pushedUpdated += 1 else pushedNew += 1
-                        delay(60L)
+                        delay(80L)
 
                         val ratio = 0.66f + 0.32f * ((idx + 1).toFloat() / filteredLocals.size.coerceAtLeast(1))
                         onProgress(ratio, "正在推送至一木笔记 (${idx + 1}/${filteredLocals.size})")

@@ -85,6 +85,7 @@ private enum class EcosystemPage(val title: String) {
     ORCA("虎鲸笔记"),
     WPS_NOTE("WPS笔记"),
     YIMU_NOTE("一木笔记"),
+    HUADAI("话袋"),
     YOUDAO("有道云笔记"),
     MUSES("缪斯记（Muses）"),
     WORKFLOWY("Workflowy"),
@@ -153,6 +154,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val yimuCfg by com.davidzhu.wantnote.sync.YimuNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val hdCfg by com.davidzhu.wantnote.sync.HuadaiConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -392,6 +394,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.YIMU_NOTE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "话袋",
+                        subtitle = if (hdCfg.isConfigured()) {
+                            "已连接 Open API · 文件夹 ${hdCfg.cachedFolders.size} 个 · 同步规则 ${hdCfg.rules.size} 条"
+                        } else {
+                            "配置话袋 API Key，支持按文件夹拉取、推送、双向同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.HUADAI },
                     )
 
                 }
@@ -668,6 +682,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "一木笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "yimu", onOpenHistory = { page = EcosystemPage.HISTORY })
                 YimuNoteSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.HUADAI -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "话袋", onBack = { page = EcosystemPage.MENU }, platformKey = "huadai", onOpenHistory = { page = EcosystemPage.HISTORY })
+                HuadaiSyncSubPage(snackbar = snackbar)
             }
         }
 

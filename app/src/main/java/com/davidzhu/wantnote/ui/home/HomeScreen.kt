@@ -1185,6 +1185,14 @@ fun HomeScreen(
                                 tags = tagPaths,
                                 targetSpaceOrAll = spaceId,
                             ).map { "已发送到一木笔记" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.HUADAI ->
+                            com.davidzhu.wantnote.sync.HuadaiSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetFolderId = spaceId,
+                            ).map { "已发送到话袋" }
                         com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO ->
                             com.davidzhu.wantnote.sync.YoudaoSyncService.pushSingleNote(
                                 context = context,
@@ -1581,6 +1589,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 一木笔记」中填写云端 MCP 令牌") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YIMU_NOTE to target
+                                }
+                            }
+                            HomeMenuAction("发送到话袋", enabled = !busy) {
+                                menuNote = null
+                                val hdCfg = com.davidzhu.wantnote.sync.HuadaiConfigStore.load(context)
+                                if (!hdCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 话袋」中填写 Open API Key") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.HUADAI to target
                                 }
                             }
                             HomeMenuAction("发送到有道云笔记", enabled = !busy) {

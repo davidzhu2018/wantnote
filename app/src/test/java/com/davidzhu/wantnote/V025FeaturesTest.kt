@@ -1577,4 +1577,50 @@ class V025FeaturesTest {
         assertTrue(yimuBridge!!.canPull)
         assertTrue(yimuBridge.canPush)
     }
+
+    @Test
+    fun v0416_yimuNoteToolRouting_andHuadaiApiAndBridgePool() {
+        // 1. 一木笔记：当 note_get 排在前面时，列表工具绝不能误选 note_get，必须选择 note_recent / note_search
+        val mockTools = linkedMapOf(
+            "note_get" to com.davidzhu.wantnote.sync.YimuNoteSyncService.YimuMcpTool(
+                name = "note_get",
+                paramKeys = setOf("noteIds"),
+                arrayParamKeys = setOf("noteIds"),
+            ),
+            "note_search" to com.davidzhu.wantnote.sync.YimuNoteSyncService.YimuMcpTool(
+                name = "note_search",
+                paramKeys = setOf("keyword", "tag", "folderId", "limit"),
+            ),
+            "note_recent" to com.davidzhu.wantnote.sync.YimuNoteSyncService.YimuMcpTool(
+                name = "note_recent",
+                paramKeys = setOf("days", "limit"),
+            ),
+        )
+        assertEquals("note_recent", com.davidzhu.wantnote.sync.YimuNoteSyncService.pickNoteListTool(mockTools, hasFilter = false)?.name)
+        assertEquals("note_search", com.davidzhu.wantnote.sync.YimuNoteSyncService.pickNoteListTool(mockTools, hasFilter = true)?.name)
+        assertEquals("note_get", com.davidzhu.wantnote.sync.YimuNoteSyncService.pickNoteReadTool(mockTools)?.name)
+
+        // 2. 话袋：Quill Delta JSON 转 Markdown 与 upload-block 载荷构造
+        val deltaJson = """[{"insert":"标题行"},{"insert":"\n","attributes":{"header":2}},{"insert":"粗体","attributes":{"bold":true}},{"insert":"正文\n"},{"insert":{"image":"https://cdn.example.com/a.png"}}]"""
+        val md = com.davidzhu.wantnote.sync.HuadaiSyncService.quillDeltaOrTextToMarkdown(deltaJson)
+        assertTrue(md.contains("## 标题行"))
+        assertTrue(md.contains("**粗体**正文"))
+        assertTrue(md.contains("![图片](https://cdn.example.com/a.png)"))
+
+        val uploadObj = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
+            title = "测试笔记",
+            bodyMarkdown = "内容正文",
+            folderId = "12",
+            createTimeSec = 1793145600L,
+        )
+        assertEquals(1, uploadObj.getInt("type"))
+        assertEquals(12L, uploadObj.getLong("folder_id"))
+        assertEquals(1793145600L, uploadObj.getLong("create_time"))
+
+        // 3. 话袋已加入桥接平台池且支持双向同步
+        val hdBridge = com.davidzhu.wantnote.sync.BridgePlatform.fromId("huadai")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.HUADAI, hdBridge)
+        assertTrue(hdBridge!!.canPull)
+        assertTrue(hdBridge.canPush)
+    }
 }
