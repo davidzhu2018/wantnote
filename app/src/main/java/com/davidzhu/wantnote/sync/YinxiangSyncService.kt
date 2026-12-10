@@ -510,10 +510,15 @@ object YinxiangSyncService {
     private fun wrapInlineMarkdown(text: String, marker: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("![")) return trimmed
         if (!trimmed.contains('\n')) return "$marker$trimmed$marker"
         return trimmed.lines().joinToString("\n") { line ->
             val t = line.trim()
-            if (t.isEmpty()) "" else "$marker$t$marker"
+            when {
+                t.isEmpty() -> ""
+                t.startsWith("![") -> t
+                else -> "$marker$t$marker"
+            }
         }
     }
 
@@ -1227,11 +1232,295 @@ object YinxiangSyncService {
             ?: candidates.first()
     }
 
+    // ==================== 0.41.5：印象笔记 EDAM Thrift Binary Protocol（直取原始 ENML 富文本与原位图片） ====================
+    private val THRIFT_MT = "application/x-thrift".toMediaType()
+    private const val THRIFT_VERSION_1 = -2147418112 // 0x80010000
+    private const val THRIFT_TYPE_CALL = 1
+    private const val THRIFT_TYPE_REPLY = 2
+    private const val THRIFT_T_STOP = 0
+    private const val THRIFT_T_BOOL = 2
+    private const val THRIFT_T_BYTE = 3
+    private const val THRIFT_T_DOUBLE = 4
+    private const val THRIFT_T_I16 = 6
+    private const val THRIFT_T_I32 = 8
+    private const val THRIFT_T_I64 = 10
+    private const val THRIFT_T_STRING = 11
+    private const val THRIFT_T_STRUCT = 12
+    private const val THRIFT_T_MAP = 13
+    private const val THRIFT_T_SET = 14
+    private const val THRIFT_T_LIST = 15
+
+    internal data class EdamResourceBinary(
+        val bytes: ByteArray,
+        val mime: String,
+        val fileName: String,
+    )
+
+    internal fun hexToBytes(hex: String): ByteArray? {
+        val clean = hex.trim()
+        if (clean.length != 32 || clean.any { it.digitToIntOrNull(16) == null }) return null
+        return ByteArray(16) { i ->
+            ((clean[i * 2].digitToInt(16) shl 4) or clean[i * 2 + 1].digitToInt(16)).toByte()
+        }
+    }
+
+    internal fun encodeThriftGetNoteContent(authToken: String, noteGuid: String, seqId: Int = 1): ByteArray {
+        val baos = java.io.ByteArrayOutputStream(256)
+        val out = java.io.DataOutputStream(baos)
+        out.writeInt(THRIFT_VERSION_1 or THRIFT_TYPE_CALL)
+        val methodBytes = "getNoteContent".toByteArray(Charsets.UTF_8)
+        out.writeInt(methodBytes.size)
+        out.write(methodBytes)
+        out.writeInt(seqId)
+        // field 1: string authenticationToken
+        val tokenBytes = authToken.trim().toByteArray(Charsets.UTF_8)
+        out.writeByte(THRIFT_T_STRING)
+        out.writeShort(1)
+        out.writeInt(tokenBytes.size)
+        out.write(tokenBytes)
+        // field 2: string guid
+        val guidBytes = noteGuid.trim().toByteArray(Charsets.UTF_8)
+        out.writeByte(THRIFT_T_STRING)
+        out.writeShort(2)
+        out.writeInt(guidBytes.size)
+        out.write(guidBytes)
+        out.writeByte(THRIFT_T_STOP)
+        out.flush()
+        return baos.toByteArray()
+    }
+
+    internal fun encodeThriftGetResourceByHash(
+        authToken: String,
+        noteGuid: String,
+        contentHash16: ByteArray,
+        seqId: Int = 2,
+    ): ByteArray {
+        val baos = java.io.ByteArrayOutputStream(256)
+        val out = java.io.DataOutputStream(baos)
+        out.writeInt(THRIFT_VERSION_1 or THRIFT_TYPE_CALL)
+        val methodBytes = "getResourceByHash".toByteArray(Charsets.UTF_8)
+        out.writeInt(methodBytes.size)
+        out.write(methodBytes)
+        out.writeInt(seqId)
+        // field 1: authenticationToken
+        val tokenBytes = authToken.trim().toByteArray(Charsets.UTF_8)
+        out.writeByte(THRIFT_T_STRING)
+        out.writeShort(1)
+        out.writeInt(tokenBytes.size)
+        out.write(tokenBytes)
+        // field 2: noteGuid
+        val guidBytes = noteGuid.trim().toByteArray(Charsets.UTF_8)
+        out.writeByte(THRIFT_T_STRING)
+        out.writeShort(2)
+        out.writeInt(guidBytes.size)
+        out.write(guidBytes)
+        // field 3: contentHash (binary)
+        out.writeByte(THRIFT_T_STRING)
+        out.writeShort(3)
+        out.writeInt(contentHash16.size)
+        out.write(contentHash16)
+        // field 4: withData = true
+        out.writeByte(THRIFT_T_BOOL)
+        out.writeShort(4)
+        out.writeByte(1)
+        // field 5: withRecognition = false
+        out.writeByte(THRIFT_T_BOOL)
+        out.writeShort(5)
+        out.writeByte(0)
+        // field 6: withAlternateData = false
+        out.writeByte(THRIFT_T_BOOL)
+        out.writeShort(6)
+        out.writeByte(0)
+        out.writeByte(THRIFT_T_STOP)
+        out.flush()
+        return baos.toByteArray()
+    }
+
+    private fun readThriftBytes(inp: java.io.DataInputStream): ByteArray {
+        val len = inp.readInt()
+        if (len <= 0 || len > 32 * 1024 * 1024) return ByteArray(0)
+        val buf = ByteArray(len)
+        inp.readFully(buf)
+        return buf
+    }
+
+    private fun skipThriftValue(inp: java.io.DataInputStream, type: Int, maxDepth: Int = 16) {
+        if (maxDepth <= 0) error("Thrift depth exceeded")
+        when (type) {
+            THRIFT_T_BOOL, THRIFT_T_BYTE -> inp.readByte()
+            THRIFT_T_I16 -> inp.readShort()
+            THRIFT_T_I32 -> inp.readInt()
+            THRIFT_T_I64, THRIFT_T_DOUBLE -> inp.readLong()
+            THRIFT_T_STRING -> {
+                val len = inp.readInt()
+                if (len > 0) {
+                    var left = len.toLong()
+                    while (left > 0L) {
+                        val skipped = inp.skip(left)
+                        if (skipped <= 0L) {
+                            inp.readByte()
+                            left -= 1L
+                        } else {
+                            left -= skipped
+                        }
+                    }
+                }
+            }
+            THRIFT_T_STRUCT -> {
+                while (true) {
+                    val ft = inp.readByte().toInt() and 0xFF
+                    if (ft == THRIFT_T_STOP) break
+                    inp.readShort()
+                    skipThriftValue(inp, ft, maxDepth - 1)
+                }
+            }
+            THRIFT_T_MAP -> {
+                val kt = inp.readByte().toInt() and 0xFF
+                val vt = inp.readByte().toInt() and 0xFF
+                val sz = inp.readInt()
+                repeat(sz.coerceAtLeast(0)) {
+                    skipThriftValue(inp, kt, maxDepth - 1)
+                    skipThriftValue(inp, vt, maxDepth - 1)
+                }
+            }
+            THRIFT_T_SET, THRIFT_T_LIST -> {
+                val et = inp.readByte().toInt() and 0xFF
+                val sz = inp.readInt()
+                repeat(sz.coerceAtLeast(0)) {
+                    skipThriftValue(inp, et, maxDepth - 1)
+                }
+            }
+            else -> error("Unknown Thrift field type: $type")
+        }
+    }
+
+    private fun readThriftMessageHeader(inp: java.io.DataInputStream): Int {
+        val sz = inp.readInt()
+        return if (sz < 0) {
+            val msgType = sz and 0xFF
+            val nameLen = inp.readInt()
+            if (nameLen > 0) inp.skipBytes(nameLen)
+            inp.readInt() // seqId
+            msgType
+        } else {
+            if (sz > 0) inp.skipBytes(sz)
+            val msgType = inp.readByte().toInt() and 0xFF
+            inp.readInt() // seqId
+            msgType
+        }
+    }
+
+    internal fun decodeThriftStringReply(rawBytes: ByteArray): String? = runCatching {
+        if (rawBytes.size < 12) return@runCatching null
+        val inp = java.io.DataInputStream(java.io.ByteArrayInputStream(rawBytes))
+        val msgType = readThriftMessageHeader(inp)
+        if (msgType != THRIFT_TYPE_REPLY) return@runCatching null
+        while (true) {
+            val ft = inp.readByte().toInt() and 0xFF
+            if (ft == THRIFT_T_STOP) break
+            val fid = inp.readShort().toInt()
+            if (fid == 0 && ft == THRIFT_T_STRING) {
+                return@runCatching String(readThriftBytes(inp), Charsets.UTF_8)
+            } else {
+                skipThriftValue(inp, ft)
+            }
+        }
+        null
+    }.getOrNull()
+
+    internal fun decodeThriftResourceReply(rawBytes: ByteArray): EdamResourceBinary? = runCatching {
+        if (rawBytes.size < 12) return@runCatching null
+        val inp = java.io.DataInputStream(java.io.ByteArrayInputStream(rawBytes))
+        val msgType = readThriftMessageHeader(inp)
+        if (msgType != THRIFT_TYPE_REPLY) return@runCatching null
+        while (true) {
+            val ft = inp.readByte().toInt() and 0xFF
+            if (ft == THRIFT_T_STOP) break
+            val fid = inp.readShort().toInt()
+            if (fid == 0 && ft == THRIFT_T_STRUCT) {
+                var bodyBytes: ByteArray? = null
+                var mime = ""
+                var fileName = ""
+                while (true) {
+                    val rft = inp.readByte().toInt() and 0xFF
+                    if (rft == THRIFT_T_STOP) break
+                    val rfid = inp.readShort().toInt()
+                    when {
+                        rfid == 3 && rft == THRIFT_T_STRUCT -> {
+                            // Resource.data (Data struct: field 3 = body)
+                            while (true) {
+                                val dft = inp.readByte().toInt() and 0xFF
+                                if (dft == THRIFT_T_STOP) break
+                                val dfid = inp.readShort().toInt()
+                                if (dfid == 3 && dft == THRIFT_T_STRING) {
+                                    bodyBytes = readThriftBytes(inp)
+                                } else {
+                                    skipThriftValue(inp, dft)
+                                }
+                            }
+                        }
+                        rfid == 4 && rft == THRIFT_T_STRING -> {
+                            mime = String(readThriftBytes(inp), Charsets.UTF_8).trim()
+                        }
+                        rfid == 11 && rft == THRIFT_T_STRUCT -> {
+                            // Resource.attributes (ResourceAttributes: field 11 = fileName)
+                            while (true) {
+                                val aft = inp.readByte().toInt() and 0xFF
+                                if (aft == THRIFT_T_STOP) break
+                                val afid = inp.readShort().toInt()
+                                if (afid == 11 && aft == THRIFT_T_STRING) {
+                                    fileName = String(readThriftBytes(inp), Charsets.UTF_8).trim()
+                                } else {
+                                    skipThriftValue(inp, aft)
+                                }
+                            }
+                        }
+                        else -> skipThriftValue(inp, rft)
+                    }
+                }
+                val bytes = bodyBytes
+                return@runCatching if (bytes != null && bytes.isNotEmpty()) {
+                    EdamResourceBinary(bytes = bytes, mime = mime, fileName = fileName)
+                } else {
+                    null
+                }
+            } else {
+                skipThriftValue(inp, ft)
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun postEdamThrift(shardId: String, thriftBody: ByteArray): ByteArray? = runCatching {
+        if (shardId.isBlank()) return@runCatching null
+        val req = Request.Builder()
+            .url("$BASE_URL/edam/note/$shardId")
+            .addHeader("Accept", "application/x-thrift")
+            .addHeader("User-Agent", "WantNote/0.41.5")
+            .post(thriftBody.toRequestBody(THRIFT_MT))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            resp.body?.bytes()
+        }
+    }.getOrNull()
+
+    private fun fetchRawEnmlViaEdam(token: String, noteGuid: String): String? {
+        val shardId = extractShardIdFromToken(token)
+        if (shardId.isBlank()) return null
+        val respBytes = postEdamThrift(shardId, encodeThriftGetNoteContent(token, noteGuid)) ?: return null
+        return decodeThriftStringReply(respBytes)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private suspend fun fetchNoteDetailContent(
         context: Context,
         token: String,
         noteGuid: String,
     ): String {
+        // 0.41.5：优先通过印象笔记 EDAM NoteStore.getNoteContent 直取原始 ENML XML（完整保留标题/粗体/列表/引用/表格与 <en-media> 原位标记），
+        // 彻底避免 ai-chat-note/getNoteDetail 返回去格式纯文本导致图片全部堆在文末的问题。
+        val edamRawEnml = fetchRawEnmlViaEdam(token, noteGuid)
+
         val specCandidates = listOf(
             JSONObject()
                 .put("includeContent", true)
@@ -1269,13 +1558,6 @@ object YinxiangSyncService {
                 }
             }
         }
-        if (raw.isBlank()) return ""
-        val root = JSONObject(raw)
-        val data = root.optJSONObject("data") ?: return ""
-        val detail = data.optJSONObject("dataDetail")
-            ?: data.optJSONObject("noteDetail")
-            ?: data.optJSONObject("note")
-            ?: data
         val mediaStorage = com.davidzhu.wantnote.data.MediaStorage(context)
         val saveImageBytes: (ByteArray, String) -> String? = { bytes, ext ->
             runCatching { mediaStorage.saveBytes(bytes, ext) }.getOrNull()
@@ -1290,8 +1572,65 @@ object YinxiangSyncService {
                 null
             }
         }
-        val (resourceMap, orderedImages) = extractResourcesFromDetail(root, data, detail, token, saveImageBytes)
-        val rawContent = selectRichestNoteContent(detail)
+
+        val resourceMap = LinkedHashMap<String, String>()
+        val orderedImages = ArrayList<Pair<String, String>>()
+        var fallbackContent = ""
+        if (raw.isNotBlank()) {
+            val root = JSONObject(raw)
+            val data = root.optJSONObject("data")
+            if (data != null) {
+                val detail = data.optJSONObject("dataDetail")
+                    ?: data.optJSONObject("noteDetail")
+                    ?: data.optJSONObject("note")
+                    ?: data
+                val (rMap, oImgs) = extractResourcesFromDetail(root, data, detail, token, saveImageBytes)
+                resourceMap.putAll(rMap)
+                orderedImages.addAll(oImgs)
+                fallbackContent = selectRichestNoteContent(detail)
+            }
+        }
+
+        val rawContent = if (!edamRawEnml.isNullOrBlank() &&
+            (edamRawEnml.contains("<en-note", ignoreCase = true) ||
+                edamRawEnml.contains("<en-media", ignoreCase = true) ||
+                edamRawEnml.contains("<"))
+        ) {
+            edamRawEnml
+        } else {
+            fallbackContent
+        }
+        if (rawContent.isBlank() && orderedImages.isEmpty()) return ""
+
+        // 若原始 ENML 中的 <en-media hash="..."/> 未命中 getNoteDetail 资源表，按 hash 通过 EDAM getResourceByHash 补齐图片
+        val shardId = extractShardIdFromToken(token)
+        if (shardId.isNotBlank() && rawContent.contains("<en-media", ignoreCase = true)) {
+            val enMediaTagRegex = Regex("(?is)<en-media\b[^>]*>")
+            for (m in enMediaTagRegex.findAll(rawContent)) {
+                val tag = m.value
+                val type = extractHtmlAttr(tag, "type").lowercase()
+                if (type.isNotBlank() && !type.startsWith("image/")) continue
+                val hash = normalizeResourceHash(
+                    extractHtmlAttr(tag, "hash").ifBlank { extractHtmlAttr(tag, "data-hash") },
+                )
+                if (hash.length == 32 && !resourceMap.containsKey(hash)) {
+                    val hashBytes = hexToBytes(hash) ?: continue
+                    val resBytes = postEdamThrift(shardId, encodeThriftGetResourceByHash(token, noteGuid, hashBytes))
+                    val edamRes = resBytes?.let { decodeThriftResourceReply(it) }
+                    if (edamRes != null) {
+                        val ext = guessImageExtension(edamRes.mime.ifBlank { type }, edamRes.fileName, edamRes.bytes)
+                        if (ext != null) {
+                            val saved = saveImageBytes(edamRes.bytes, ext)
+                            if (!saved.isNullOrBlank()) {
+                                resourceMap[hash] = saved
+                                resourceMap[md5Hex(edamRes.bytes)] = saved
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         return enmlToMarkdown(
             raw = rawContent,
             resourceMap = resourceMap,

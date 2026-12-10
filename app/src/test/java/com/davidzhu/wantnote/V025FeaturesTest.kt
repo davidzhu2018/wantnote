@@ -1506,4 +1506,75 @@ class V025FeaturesTest {
         val jsonObj = org.json.JSONObject("""{"bodyHash":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}""")
         assertEquals("000102030405060708090a0b0c0d0e0f", com.davidzhu.wantnote.sync.YinxiangSyncService.extractHashFromJson(jsonObj, "bodyHash"))
     }
+
+    @Test
+    fun v0415_yinxiang_edamThriftRoundTrip_andYimuNoteMcpParsingAndBridgePool() {
+        // 1. 印象笔记 EDAM Thrift getNoteContent 请求编码与 REPLY 解码验证
+        val reqBytes = com.davidzhu.wantnote.sync.YinxiangSyncService.encodeThriftGetNoteContent(
+            authToken = "S=s42:U=12345:E=abc",
+            noteGuid = "guid-note-001",
+            seqId = 7,
+        )
+        assertTrue(reqBytes.isNotEmpty())
+        val reqStr = String(reqBytes, Charsets.UTF_8)
+        assertTrue(reqStr.contains("getNoteContent"))
+        assertTrue(reqStr.contains("guid-note-001"))
+
+        val sampleEnml = "<?xml version=\"1.0\"?><en-note><h1>主标题</h1><div>段落一</div><en-media hash=\"0123456789abcdef0123456789abcdef\" type=\"image/png\"/><div>段落二</div></en-note>"
+        val replyBaos = java.io.ByteArrayOutputStream()
+        val replyOut = java.io.DataOutputStream(replyBaos)
+        replyOut.writeInt(-2147418112 or 2) // VERSION_1 | REPLY
+        val mBytes = "getNoteContent".toByteArray(Charsets.UTF_8)
+        replyOut.writeInt(mBytes.size)
+        replyOut.write(mBytes)
+        replyOut.writeInt(7)
+        // field 0: string success
+        val enmlBytes = sampleEnml.toByteArray(Charsets.UTF_8)
+        replyOut.writeByte(11)
+        replyOut.writeShort(0)
+        replyOut.writeInt(enmlBytes.size)
+        replyOut.write(enmlBytes)
+        replyOut.writeByte(0) // STOP
+        replyOut.flush()
+        val decodedEnml = com.davidzhu.wantnote.sync.YinxiangSyncService.decodeThriftStringReply(replyBaos.toByteArray())
+        assertEquals(sampleEnml, decodedEnml)
+
+        // hexToBytes 16字节哈希转换
+        val hash16 = com.davidzhu.wantnote.sync.YinxiangSyncService.hexToBytes("0123456789abcdef0123456789abcdef")
+        assertTrue(hash16 != null)
+        assertEquals(16, hash16!!.size)
+        assertEquals(0x01.toByte(), hash16[0])
+        assertEquals(0xef.toByte(), hash16[15])
+
+        // 2. 一木笔记 JSON 配置片段解析 + Bearer 令牌解析
+        val yimuJson = """
+            {
+              "mcpServers": {
+                "yimu-note": {
+                  "type": "streamable-http",
+                  "url": "https://yimunote.com/mcp",
+                  "headers": {
+                    "Authorization": "Bearer yimu_test_token_9988"
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val (ep, tok) = com.davidzhu.wantnote.sync.YimuNoteSyncService.parseEndpointAndToken("", yimuJson)
+        assertEquals("https://yimunote.com/mcp", ep)
+        assertEquals("yimu_test_token_9988", tok)
+
+        val (ep2, tok2) = com.davidzhu.wantnote.sync.YimuNoteSyncService.parseEndpointAndToken(
+            "",
+            "Authorization: Bearer bare_tok_123",
+        )
+        assertEquals(com.davidzhu.wantnote.sync.YimuNoteConfig.DEFAULT_ENDPOINT, ep2)
+        assertEquals("bare_tok_123", tok2)
+
+        // 3. 一木笔记已加入桥接平台池且支持双向同步
+        val yimuBridge = com.davidzhu.wantnote.sync.BridgePlatform.fromId("yimu_note")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.YIMU_NOTE, yimuBridge)
+        assertTrue(yimuBridge!!.canPull)
+        assertTrue(yimuBridge.canPush)
+    }
 }

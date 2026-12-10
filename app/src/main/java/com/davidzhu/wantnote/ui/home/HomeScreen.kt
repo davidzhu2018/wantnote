@@ -1177,6 +1177,14 @@ fun HomeScreen(
                                 bodyMarkdown = md,
                                 targetTagOrAll = spaceId,
                             ).map { "已发送到 WPS笔记" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YIMU_NOTE ->
+                            com.davidzhu.wantnote.sync.YimuNoteSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetSpaceOrAll = spaceId,
+                            ).map { "已发送到一木笔记" }
                         com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO ->
                             com.davidzhu.wantnote.sync.YoudaoSyncService.pushSingleNote(
                                 context = context,
@@ -1564,6 +1572,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → WPS笔记」中填写云端 MCP API Key") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WPS_NOTE to target
+                                }
+                            }
+                            HomeMenuAction("发送到一木笔记", enabled = !busy) {
+                                menuNote = null
+                                val yimuCfg = com.davidzhu.wantnote.sync.YimuNoteConfigStore.load(context)
+                                if (!yimuCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 一木笔记」中填写云端 MCP 令牌") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YIMU_NOTE to target
                                 }
                             }
                             HomeMenuAction("发送到有道云笔记", enabled = !busy) {

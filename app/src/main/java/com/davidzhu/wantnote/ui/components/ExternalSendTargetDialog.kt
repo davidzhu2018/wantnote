@@ -540,6 +540,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新标签",
         unconfiguredHint = "尚未配置 WPS笔记，请先前往「设置 → 生态互联 → WPS笔记」填写云端 MCP API Key。",
     ),
+    YIMU_NOTE(
+        displayName = "一木笔记",
+        spaceLabel = "目标标签/目录",
+        refreshLabel = "刷新空间",
+        unconfiguredHint = "尚未配置一木笔记，请先前往「设置 → 生态互联 → 一木笔记」填写云端 MCP 令牌。",
+    ),
     YOUDAO(
         displayName = "有道云笔记",
         spaceLabel = "目标目录",
@@ -583,6 +589,7 @@ fun GenericEcosystemSendTargetDialog(
     val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(context).collectAsStateWithLifecycle()
     val orcaCfg by com.davidzhu.wantnote.sync.OrcaConfigStore.observe(context).collectAsStateWithLifecycle()
     val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(context).collectAsStateWithLifecycle()
+    val yimuCfg by com.davidzhu.wantnote.sync.YimuNoteConfigStore.observe(context).collectAsStateWithLifecycle()
     val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(context).collectAsStateWithLifecycle()
     val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(context).collectAsStateWithLifecycle()
     val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(context).collectAsStateWithLifecycle()
@@ -597,6 +604,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.SNAPNOTE -> snCfg.isConfigured()
         EcosystemSendPlatform.ORCA -> orcaCfg.isConfigured()
         EcosystemSendPlatform.WPS_NOTE -> wpsCfg.isConfigured()
+        EcosystemSendPlatform.YIMU_NOTE -> yimuCfg.isConfigured()
         EcosystemSendPlatform.YOUDAO -> ydCfg.isConfigured()
         EcosystemSendPlatform.MUSES -> musesCfg.isConfigured()
         EcosystemSendPlatform.WORKFLOWY -> wfCfg.isConfigured()
@@ -620,6 +628,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.SNAPNOTE -> listOf(com.davidzhu.wantnote.sync.SnapNoteSyncService.ALL_NOTES_SENTINEL to "无指定标签（直接创建）") + snCfg.cachedTags.map { it.fullPath to it.fullPath }
         EcosystemSendPlatform.ORCA -> listOf(com.davidzhu.wantnote.sync.OrcaSyncService.ALL_NOTES_SENTINEL to "默认仓库（不限标签）") + orcaCfg.cachedTags.map { it.name to "#${it.name}" }
         EcosystemSendPlatform.WPS_NOTE -> com.davidzhu.wantnote.sync.WpsNoteSyncService.availableSpaceOptions(wpsCfg)
+        EcosystemSendPlatform.YIMU_NOTE -> com.davidzhu.wantnote.sync.YimuNoteSyncService.availableSpaceOptions(yimuCfg)
         EcosystemSendPlatform.YOUDAO -> com.davidzhu.wantnote.sync.YoudaoSyncService.availableSpaceOptions(ydCfg)
         EcosystemSendPlatform.MUSES -> com.davidzhu.wantnote.sync.MusesSyncService.availableSpaceOptions(musesCfg)
         EcosystemSendPlatform.WORKFLOWY -> com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(wfCfg)
@@ -704,6 +713,12 @@ fun GenericEcosystemSendTargetDialog(
                     com.davidzhu.wantnote.sync.WpsNoteSyncService.verifyAndFetchTags(context, wpsCfg.resolvedEndpoint(), wpsCfg.apiKey).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 WPS笔记标签失败" },
+                    )
+                }
+                EcosystemSendPlatform.YIMU_NOTE -> {
+                    com.davidzhu.wantnote.sync.YimuNoteSyncService.verifyAndFetchSpaces(context, yimuCfg.resolvedEndpoint(), yimuCfg.apiToken).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取一木笔记标签/目录失败" },
                     )
                 }
                 EcosystemSendPlatform.YOUDAO -> {

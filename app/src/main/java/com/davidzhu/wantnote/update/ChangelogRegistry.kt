@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.5",
+            date = "2026-12-09",
+            items = listOf(
+                "彻底修复印象笔记拉取无格式、图片堆在末尾的问题：新增 EDAM Thrift 二进制协议直连 NoteStore.getNoteContent / getResourceByHash，直接拉取原始 ENML 富文本与原位图片（不再被 ai-chat-note 接口剥离标签），完整保留标题、粗斜体、列表、待办、表格与图片原有排版位置",
+                "生态互联新增「一木笔记（Yimu Note）」云端 MCP 双向同步：支持粘贴 Bearer 令牌或 JSON/TOML 配置片段一键连接（默认 https://yimunote.com/mcp），支持手动单向拉取、创建单向/双向同步规则、后台全局进度 Toast 与同步历史记录",
+                "将一木笔记正式加入跨平台「桥接互联」平台池与卡片长按「发送到一木笔记」快捷入口",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.4",
             date = "2026-12-09",
             items = listOf(

@@ -45,6 +45,7 @@ enum class BridgePlatform(
     SNAPNOTE("snapnote", "闪念笔记（SnapNote）", true, true, "标签"),
     ORCA("orca", "虎鲸笔记", true, true, "标签"),
     WPS_NOTE("wps_note", "WPS笔记", true, true, "标签"),
+    YIMU_NOTE("yimu_note", "一木笔记", true, true, "标签/目录"),
     YOUDAO("youdao", "有道云笔记", true, true, "目录"),
     MUSES("muses", "缪斯记（Muses）", false, true, "空间"),
     WORKFLOWY("workflowy", "Workflowy", false, true, "目标节点"),
@@ -263,6 +264,7 @@ object BridgeSyncService {
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.normalizeSpaceKey(raw)
             BridgePlatform.ORCA -> OrcaSyncService.normalizeSpaceKey(raw)
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.normalizeSpaceKey(raw)
             BridgePlatform.YOUDAO -> YoudaoSyncService.normalizeSpaceKey(raw)
             BridgePlatform.MUSES -> MusesSyncService.normalizeSpaceKey(raw).ifBlank { MusesSyncService.DEFAULT_SPACE_SENTINEL }
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.normalizeSpaceKey(raw)
@@ -316,6 +318,7 @@ object BridgeSyncService {
         BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).isConfigured()
         BridgePlatform.ORCA -> OrcaConfigStore.load(context).isConfigured()
         BridgePlatform.WPS_NOTE -> WpsNoteConfigStore.load(context).isConfigured()
+        BridgePlatform.YIMU_NOTE -> YimuNoteConfigStore.load(context).isConfigured()
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).isConfigured()
         BridgePlatform.MUSES -> MusesConfigStore.load(context).isConfigured()
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).isConfigured()
@@ -370,6 +373,8 @@ object BridgeSyncService {
                 OrcaConfigStore.load(context).cachedTags.map { it.name to "#${it.name}" }
         BridgePlatform.WPS_NOTE ->
             WpsNoteSyncService.availableSpaceOptions(WpsNoteConfigStore.load(context))
+        BridgePlatform.YIMU_NOTE ->
+            YimuNoteSyncService.availableSpaceOptions(YimuNoteConfigStore.load(context))
         BridgePlatform.YOUDAO ->
             YoudaoSyncService.availableSpaceOptions(YoudaoConfigStore.load(context))
         BridgePlatform.MUSES ->
@@ -587,6 +592,7 @@ object BridgeSyncService {
         BridgePlatform.SNAPNOTE -> SnapNoteConfigStore.load(context).mappings
         BridgePlatform.ORCA -> OrcaConfigStore.load(context).mappings
         BridgePlatform.WPS_NOTE -> WpsNoteConfigStore.load(context).mappings
+        BridgePlatform.YIMU_NOTE -> YimuNoteConfigStore.load(context).mappings
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).mappings
         BridgePlatform.MUSES -> MusesConfigStore.load(context).mappings
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).mappings
@@ -685,6 +691,11 @@ object BridgeSyncService {
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
                 if (filtered.size != c.mappings.size) WpsNoteConfigStore.save(context, c.copy(mappings = filtered))
             }
+            BridgePlatform.YIMU_NOTE -> {
+                val c = YimuNoteConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) YimuNoteConfigStore.save(context, c.copy(mappings = filtered))
+            }
             BridgePlatform.YOUDAO -> {
                 val c = YoudaoConfigStore.load(context)
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
@@ -756,6 +767,7 @@ object BridgeSyncService {
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.ORCA -> OrcaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.READWISE -> {
                 val boxMapJson = JSONObject().apply {
@@ -827,6 +839,7 @@ object BridgeSyncService {
             BridgePlatform.SNAPNOTE -> SnapNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.ORCA -> OrcaSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.MUSES -> MusesSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
