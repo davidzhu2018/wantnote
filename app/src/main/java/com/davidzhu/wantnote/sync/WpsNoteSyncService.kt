@@ -28,6 +28,11 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.xml.parsers.DocumentBuilderFactory
+import org.xml.sax.ErrorHandler
+import org.xml.sax.InputSource
+import org.xml.sax.SAXParseException
+import java.io.StringReader
 
 /**
  * 0.40.5：WPS笔记云端 MCP 双向同步服务。
@@ -445,7 +450,7 @@ object WpsNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.40.9")
+                    put("version", "0.41.0")
                 })
             })
         }
@@ -519,7 +524,12 @@ object WpsNoteSyncService {
         block(McpSessionContext(toolNames, caller))
     }
 
-    internal fun escapeXml(text: String): String = text
+    private val ILLEGAL_XML_CHARS_REGEX = Regex("""[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]""")
+
+    internal fun stripIllegalXmlChars(text: String): String =
+        text.replace(ILLEGAL_XML_CHARS_REGEX, "")
+
+    internal fun escapeXml(text: String): String = stripIllegalXmlChars(text)
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
@@ -532,42 +542,92 @@ object WpsNoteSyncService {
         .replace("&apos;", "'")
         .replace("&amp;", "&")
 
+    private val SILENT_XML_ERROR_HANDLER = object : ErrorHandler {
+        override fun warning(exception: SAXParseException) {}
+        override fun error(exception: SAXParseException) {
+            throw exception
+        }
+        override fun fatalError(exception: SAXParseException) {
+            throw exception
+        }
+    }
+
+    /**
+     * 0.41.0：本地校验 XML 片段是否为合法闭合 XML，避免向 WPS 云端 MCP 提交非法嵌套触发 4008002105。
+     */
+    internal fun isWellFormedXmlFragment(xmlFragment: String): Boolean {
+        if (xmlFragment.isBlank()) return false
+        return runCatching {
+            val factory = DocumentBuilderFactory.newInstance()
+            val builder = factory.newDocumentBuilder()
+            builder.setErrorHandler(SILENT_XML_ERROR_HANDLER)
+            builder.parse(InputSource(StringReader("<root>$xmlFragment</root>")))
+            true
+        }.getOrDefault(false)
+    }
+
     internal sealed class WpsContentSegment {
-        data class TextXml(val xml: String) : WpsContentSegment()
+        data class TextXml(val xml: String, val plainXml: String = xml) : WpsContentSegment()
         data class Image(val src: String, val alt: String = "") : WpsContentSegment()
     }
 
-    private val MD_IMAGE_REGEX = Regex("""!\[([^\]
-]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
-    private val HTML_IMG_REGEX = Regex("""<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val MD_LINK_REGEX = Regex("""\[([^\]\n]+)\]\((https?://[^)\s]+)\)""")
+    private val MD_BOLD_REGEX = Regex("""\*\*([^*\n]+?)\*\*""")
+    private val MD_STRIKE_REGEX = Regex("""~~([^~\n]+?)~~""")
+    private val MD_ITALIC_REGEX = Regex("""(?<!\*)\*([^*\n]+?)\*(?!\*)""")
+    private val MD_INLINE_CODE_REGEX = Regex("""`([^`\n]+?)`""")
     private val HTML_ALT_REGEX = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val COMBINED_IMAGE_REGEX = Regex(
+        """(!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\))|(<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>)""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * 将单行 Markdown 行内格式（粗体、斜体、删除线、链接、行内代码）转为 WPS 语义 XML。
+     * 0.41.0：先对链接占位保护避免 URL 内的 `*`/`~` 破坏 `href` 属性，并对生成结果做 XML 合法性校验，
+     * 若出现交叉嵌套（如 `**a *b** c*`）则自动回退为纯转义文本。
      */
     internal fun formatInlineMarkdownToWpsXml(raw: String): String {
         val escaped = escapeXml(raw)
-        var res = escaped
-        // 链接 [text](https://...)
-        res = res.replace(Regex("""\[([^\]
-]+)\]\((https?://[^)\s]+)\)""")) { m ->
+        if (escaped.isBlank()) return escaped
+        val linkPlaceholders = ArrayList<Pair<String, String>>()
+        var res = escaped.replace(MD_LINK_REGEX) { m ->
             val label = m.groupValues[1]
             val url = m.groupValues[2]
-            """<a href="$url">$label</a>"""
+            val token = "\uE000WLINK${linkPlaceholders.size}\uE001"
+            linkPlaceholders += token to """<a href="$url">$label</a>"""
+            token
         }
         // 粗体 **text**
-        res = res.replace(Regex("""\*\*([^*
-]+?)\*\*""")) { m -> "<strong>${m.groupValues[1]}</strong>" }
+        res = res.replace(MD_BOLD_REGEX) { m -> "<strong>${m.groupValues[1]}</strong>" }
         // 删除线 ~~text~~
-        res = res.replace(Regex("""~~([^~
-]+?)~~""")) { m -> "<s>${m.groupValues[1]}</s>" }
+        res = res.replace(MD_STRIKE_REGEX) { m -> "<s>${m.groupValues[1]}</s>" }
         // 斜体 *text*
-        res = res.replace(Regex("""(?<!\*)\*([^*
-]+?)\*(?!\*)""")) { m -> "<em>${m.groupValues[1]}</em>" }
+        res = res.replace(MD_ITALIC_REGEX) { m -> "<em>${m.groupValues[1]}</em>" }
         // 行内代码 `code`
-        res = res.replace(Regex("""`([^`
-]+?)`""")) { m -> m.groupValues[1] }
-        return res
+        res = res.replace(MD_INLINE_CODE_REGEX) { m -> m.groupValues[1] }
+        for ((token, anchor) in linkPlaceholders) {
+            res = res.replace(token, anchor)
+        }
+        return if (isWellFormedXmlFragment("<p>$res</p>")) res else escaped
+    }
+
+    /**
+     * 0.41.0：将 Markdown 转为仅含 `<p>` 的纯安全 XML，用于复杂语法或 WPS 4008002105 校验失败时的兜底重试。
+     */
+    internal fun markdownToSafePlainWpsXml(markdown: String, extraTag: String? = null): String {
+        val sb = StringBuilder()
+        val lines = stripIllegalXmlChars(markdown).replace("\r\n", "\n").lines()
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            sb.append("<p>").append(escapeXml(rawLine.trimEnd())).append("</p>")
+        }
+        val cleanTag = stripIllegalXmlChars(extraTag.orEmpty()).trim().trimStart('#').trim()
+        if (cleanTag.isNotBlank()) {
+            sb.append("<p>#").append(escapeXml(cleanTag)).append("</p>")
+        }
+        return sb.toString().ifBlank { "<p></p>" }
     }
 
     /**
@@ -575,7 +635,7 @@ object WpsNoteSyncService {
      */
     internal fun markdownToWpsXml(markdown: String, extraTag: String? = null): String {
         val sb = StringBuilder()
-        val lines = markdown.replace("\r\n", "\n").lines()
+        val lines = stripIllegalXmlChars(markdown).replace("\r\n", "\n").lines()
         var inCode = false
         var codeLang = ""
         val codeBuf = ArrayList<String>()
@@ -624,21 +684,22 @@ object WpsNoteSyncService {
                 trimmed.startsWith("# ") -> sb.append("<h1>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("# ").trim())).append("</h1>")
                 trimmed.startsWith("> ") -> sb.append("<blockquote><p>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("> ").trim())).append("</p></blockquote>")
                 trimmed == "---" || trimmed == "***" -> sb.append("<hr/>")
-                todoChecked != null -> sb.append("""<p listType="todo" checked="true">""").append(formatInlineMarkdownToWpsXml(todoChecked.groupValues[1].trim())).append("</p>")
-                todoUnchecked != null -> sb.append("""<p listType="todo" checked="false">""").append(formatInlineMarkdownToWpsXml(todoUnchecked.groupValues[1].trim())).append("</p>")
+                todoChecked != null -> sb.append("""<p listType="todo" listLevel="0" checked="1">""").append(formatInlineMarkdownToWpsXml(todoChecked.groupValues[1].trim())).append("</p>")
+                todoUnchecked != null -> sb.append("""<p listType="todo" listLevel="0" checked="0">""").append(formatInlineMarkdownToWpsXml(todoUnchecked.groupValues[1].trim())).append("</p>")
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
-                    sb.append("""<p listType="bullet">""").append(formatInlineMarkdownToWpsXml(trimmed.substring(2).trim())).append("</p>")
+                    sb.append("""<p listType="bullet" listLevel="0">""").append(formatInlineMarkdownToWpsXml(trimmed.substring(2).trim())).append("</p>")
                 ordered != null ->
-                    sb.append("""<p listType="ordered">""").append(formatInlineMarkdownToWpsXml(ordered.groupValues[1].trim())).append("</p>")
+                    sb.append("""<p listType="ordered" listLevel="0">""").append(formatInlineMarkdownToWpsXml(ordered.groupValues[1].trim())).append("</p>")
                 else -> sb.append("<p>").append(formatInlineMarkdownToWpsXml(rawLine.trimEnd())).append("</p>")
             }
         }
         if (inCode) flushCode()
-        val cleanTag = extraTag?.trim()?.trimStart('#')?.trim().orEmpty()
+        val cleanTag = stripIllegalXmlChars(extraTag.orEmpty()).trim().trimStart('#').trim()
         if (cleanTag.isNotBlank()) {
             sb.append("<p><tag>#").append(escapeXml(cleanTag)).append("</tag></p>")
         }
-        return sb.toString().ifBlank { "<p></p>" }
+        val candidate = sb.toString().ifBlank { "<p></p>" }
+        return if (isWellFormedXmlFragment(candidate)) candidate else markdownToSafePlainWpsXml(markdown, extraTag)
     }
 
     /**
@@ -656,8 +717,9 @@ object WpsNoteSyncService {
             textLines.clear()
             if (joined.isNotEmpty()) {
                 val xml = markdownToWpsXml(joined, extraTag = null)
+                val plainXml = markdownToSafePlainWpsXml(joined, extraTag = null)
                 if (xml.isNotBlank() && xml != "<p></p>") {
-                    segments += WpsContentSegment.TextXml(xml)
+                    segments += WpsContentSegment.TextXml(xml = xml, plainXml = plainXml)
                 }
             }
         }
@@ -667,13 +729,7 @@ object WpsNoteSyncService {
             return u.startsWith("https://") || u.startsWith("http://") || u.startsWith("data:image/")
         }
 
-        val combinedImageRegex = Regex(
-            """(!\[([^\]
-]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\))|(<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>)""",
-            RegexOption.IGNORE_CASE,
-        )
-
-        for (rawLine in markdown.replace("\r\n", "\n").lines()) {
+        for (rawLine in stripIllegalXmlChars(markdown).replace("\r\n", "\n").lines()) {
             val trimmed = rawLine.trim()
             if (trimmed.startsWith("```")) {
                 inCode = !inCode
@@ -684,7 +740,7 @@ object WpsNoteSyncService {
                 textLines += rawLine
                 continue
             }
-            val matches = combinedImageRegex.findAll(rawLine).toList()
+            val matches = COMBINED_IMAGE_REGEX.findAll(rawLine).toList()
             if (matches.isEmpty()) {
                 textLines += rawLine
                 continue
@@ -716,12 +772,15 @@ object WpsNoteSyncService {
         }
         flushText()
 
-        val cleanTag = extraTag?.trim()?.trimStart('#')?.trim().orEmpty()
+        val cleanTag = stripIllegalXmlChars(extraTag.orEmpty()).trim().trimStart('#').trim()
         if (cleanTag.isNotBlank()) {
-            segments += WpsContentSegment.TextXml("<p><tag>#${escapeXml(cleanTag)}</tag></p>")
+            segments += WpsContentSegment.TextXml(
+                xml = "<p><tag>#${escapeXml(cleanTag)}</tag></p>",
+                plainXml = "<p>#${escapeXml(cleanTag)}</p>",
+            )
         }
         if (segments.isEmpty()) {
-            segments += WpsContentSegment.TextXml("<p></p>")
+            segments += WpsContentSegment.TextXml("<p></p>", "<p></p>")
         }
         return segments
     }
@@ -1113,33 +1172,62 @@ object WpsNoteSyncService {
         var anchorBlockId: String? = firstPlaceholderId
         var firstSlotUsed = false
 
+        fun callEditBlockWithXmlFallback(
+            primaryXml: String,
+            fallbackPlainXml: String,
+            buildArgs: (String) -> JSONObject,
+        ): JSONObject {
+            val safePrimary = if (isWellFormedXmlFragment(primaryXml)) primaryXml else fallbackPlainXml
+            return try {
+                session.call("edit_block", buildArgs(safePrimary))
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                val isXmlErr = msg.contains("4008002105") ||
+                    msg.contains("valid XML", ignoreCase = true) ||
+                    msg.contains("XML", ignoreCase = true)
+                if (isXmlErr && fallbackPlainXml != safePrimary) {
+                    session.call("edit_block", buildArgs(fallbackPlainXml))
+                } else {
+                    throw e
+                }
+            }
+        }
+
         for (seg in segments) {
             when (seg) {
                 is WpsContentSegment.TextXml -> {
                     val res = if (!firstSlotUsed && anchorBlockId != null) {
                         firstSlotUsed = true
-                        session.call("edit_block", JSONObject().apply {
-                            put("note_id", noteId)
-                            put("op", "replace")
-                            put("block_id", anchorBlockId)
-                            put("content", seg.xml)
-                        })
+                        val targetId = anchorBlockId
+                        callEditBlockWithXmlFallback(seg.xml, seg.plainXml) { xmlContent ->
+                            JSONObject().apply {
+                                put("note_id", noteId)
+                                put("op", "replace")
+                                put("block_id", targetId)
+                                put("content", xmlContent)
+                            }
+                        }
                     } else if (anchorBlockId != null) {
-                        session.call("edit_block", JSONObject().apply {
-                            put("note_id", noteId)
-                            put("op", "insert")
-                            put("anchor_id", anchorBlockId)
-                            put("position", "after")
-                            put("content", seg.xml)
-                        })
+                        val targetId = anchorBlockId
+                        callEditBlockWithXmlFallback(seg.xml, seg.plainXml) { xmlContent ->
+                            JSONObject().apply {
+                                put("note_id", noteId)
+                                put("op", "insert")
+                                put("anchor_id", targetId)
+                                put("position", "after")
+                                put("content", xmlContent)
+                            }
+                        }
                     } else {
                         firstSlotUsed = true
-                        session.call("edit_block", JSONObject().apply {
-                            put("note_id", noteId)
-                            put("op", "insert")
-                            put("position", "end")
-                            put("content", seg.xml)
-                        })
+                        callEditBlockWithXmlFallback(seg.xml, seg.plainXml) { xmlContent ->
+                            JSONObject().apply {
+                                put("note_id", noteId)
+                                put("op", "insert")
+                                put("position", "end")
+                                put("content", xmlContent)
+                            }
+                        }
                     }
                     anchorBlockId = extractLastBlockId(res)
                         ?: fetchOutlineBlockIds(session, noteId).lastOrNull()
@@ -1178,22 +1266,27 @@ object WpsNoteSyncService {
                         // 若该图床地址无法被云端拉取，降级为可点击链接而非裸 Markdown 源码
                         val label = seg.alt.ifBlank { "图片链接" }
                         val fallbackXml = """<p><a href="${escapeXml(seg.src)}">[图片] ${escapeXml(label)}</a></p>"""
+                        val fallbackPlainXml = "<p>[图片] ${escapeXml(label)}: ${escapeXml(seg.src)}</p>"
                         val fallbackRes = if (!firstSlotUsed && currentAnchor != null) {
                             firstSlotUsed = true
-                            session.call("edit_block", JSONObject().apply {
-                                put("note_id", noteId)
-                                put("op", "replace")
-                                put("block_id", currentAnchor)
-                                put("content", fallbackXml)
-                            })
+                            callEditBlockWithXmlFallback(fallbackXml, fallbackPlainXml) { xmlContent ->
+                                JSONObject().apply {
+                                    put("note_id", noteId)
+                                    put("op", "replace")
+                                    put("block_id", currentAnchor)
+                                    put("content", xmlContent)
+                                }
+                            }
                         } else if (currentAnchor != null) {
-                            session.call("edit_block", JSONObject().apply {
-                                put("note_id", noteId)
-                                put("op", "insert")
-                                put("anchor_id", currentAnchor)
-                                put("position", "after")
-                                put("content", fallbackXml)
-                            })
+                            callEditBlockWithXmlFallback(fallbackXml, fallbackPlainXml) { xmlContent ->
+                                JSONObject().apply {
+                                    put("note_id", noteId)
+                                    put("op", "insert")
+                                    put("anchor_id", currentAnchor)
+                                    put("position", "after")
+                                    put("content", xmlContent)
+                                }
+                            }
                         } else null
                         anchorBlockId = extractLastBlockId(fallbackRes)
                             ?: fetchOutlineBlockIds(session, noteId).lastOrNull()

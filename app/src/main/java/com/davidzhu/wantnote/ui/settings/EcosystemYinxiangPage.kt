@@ -229,7 +229,7 @@ internal fun YinxiangSyncSubPage(snackbar: SnackbarHostState) {
                 WantButton(
                     onClick = {
                         if (busy) return@WantButton
-                        val label = notebookOptions.firstOrNull { it.first == manualNotebookGuid }?.second ?: "全部笔记本"
+                        val label = cfg.cachedNotebooks.firstOrNull { it.guid == manualNotebookGuid }?.name ?: "全部笔记本"
                         busy = true
                         progress = 0.08f
                         stage = "正在拉取印象笔记「$label」…"

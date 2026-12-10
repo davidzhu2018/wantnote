@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.0",
+            date = "2026-12-09",
+            items = listOf(
+                "修复单笔记发送到 WPS笔记时报错 4008002105（content must be valid XML）：保护链接 URL 免受行内格式正则污染、按官方规范修正待办/列表 XML 属性（listLevel/checked=0|1）、过滤非法 XML 控制字符，并加入本地 XML 合法性预检与服务端 4008002105 自动纯段落降级重试",
+                "修复印象笔记手动单向拉取失败、无法获取笔记的问题：按印象笔记官方 Skill v1.0.4 接口规范在所有请求体补充 source=skill，移除 searchNotesByFilter 未声明分页字段并以 includeContent=false 拉取列表后再逐篇拉取详情正文，且不再静默吞掉接口错误",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.9",
             date = "2026-12-09",
             items = listOf(

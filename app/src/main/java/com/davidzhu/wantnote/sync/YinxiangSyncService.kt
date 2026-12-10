@@ -215,7 +215,7 @@ object YinxiangSyncService {
     const val OAUTH_URL = "https://app.yinxiang.com/third/skills-oauth/"
     const val ALL_NOTEBOOKS_SENTINEL = "__ALL__"
 
-    private val JSON_MT = "application/json; charset=utf-8".toMediaType()
+    private val JSON_MT = "application/json".toMediaType()
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -266,9 +266,11 @@ object YinxiangSyncService {
             val item = rawItem.optJSONObject("note") ?: rawItem.optJSONObject("dataDetail") ?: rawItem
             val guid = item.optString("noteGuid")
                 .ifBlank { item.optString("guid") }
+                .ifBlank { item.optString("noteId") }
                 .ifBlank { item.optString("id") }
                 .ifBlank { rawItem.optString("noteGuid") }
                 .ifBlank { rawItem.optString("guid") }
+                .ifBlank { rawItem.optString("noteId") }
                 .trim()
             if (guid.isEmpty()) continue
             val title = item.optString("noteTitle")
@@ -335,12 +337,17 @@ object YinxiangSyncService {
             }
             append(contentMarkdown.trim().ifBlank { cleanTitle })
         }
+        val cleanTags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.distinct()
         return JSONObject().apply {
             put("title", cleanTitle)
             put("content", cleanBody)
+            put("source", "skill")
             val guid = notebookGuid?.trim().orEmpty()
-            if (guid.isNotEmpty() && !guid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) && !guid.equals("DEFAULT", ignoreCase = true) && !guid.equals("__DEFAULT__", ignoreCase = true) && !guid.equals("ALL", ignoreCase = true)) {
+            if (guid.isNotEmpty() && !isAllNotebooksKey(guid)) {
                 put("notebookGuid", guid)
+            }
+            if (cleanTags.isNotEmpty()) {
+                put("tagNames", JSONArray(cleanTags))
             }
         }
     }
@@ -405,9 +412,8 @@ object YinxiangSyncService {
         val req = Request.Builder()
             .url("$BASE_URL$path")
             .addHeader("auth", cleanToken)
-            .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json")
-            .post(body.toString().toRequestBody(JSON_MT))
+            .post(body.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MT))
             .build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
@@ -421,6 +427,37 @@ object YinxiangSyncService {
         }
     }
 
+    internal fun isAllNotebooksKey(key: String?): Boolean {
+        val k = key?.trim().orEmpty()
+        return k.isEmpty() ||
+            k.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) ||
+            k.equals("DEFAULT", ignoreCase = true) ||
+            k.equals("__DEFAULT__", ignoreCase = true) ||
+            k.equals("ALL", ignoreCase = true)
+    }
+
+    /**
+     * 0.41.0：严格遵循印象笔记官方 Skill v1.0.4 接口规范构造 searchNotesByFilter 请求体：
+     * - 必传 `"source": "skill"`
+     * - 仅传接口声明字段（不传未声明的 offset/maxNotes/words），且列表查询 `includeContent = false`
+     * - 已知 `notebookGuid` 时仅传 `notebookGuid`，不额外混传 `notebookName`
+     */
+    internal fun buildListNotesPayload(notebookGuid: String? = null): JSONObject = JSONObject().apply {
+        put("source", "skill")
+        val cleanGuid = notebookGuid?.trim().orEmpty()
+        if (cleanGuid.isNotEmpty() && !isAllNotebooksKey(cleanGuid)) {
+            put("notebookGuid", cleanGuid)
+        }
+        put(
+            "resultSpec",
+            JSONObject()
+                .put("includeContent", false)
+                .put("includeResources", false)
+                .put("includeTags", true)
+                .put("includeResourceContent", false),
+        )
+    }
+
     suspend fun verifyAndFetchNotebooks(
         context: Context,
         authToken: String,
@@ -428,7 +465,11 @@ object YinxiangSyncService {
         runCatching {
             val clean = authToken.trim()
             require(clean.isNotEmpty()) { "请填写印象笔记授权 Token（以 S=s 开头）" }
-            val raw = postRaw(clean, "/third/ai-chat-note/grpc-api/search/listNoteBooks", JSONObject())
+            val raw = postRaw(
+                clean,
+                "/third/ai-chat-note/grpc-api/search/listNoteBooks",
+                JSONObject().put("source", "skill"),
+            )
             val notebooks = parseNotebooksResponse(raw).getOrThrow()
             val cur = YinxiangConfigStore.load(context)
             YinxiangConfigStore.save(
@@ -439,82 +480,57 @@ object YinxiangSyncService {
         }
     }
 
-    private fun buildDefaultResultSpec(): JSONObject = JSONObject()
-        .put("includeContent", true)
-        .put("includeResources", false)
-        .put("includeTags", true)
-        .put("includeResourceContent", false)
-
-    private suspend fun queryNotesWithPayload(token: String, basePayload: JSONObject): List<YinxiangNoteItem> {
-        val merged = LinkedHashMap<String, YinxiangNoteItem>()
-        val pageSize = 50
-        for (page in 0 until 10) {
-            val payload = JSONObject(basePayload.toString()).apply {
-                put("offset", page * pageSize)
-                put("maxNotes", pageSize)
-                put("resultSpec", buildDefaultResultSpec())
-            }
-            val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/searchNotesByFilter", payload)
-            val batch = parseSearchNotesResponse(raw).getOrThrow()
-            val before = merged.size
-            batch.forEach { merged[it.noteGuid] = it }
-            if (batch.size < pageSize || merged.size == before) break
-        }
-        return merged.values.toList()
-    }
-
     private suspend fun listRemoteNotes(
         token: String,
         notebookGuid: String,
         notebookName: String,
     ): List<YinxiangNoteItem> {
-        val isAll = notebookGuid.isBlank() ||
-            notebookGuid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) ||
-            notebookGuid.equals("DEFAULT", ignoreCase = true) ||
-            notebookGuid.equals("__DEFAULT__", ignoreCase = true) ||
-            notebookGuid.equals("ALL", ignoreCase = true)
-
-        if (!isAll) {
-            // 1. 优先按 notebookGuid 直接向服务端筛选（兼容顶层参数、noteFilter 包裹、words 语法）
-            val scopedCandidates = buildList {
-                add(JSONObject().put("notebookGuid", notebookGuid))
-                add(JSONObject().put("noteFilter", JSONObject().put("notebookGuid", notebookGuid)))
-                add(JSONObject().put("filter", JSONObject().put("notebookGuid", notebookGuid)))
-                if (notebookName.isNotBlank()) {
-                    add(JSONObject().put("words", "notebook:\"$notebookName\""))
-                }
-            }
-            for (cand in scopedCandidates) {
-                val res = runCatching { queryNotesWithPayload(token, cand) }.getOrNull()
-                if (!res.isNullOrEmpty()) return res
-            }
+        val isAll = isAllNotebooksKey(notebookGuid)
+        if (isAll) {
+            val raw = postRaw(
+                token,
+                "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
+                buildListNotesPayload(null),
+            )
+            return parseSearchNotesResponse(raw).getOrThrow()
         }
 
-        // 2. 全量拉取（兼容无筛选词、空字符串、通配符与 noteFilter 包裹）
-        val broadCandidates = listOf(
-            JSONObject(),
-            JSONObject().put("words", "*"),
-            JSONObject().put("words", ""),
-            JSONObject().put("noteFilter", JSONObject().put("words", "")),
+        // 指定笔记本：优先按官方规范仅传 notebookGuid + source="skill" + resultSpec
+        val scopedResult = runCatching {
+            val raw = postRaw(
+                token,
+                "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
+                buildListNotesPayload(notebookGuid),
+            )
+            parseSearchNotesResponse(raw).getOrThrow()
+        }
+        if (scopedResult.isSuccess) {
+            return scopedResult.getOrThrow()
+        }
+        val scopedErr = scopedResult.exceptionOrNull()
+        val errMsg = scopedErr?.message.orEmpty()
+        if (errMsg.contains("授权") || errMsg.contains("Token", ignoreCase = true) || errMsg.contains("HTTP 401") || errMsg.contains("HTTP 403")) {
+            throw scopedErr!!
+        }
+
+        // 若按 notebookGuid 查询出现非鉴权异常，回退拉取全量列表再在客户端按笔记本过滤
+        val rawAll = postRaw(
+            token,
+            "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
+            buildListNotesPayload(null),
         )
-        var all: List<YinxiangNoteItem> = emptyList()
-        for (cand in broadCandidates) {
-            val res = runCatching { queryNotesWithPayload(token, cand) }.getOrNull()
-            if (!res.isNullOrEmpty()) {
-                all = res
-                break
-            }
-        }
-        if (isAll) return all
+        val all = parseSearchNotesResponse(rawAll).getOrThrow()
+        val cleanNbName = notebookName.removeSuffix(" [默认]").trim()
         return all.filter { item ->
             item.notebookGuid == notebookGuid ||
-                (notebookName.isNotBlank() && item.notebookName.equals(notebookName, ignoreCase = true))
+                (cleanNbName.isNotBlank() && item.notebookName.equals(cleanNbName, ignoreCase = true))
         }
     }
 
     private suspend fun fetchNoteDetailContent(token: String, noteGuid: String): String {
         val payload = JSONObject()
             .put("guid", noteGuid)
+            .put("source", "skill")
             .put(
                 "resultSpec",
                 JSONObject()
@@ -525,9 +541,13 @@ object YinxiangSyncService {
             )
         val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/getNoteDetail", payload)
         val root = JSONObject(raw)
+        checkApiStatus(root, allowEmptyResult = true)
         val data = root.optJSONObject("data") ?: return ""
         val detail = data.optJSONObject("dataDetail") ?: data
-        return cleanYinxiangContent(detail.optString("content"))
+        val rawContent = detail.optString("content")
+            .ifBlank { detail.optString("contentText") }
+            .ifBlank { detail.optString("body") }
+        return cleanYinxiangContent(rawContent)
     }
 
     suspend fun manualPullFromNotebook(

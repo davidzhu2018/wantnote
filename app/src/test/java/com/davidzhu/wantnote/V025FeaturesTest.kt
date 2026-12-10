@@ -1276,4 +1276,59 @@ class V025FeaturesTest {
         assertEquals("g99", yxNotes[0].noteGuid)
         assertEquals("复盘", yxNotes[0].title)
     }
+
+    @Test
+    fun v0410_wpsXmlValidationAndYinxiangOfficialSkillPayload() {
+        // 1. WPS笔记行内链接 URL 含 * / ~ 不破坏 href，交叉嵌套 Markdown 自动回退合法 XML，控制字符自动清理
+        val trickyMd = """
+            查看 [示例链接](https://example.com/a*b*c~~d~~) 和 **加粗**
+            交叉 **粗体 *斜体** 结束* 与非法控制字符${'\u0007'}
+            - [x] 已完成待办
+            - [ ] 未完成待办
+            - 无序项
+            1. 有序项
+        """.trimIndent()
+        val xml = com.davidzhu.wantnote.sync.WpsNoteSyncService.markdownToWpsXml(trickyMd)
+        assertTrue(com.davidzhu.wantnote.sync.WpsNoteSyncService.isWellFormedXmlFragment(xml))
+        assertTrue(xml.contains("""<a href="https://example.com/a*b*c~~d~~">示例链接</a>"""))
+        assertTrue(xml.contains("""<p listType="todo" listLevel="0" checked="1">已完成待办</p>"""))
+        assertTrue(xml.contains("""<p listType="todo" listLevel="0" checked="0">未完成待办</p>"""))
+        assertFalse(xml.contains("\u0007"))
+
+        // 2. WPS笔记拆分段自带安全纯段落兜底 plainXml
+        val segs = com.davidzhu.wantnote.sync.WpsNoteSyncService.splitMarkdownIntoWpsSegments(trickyMd)
+        val textSeg = segs.filterIsInstance<com.davidzhu.wantnote.sync.WpsNoteSyncService.WpsContentSegment.TextXml>().first()
+        assertTrue(com.davidzhu.wantnote.sync.WpsNoteSyncService.isWellFormedXmlFragment(textSeg.xml))
+        assertTrue(com.davidzhu.wantnote.sync.WpsNoteSyncService.isWellFormedXmlFragment(textSeg.plainXml))
+        assertFalse(textSeg.plainXml.contains("listType="))
+
+        // 3. 印象笔记官方 Skill v1.0.4 searchNotesByFilter 请求体：必含 source="skill"、includeContent=false，无未声明 offset/maxNotes
+        val allPayload = com.davidzhu.wantnote.sync.YinxiangSyncService.buildListNotesPayload(null)
+        assertEquals("skill", allPayload.getString("source"))
+        assertFalse(allPayload.has("notebookGuid"))
+        assertFalse(allPayload.has("offset"))
+        assertFalse(allPayload.has("maxNotes"))
+        assertFalse(allPayload.getJSONObject("resultSpec").getBoolean("includeContent"))
+
+        val nbPayload = com.davidzhu.wantnote.sync.YinxiangSyncService.buildListNotesPayload("nb-guid-123")
+        assertEquals("skill", nbPayload.getString("source"))
+        assertEquals("nb-guid-123", nbPayload.getString("notebookGuid"))
+
+        // 4. 印象笔记创建笔记载荷含 source="skill" 与 tagNames，解析支持 noteId
+        val createPayload = com.davidzhu.wantnote.sync.YinxiangSyncService.buildCreateNotePayload(
+            title = "测试标题",
+            contentMarkdown = "正文",
+            notebookGuid = "nb-1",
+            tags = listOf("工作", "#复盘"),
+        )
+        assertEquals("skill", createPayload.getString("source"))
+        assertEquals("nb-1", createPayload.getString("notebookGuid"))
+        assertEquals(2, createPayload.getJSONArray("tagNames").length())
+
+        val yxNoteIdRaw = """{"status":{"code":8200},"data":{"total":1,"noteDetailList":[{"noteId":"nid-42","noteTitle":"周报"}]}}"""
+        val parsed = com.davidzhu.wantnote.sync.YinxiangSyncService.parseSearchNotesResponse(yxNoteIdRaw).getOrThrow()
+        assertEquals(1, parsed.size)
+        assertEquals("nid-42", parsed[0].noteGuid)
+        assertEquals("周报", parsed[0].title)
+    }
 }
