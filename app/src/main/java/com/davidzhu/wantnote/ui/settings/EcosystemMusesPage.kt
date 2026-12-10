@@ -242,25 +242,20 @@ internal fun MusesSyncSubPage(snackbar: SnackbarHostState) {
                                 MusesConfigStore.save(context, cfg.copy(rules = updated))
                             },
                             onRunNow = {
-                                if (busy) return@ExternalSyncRuleCard
-                                busy = true
-                                progress = 0.05f
-                                progressText = "正在推送至缪斯记「${rule.name}」…"
-                                scope.launch {
-                                    val res = MusesSyncService.runRule(context, repository, rule) { p, msg ->
-                                        progress = p
-                                        progressText = msg
-                                    }
-                                    busy = false
-                                    res.fold(
-                                        onSuccess = { rep ->
-                                            snackbar.showSnackbar("推送完成：新增 ${rep.pushedNew}，更新 ${rep.pushedUpdated}，跳过 ${rep.skipped}")
-                                        },
-                                        onFailure = { err ->
-                                            snackbar.showSnackbar("推送失败: ${err.message ?: "未知错误"}")
-                                        },
-                                    )
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                    context = context,
+                                    platformKey = "muses",
+                                    platformLabel = "缪斯记（Muses）",
+                                    taskType = "同步规则",
+                                    title = rule.name,
+                                    direction = "单向推送（想记 → Muses）",
+                                    contentSummary = "想记「${rule.localBoxName}」 → Muses「${rule.remoteSpaceName.ifBlank { "默认空间" }}」",
+                                    summaryPrefix = "推送",
+                                    initialStage = "正在后台推送至缪斯记「${rule.name}」…",
+                                ) { onProgress ->
+                                    MusesSyncService.runRule(context, repository, rule, onProgress = onProgress)
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交后台推送任务「${rule.name}」，可在「同步历史」查看进度与结果") }
                             },
                             onEdit = {
                                 editingRule = rule

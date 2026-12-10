@@ -268,33 +268,28 @@ internal fun YuqueSyncSubPage(snackbar: SnackbarHostState) {
                         scope.launch { snackbar.showSnackbar("请先选择一个语雀知识库") }
                         return@WantButton
                     }
-                    busy = true
-                    progress = 0.05f
-                    stage = "正在启动语雀单向拉取…"
-                    statusBanner = null
-                    scope.launch {
-                        val res = YuqueSyncService.manualPullFromRepo(
+                    val targetBox = manualBoxName.trim().ifBlank { "语雀" }
+                    com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                        context = context,
+                        platformKey = "yuque",
+                        platformLabel = "语雀",
+                        taskType = "手动单向拉取",
+                        title = "拉取「${repo.name}」",
+                        direction = "单向拉取（语雀 → 想记）",
+                        contentSummary = "语雀「${repo.name}」 → 想记「$targetBox」",
+                        summaryPrefix = "拉取",
+                        initialStage = "正在后台拉取语雀「${repo.name}」…",
+                    ) { onProgress ->
+                        YuqueSyncService.manualPullFromRepo(
                             context = context,
                             repository = repository,
                             repoId = repo.id,
                             repoName = repo.name,
-                            localBoxName = manualBoxName.trim().ifBlank { "语雀" },
-                            onProgress = { p, s -> progress = p; stage = s },
-                        )
-                        busy = false
-                        res.fold(
-                            onSuccess = { rep ->
-                                val msg = rep.summary("语雀单向拉取")
-                                statusBanner = true to msg
-                                snackbar.showSnackbar(msg)
-                            },
-                            onFailure = { err ->
-                                val m = err.message ?: "语雀拉取失败"
-                                statusBanner = false to m
-                                snackbar.showSnackbar(m)
-                            },
+                            localBoxName = targetBox,
+                            onProgress = onProgress,
                         )
                     }
+                    scope.launch { snackbar.showSnackbar("已提交后台任务：拉取语雀「${repo.name}」") }
                 },
                 enabled = !busy && saved.isConfigured() && saved.cachedRepos.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
@@ -340,34 +335,33 @@ internal fun YuqueSyncSubPage(snackbar: SnackbarHostState) {
                     WantButton(
                         onClick = {
                             if (busy) return@WantButton
-                            busy = true
-                            progress = 0.05f
-                            stage = "正在顺序执行全部已启用规则…"
-                            statusBanner = null
-                            scope.launch {
-                                val enabledRules = saved.rules.filter { it.enabled }
+                            val enabledRules = saved.rules.filter { it.enabled }
+                            if (enabledRules.isEmpty()) return@WantButton
+                            com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                                context = context,
+                                platformKey = "yuque",
+                                platformLabel = "语雀",
+                                taskType = "一键全部同步",
+                                title = "执行全部启用规则（${enabledRules.size} 条）",
+                                direction = "批量规则同步",
+                                contentSummary = enabledRules.joinToString("；") { it.name },
+                                initialStage = "正在后台顺序执行 ${enabledRules.size} 条语雀规则…",
+                            ) { onProgress ->
                                 var okCount = 0
                                 var failMsg = ""
                                 for ((idx, r) in enabledRules.withIndex()) {
-                                    stage = "执行规则 (${idx + 1}/${enabledRules.size})：${r.name}"
                                     val res = YuqueSyncService.runRule(context, repository, r, persistRuleStatus = true) { p, s ->
-                                        progress = (idx + p) / enabledRules.size.coerceAtLeast(1)
-                                        stage = s
+                                        onProgress((idx + p) / enabledRules.size.coerceAtLeast(1), "[${idx + 1}/${enabledRules.size}] $s")
                                     }
                                     res.fold(
                                         onSuccess = { okCount += 1 },
                                         onFailure = { e -> failMsg = e.message.orEmpty() },
                                     )
                                 }
-                                busy = false
-                                val msg = if (failMsg.isBlank()) {
-                                    "已完成全部 $okCount 条语雀同步规则"
-                                } else {
-                                    "已执行 $okCount/${enabledRules.size} 条规则（失败：$failMsg）"
-                                }
-                                statusBanner = (failMsg.isBlank()) to msg
-                                snackbar.showSnackbar(msg)
+                                if (failMsg.isBlank()) Result.success("已完成全部 $okCount 条语雀同步规则")
+                                else Result.failure(IllegalStateException("成功 $okCount/${enabledRules.size} 条：$failMsg"))
                             }
+                            scope.launch { snackbar.showSnackbar("已提交 ${enabledRules.size} 条语雀规则后台任务") }
                         },
                         enabled = !busy,
                     ) { Text("执行全部") }
@@ -392,30 +386,20 @@ internal fun YuqueSyncSubPage(snackbar: SnackbarHostState) {
                         YuqueConfigStore.save(context, next)
                     },
                     onRunNow = {
-                        if (busy) return@ExternalSyncRuleCard
-                        busy = true
-                        progress = 0.05f
-                        stage = "正在执行规则「${rule.name}」…"
-                        statusBanner = null
-                        scope.launch {
-                            val res = YuqueSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, s ->
-                                progress = p
-                                stage = s
-                            }
-                            busy = false
-                            res.fold(
-                                onSuccess = { rep ->
-                                    val msg = rep.summary("规则「${rule.name}」")
-                                    statusBanner = true to msg
-                                    snackbar.showSnackbar(msg)
-                                },
-                                onFailure = { err ->
-                                    val m = err.message ?: "规则执行失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
-                            )
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "yuque",
+                            platformLabel = "语雀",
+                            taskType = "同步规则",
+                            title = rule.name,
+                            direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                            contentSummary = "语雀「${rule.remoteSpaceName}」 ↔ 想记「${rule.localBoxName}」",
+                            summaryPrefix = "同步",
+                            initialStage = "正在后台执行规则「${rule.name}」…",
+                        ) { onProgress ->
+                            YuqueSyncService.runRule(context, repository, rule, persistRuleStatus = true, onProgress = onProgress)
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」") }
                     },
                     onEdit = {
                         editingRule = rule
@@ -651,33 +635,28 @@ internal fun GetNoteSyncSubPage(snackbar: SnackbarHostState) {
                     val topic = saved.cachedTopics.firstOrNull { it.topicId == manualTopicId }
                     val tId = topic?.topicId ?: GetNoteConfig.ALL_NOTES_TOPIC_ID
                     val tName = topic?.name ?: "全部笔记"
-                    busy = true
-                    progress = 0.05f
-                    stage = "正在启动得到大脑单向拉取…"
-                    statusBanner = null
-                    scope.launch {
-                        val res = GetNoteSyncService.manualPullFromTopic(
+                    val targetBox = manualBoxName.trim().ifBlank { "得到大脑" }
+                    com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                        context = context,
+                        platformKey = "getnote",
+                        platformLabel = "得到大脑",
+                        taskType = "手动单向拉取",
+                        title = "拉取「$tName」",
+                        direction = "单向拉取（得到大脑 → 想记）",
+                        contentSummary = "得到大脑「$tName」 → 想记「$targetBox」",
+                        summaryPrefix = "拉取",
+                        initialStage = "正在后台拉取得到大脑「$tName」…",
+                    ) { onProgress ->
+                        GetNoteSyncService.manualPullFromTopic(
                             context = context,
                             repository = repository,
                             topicId = tId,
                             topicName = tName,
-                            localBoxName = manualBoxName.trim().ifBlank { "得到大脑" },
-                            onProgress = { p, s -> progress = p; stage = s },
-                        )
-                        busy = false
-                        res.fold(
-                            onSuccess = { rep ->
-                                val msg = rep.summary("得到大脑单向拉取")
-                                statusBanner = true to msg
-                                snackbar.showSnackbar(msg)
-                            },
-                            onFailure = { err ->
-                                val m = err.message ?: "得到大脑拉取失败"
-                                statusBanner = false to m
-                                snackbar.showSnackbar(m)
-                            },
+                            localBoxName = targetBox,
+                            onProgress = onProgress,
                         )
                     }
+                    scope.launch { snackbar.showSnackbar("已提交后台任务：拉取得到大脑「$tName」") }
                 },
                 enabled = !busy && saved.isConfigured(),
                 modifier = Modifier.fillMaxWidth(),
@@ -722,34 +701,33 @@ internal fun GetNoteSyncSubPage(snackbar: SnackbarHostState) {
                     WantButton(
                         onClick = {
                             if (busy) return@WantButton
-                            busy = true
-                            progress = 0.05f
-                            stage = "正在顺序执行全部已启用规则…"
-                            statusBanner = null
-                            scope.launch {
-                                val enabledRules = saved.rules.filter { it.enabled }
+                            val enabledRules = saved.rules.filter { it.enabled }
+                            if (enabledRules.isEmpty()) return@WantButton
+                            com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                                context = context,
+                                platformKey = "getnote",
+                                platformLabel = "得到大脑",
+                                taskType = "一键全部同步",
+                                title = "执行全部启用规则（${enabledRules.size} 条）",
+                                direction = "批量规则同步",
+                                contentSummary = enabledRules.joinToString("；") { it.name },
+                                initialStage = "正在后台顺序执行 ${enabledRules.size} 条得到大脑规则…",
+                            ) { onProgress ->
                                 var okCount = 0
                                 var failMsg = ""
                                 for ((idx, r) in enabledRules.withIndex()) {
-                                    stage = "执行规则 (${idx + 1}/${enabledRules.size})：${r.name}"
                                     val res = GetNoteSyncService.runRule(context, repository, r, persistRuleStatus = true) { p, s ->
-                                        progress = (idx + p) / enabledRules.size.coerceAtLeast(1)
-                                        stage = s
+                                        onProgress((idx + p) / enabledRules.size.coerceAtLeast(1), "[${idx + 1}/${enabledRules.size}] $s")
                                     }
                                     res.fold(
                                         onSuccess = { okCount += 1 },
                                         onFailure = { e -> failMsg = e.message.orEmpty() },
                                     )
                                 }
-                                busy = false
-                                val msg = if (failMsg.isBlank()) {
-                                    "已完成全部 $okCount 条得到大脑同步规则"
-                                } else {
-                                    "已执行 $okCount/${enabledRules.size} 条规则（失败：$failMsg）"
-                                }
-                                statusBanner = (failMsg.isBlank()) to msg
-                                snackbar.showSnackbar(msg)
+                                if (failMsg.isBlank()) Result.success("已完成全部 $okCount 条得到大脑同步规则")
+                                else Result.failure(IllegalStateException("成功 $okCount/${enabledRules.size} 条：$failMsg"))
                             }
+                            scope.launch { snackbar.showSnackbar("已提交 ${enabledRules.size} 条得到大脑规则后台任务") }
                         },
                         enabled = !busy,
                     ) { Text("执行全部") }
@@ -774,30 +752,20 @@ internal fun GetNoteSyncSubPage(snackbar: SnackbarHostState) {
                         GetNoteConfigStore.save(context, next)
                     },
                     onRunNow = {
-                        if (busy) return@ExternalSyncRuleCard
-                        busy = true
-                        progress = 0.05f
-                        stage = "正在执行规则「${rule.name}」…"
-                        statusBanner = null
-                        scope.launch {
-                            val res = GetNoteSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, s ->
-                                progress = p
-                                stage = s
-                            }
-                            busy = false
-                            res.fold(
-                                onSuccess = { rep ->
-                                    val msg = rep.summary("规则「${rule.name}」")
-                                    statusBanner = true to msg
-                                    snackbar.showSnackbar(msg)
-                                },
-                                onFailure = { err ->
-                                    val m = err.message ?: "规则执行失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
-                            )
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "getnote",
+                            platformLabel = "得到大脑",
+                            taskType = "同步规则",
+                            title = rule.name,
+                            direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                            contentSummary = "得到大脑「${rule.remoteSpaceName}」 ↔ 想记「${rule.localBoxName}」",
+                            summaryPrefix = "同步",
+                            initialStage = "正在后台执行规则「${rule.name}」…",
+                        ) { onProgress ->
+                            GetNoteSyncService.runRule(context, repository, rule, persistRuleStatus = true, onProgress = onProgress)
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」") }
                     },
                     onEdit = {
                         editingRule = rule

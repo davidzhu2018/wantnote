@@ -84,44 +84,47 @@ internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun executeRule(rule: BridgeRule) {
-        if (busy) return
-        busy = true
-        progress = 0.05f
-        progressText = "正在执行桥接「${rule.displayTitle()}」…"
-        scope.launch {
-            val res = BridgeSyncService.runRule(
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+            context = context,
+            platformKey = "bridge",
+            platformLabel = "桥接互联",
+            taskType = "桥接规则",
+            title = rule.displayTitle(),
+            direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.bridgeDirectionLabel(
+                rule.direction,
+                rule.platformA.displayName,
+                rule.platformB.displayName,
+            ),
+            contentSummary = "${rule.platformA.displayName}「${rule.spaceAName.ifBlank { "默认" }}」 ${rule.direction.arrow} ${rule.platformB.displayName}「${rule.spaceBName.ifBlank { "默认" }}」",
+            initialStage = "正在后台执行桥接「${rule.displayTitle()}」…",
+        ) { onProgress ->
+            BridgeSyncService.runRule(
                 context = context,
                 repository = repository,
                 settings = settings,
                 rule = rule,
-            ) { p, msg ->
-                progress = p
-                progressText = msg
-            }
-            busy = false
-            progress = 0f
-            progressText = ""
-            res.fold(
-                onSuccess = { rep ->
-                    snackbar.showSnackbar(rep.summary(rule.platformA.displayName, rule.platformB.displayName))
-                },
-                onFailure = { err ->
-                    snackbar.showSnackbar(err.message ?: "桥接同步失败")
-                },
-            )
+                onProgress = onProgress,
+            ).map { rep -> rep.summary(rule.platformA.displayName, rule.platformB.displayName) }
         }
+        scope.launch { snackbar.showSnackbar("已提交桥接后台任务「${rule.displayTitle()}」，离开页面仍会继续执行") }
     }
 
     fun executeAllEnabled() {
         val enabled = cfg.rules.filter { it.enabled }
-        if (busy || enabled.isEmpty()) return
-        busy = true
-        progress = 0.03f
-        progressText = "正在顺序执行 ${enabled.size} 条已启用桥接规则…"
-        scope.launch {
+        if (enabled.isEmpty()) return
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+            context = context,
+            platformKey = "bridge",
+            platformLabel = "桥接互联",
+            taskType = "桥接批量同步",
+            title = "执行全部启用桥接规则（${enabled.size} 条）",
+            direction = "桥接批量同步",
+            contentSummary = enabled.joinToString("；") { it.displayTitle() },
+            initialStage = "正在后台顺序执行 ${enabled.size} 条已启用桥接规则…",
+        ) { onProgress ->
             var ok = 0
             var fail = 0
-            var lastErr = ""
+            val errors = ArrayList<String>()
             enabled.forEachIndexed { idx, rule ->
                 val baseP = idx.toFloat() / enabled.size
                 val span = 1f / enabled.size
@@ -131,24 +134,20 @@ internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
                     settings = settings,
                     rule = rule,
                 ) { p, msg ->
-                    progress = baseP + p * span
-                    progressText = "[${idx + 1}/${enabled.size}] $msg"
+                    onProgress(baseP + p * span, "[${idx + 1}/${enabled.size}] $msg")
                 }
                 if (res.isSuccess) ok += 1 else {
                     fail += 1
-                    lastErr = res.exceptionOrNull()?.message.orEmpty()
+                    errors += "${rule.displayTitle()}：${res.exceptionOrNull()?.message ?: "失败"}"
                 }
             }
-            busy = false
-            progress = 0f
-            progressText = ""
-            val summary = if (fail == 0) {
-                "全部 $ok 条桥接规则执行完成"
+            if (fail == 0) {
+                Result.success("全部 $ok 条桥接规则执行完成")
             } else {
-                "桥接完成：成功 $ok 条，失败 $fail 条（$lastErr）"
+                Result.failure(IllegalStateException("成功 $ok 条，失败 $fail 条；${errors.joinToString(" | ")}"))
             }
-            snackbar.showSnackbar(summary)
         }
+        scope.launch { snackbar.showSnackbar("已提交 ${enabled.size} 条桥接规则后台任务，可在「同步历史」查看进度与结果") }
     }
 
     Column(

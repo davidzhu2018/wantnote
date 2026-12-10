@@ -352,25 +352,323 @@ object YinxiangSyncService {
         }
     }
 
-    internal fun cleanYinxiangContent(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        if (!trimmed.contains("<en-note", ignoreCase = true) && !trimmed.contains("<div", ignoreCase = true)) {
-            return trimmed
+    internal fun decodeBase64Safe(raw: String): ByteArray? {
+        val cleaned = raw.trim().replace("\n", "").replace("\r", "").replace(" ", "")
+        if (cleaned.isEmpty()) return null
+        return runCatching {
+            Base64.decode(cleaned, Base64.DEFAULT)
+        }.recoverCatching {
+            java.util.Base64.getDecoder().decode(cleaned)
+        }.getOrNull()
+    }
+
+    internal fun normalizeResourceHash(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return ""
+        if (Regex("^[0-9a-fA-F]{32}$").matches(s)) return s.lowercase()
+        val decoded = decodeBase64Safe(s)
+        if (decoded != null && decoded.size == 16) {
+            return decoded.joinToString("") { "%02x".format(it) }
         }
-        return trimmed
-            .replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("(?i)</(p|div|li|h[1-6]|tr)>"), "\n")
-            .replace(Regex("(?i)<li[^>]*>"), "- ")
-            .replace(Regex("<[^>]+>"), "")
+        return s.lowercase()
+    }
+
+    private fun md5Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    internal fun guessImageExtension(mime: String?, fileName: String?, bytes: ByteArray? = null): String? {
+        val m = mime?.trim()?.lowercase().orEmpty()
+        when {
+            m.contains("png") -> return "png"
+            m.contains("jpeg") || m.contains("jpg") -> return "jpg"
+            m.contains("webp") -> return "webp"
+            m.contains("gif") -> return "gif"
+            m.contains("bmp") -> return "bmp"
+            m.contains("svg") -> return "svg"
+            m.startsWith("image/") -> return m.removePrefix("image/").substringBefore(';').filter { it.isLetterOrDigit() }.ifBlank { "jpg" }
+        }
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg")) {
+            return if (ext == "jpeg") "jpg" else ext
+        }
+        if (bytes != null && bytes.size >= 12) {
+            if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "png"
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return "jpg"
+            if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) return "gif"
+            if (bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            ) return "webp"
+        }
+        return null
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        var s = input
             .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
+            .replace("&#160;", " ")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&mdash;", "—")
+            .replace("&ndash;", "–")
+            .replace("&hellip;", "…")
+        s = s.replace(Regex("&#x([0-9a-fA-F]+);")) { m ->
+            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+        }
+        s = s.replace(Regex("&#(\\d+);")) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+        }
+        return s.replace("&amp;", "&")
+    }
+
+    private fun extractHtmlAttr(tag: String, attrName: String): String {
+        val r = Regex("""\b$attrName\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", RegexOption.IGNORE_CASE)
+        val m = r.find(tag) ?: return ""
+        return (m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }).trim()
+    }
+
+    private fun htmlTableToMarkdown(tableInnerHtml: String): String {
+        val rows = Regex("(?is)<tr[^>]*>(.*?)</tr>").findAll(tableInnerHtml).map { rowMatch ->
+            Regex("(?is)<t[hd][^>]*>(.*?)</t[hd]>").findAll(rowMatch.groupValues[1]).map { cellMatch ->
+                decodeHtmlEntities(
+                    cellMatch.groupValues[1]
+                        .replace(Regex("(?i)<br\\s*/?>"), " ")
+                        .replace(Regex("<[^>]+>"), ""),
+                ).replace("|", "\\|").replace(Regex("\\s+"), " ").trim()
+            }.toList()
+        }.filter { it.isNotEmpty() }.toList()
+        if (rows.isEmpty()) return ""
+        val colCount = rows.maxOf { it.size }.coerceAtLeast(1)
+        val sb = StringBuilder("\n\n")
+        rows.forEachIndexed { idx, r ->
+            val padded = (0 until colCount).map { r.getOrNull(it).orEmpty() }
+            sb.append("| ").append(padded.joinToString(" | ")).append(" |\n")
+            if (idx == 0) {
+                sb.append("| ").append((0 until colCount).joinToString(" | ") { "---" }).append(" |\n")
+            }
+        }
+        sb.append('\n')
+        return sb.toString()
+    }
+
+    /**
+     * 0.41.1：将印象笔记 ENML / HTML 完整转换为保留标题、粗体、斜体、删除线、代码块、引用、
+     * 列表、待办复选框、表格、超链接与图片（`<en-media>` / `<img>`）的标准 Markdown。
+     */
+    internal fun enmlToMarkdown(
+        raw: String,
+        resourceMap: Map<String, String> = emptyMap(),
+        orderedResourceImages: List<Pair<String, String>> = emptyList(),
+        saveImageBytes: ((ByteArray, String) -> String?)? = null,
+    ): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return orderedResourceImages.joinToString("\n\n") { (alt, ref) ->
+                "![${alt.ifBlank { "图片" }}]($ref)"
+            }
+        }
+
+        val hasHtmlOrEnml = Regex(
+            "(?i)<(?:en-note|en-media|en-todo|div|p|br|h[1-6]|ul|ol|li|strong|b|em|i|blockquote|pre|code|table|img|a|hr|span)\\b",
+        ).containsMatchIn(trimmed)
+        if (!hasHtmlOrEnml) {
+            val extraImgs = orderedResourceImages.filter { (_, ref) -> !trimmed.contains(ref) }
+            if (extraImgs.isEmpty()) return trimmed
+            val tail = extraImgs.joinToString("\n\n") { (alt, ref) -> "![${alt.ifBlank { "图片" }}]($ref)" }
+            return "$trimmed\n\n$tail".trim()
+        }
+
+        val usedRefs = HashSet<String>()
+        val codePlaceholders = ArrayList<Pair<String, String>>()
+        fun stashCodeBlock(codeText: String): String {
+            val token = "\uE000YXCODE${codePlaceholders.size}\uE001"
+            val cleanCode = decodeHtmlEntities(codeText.replace(Regex("(?i)<br\\s*/?>"), "\n").replace(Regex("(?i)</div>"), "\n").replace(Regex("<[^>]+>"), ""))
+                .trim('\n', '\r')
+            codePlaceholders += token to "\n\n```\n$cleanCode\n```\n\n"
+            return token
+        }
+
+        var s = trimmed
+            .replace(Regex("(?is)<\\?xml[^>]*\\?>"), "")
+            .replace(Regex("(?is)<!DOCTYPE[^>]*>"), "")
+            .replace(Regex("(?is)<!--.*?-->"), "")
+            .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
+            .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
+            .replace(Regex("(?i)</?en-note[^>]*>"), "")
+
+        // 1. 代码块保护（<pre><code>、<pre>、印象笔记 -en-codeblock）
+        s = s.replace(Regex("(?is)<pre[^>]*>\\s*<code[^>]*>(.*?)</code>\\s*</pre>")) { m -> stashCodeBlock(m.groupValues[1]) }
+        s = s.replace(Regex("(?is)<pre[^>]*>(.*?)</pre>")) { m -> stashCodeBlock(m.groupValues[1]) }
+        s = s.replace(Regex("(?is)<div[^>]*-en-codeblock\\s*:\\s*true[^>]*>(.*?)</div>")) { m -> stashCodeBlock(m.groupValues[1]) }
+
+        // 2. 表格转 Markdown 表格
+        s = s.replace(Regex("(?is)<table[^>]*>(.*?)</table>")) { m -> htmlTableToMarkdown(m.groupValues[1]) }
+
+        // 3. <en-media> 图片/附件标签 → 本地化或远端 Markdown 图片
+        val enMediaRegex = Regex("(?is)<en-media\\b([^>]*?)(?:/>|>.*?</en-media>)")
+        s = s.replace(enMediaRegex) { m ->
+            val tag = m.value
+            val hash = normalizeResourceHash(extractHtmlAttr(tag, "hash"))
+            val type = extractHtmlAttr(tag, "type").lowercase()
+            val alt = extractHtmlAttr(tag, "alt").ifBlank { extractHtmlAttr(tag, "title") }.ifBlank { "图片" }
+            val ref = resourceMap[hash]
+            if (!ref.isNullOrBlank()) {
+                usedRefs += ref
+                if (type.isBlank() || type.startsWith("image/")) "\n\n![$alt]($ref)\n\n" else "\n\n[$alt]($ref)\n\n"
+            } else {
+                ""
+            }
+        }
+
+        // 4. HTML <img> 标签（支持 https 图床与 data:image/... base64 本地落盘）
+        val imgTagRegex = Regex("(?is)<img\\b[^>]*?/?>")
+        s = s.replace(imgTagRegex) { m ->
+            val tag = m.value
+            val rawSrc = extractHtmlAttr(tag, "src")
+                .ifBlank { extractHtmlAttr(tag, "data-src") }
+                .ifBlank { extractHtmlAttr(tag, "data-original") }
+            val alt = decodeHtmlEntities(extractHtmlAttr(tag, "alt")).ifBlank { "图片" }
+            if (rawSrc.startsWith("data:image/", ignoreCase = true) && saveImageBytes != null) {
+                val comma = rawSrc.indexOf(',')
+                if (comma > 0) {
+                    val header = rawSrc.substring(0, comma).lowercase()
+                    val b64 = rawSrc.substring(comma + 1)
+                    val bytes = decodeBase64Safe(b64)
+                    val ext = guessImageExtension(header.substringAfter("data:").substringBefore(";"), null, bytes) ?: "png"
+                    val saved = if (bytes != null && bytes.isNotEmpty()) saveImageBytes(bytes, ext) else null
+                    if (!saved.isNullOrBlank()) {
+                        usedRefs += saved
+                        return@replace "\n\n![$alt]($saved)\n\n"
+                    }
+                }
+            }
+            val cleanSrc = decodeHtmlEntities(rawSrc)
+            if (cleanSrc.startsWith("http://", ignoreCase = true) ||
+                cleanSrc.startsWith("https://", ignoreCase = true) ||
+                cleanSrc.startsWith("media/", ignoreCase = true)
+            ) {
+                usedRefs += cleanSrc
+                "\n\n![$alt]($cleanSrc)\n\n"
+            } else {
+                ""
+            }
+        }
+
+        // 5. 待办复选框 <en-todo>
+        s = s.replace(Regex("""(?i)<en-todo\b[^>]*\bchecked\s*=\s*["']true["'][^>]*/?>"""), "- [x] ")
+        s = s.replace(Regex("""(?i)<en-todo\b[^>]*/?>"""), "- [ ] ")
+
+        // 6. 标题 h1 ~ h6
+        for (level in 1..6) {
+            val prefix = "#".repeat(level)
+            s = s.replace(Regex("(?is)<h$level\\b[^>]*>(.*?)</h$level>")) { m ->
+                val inner = m.groupValues[1].replace(Regex("<[^>]+>"), "").trim()
+                if (inner.isBlank()) "" else "\n\n$prefix $inner\n\n"
+            }
+        }
+
+        // 7. 分割线与引用
+        s = s.replace(Regex("(?i)<hr\\b[^>]*/?>"), "\n\n---\n\n")
+        s = s.replace(Regex("(?is)<blockquote\\b[^>]*>(.*?)</blockquote>")) { m ->
+            val inner = m.groupValues[1]
+                .replace(Regex("(?i)<br\\s*/?>"), "\n")
+                .replace(Regex("(?i)</(p|div)>"), "\n")
+                .replace(Regex("<[^>]+>"), "")
+                .trim()
+            if (inner.isBlank()) "" else "\n\n" + inner.lines().joinToString("\n") { "> ${it.trim()}" } + "\n\n"
+        }
+
+        // 8. 有序列表与无序列表
+        s = s.replace(Regex("(?is)<ol\\b[^>]*>(.*?)</ol>")) { m ->
+            var idx = 0
+            val body = Regex("(?is)<li\\b[^>]*>(.*?)</li>").replace(m.groupValues[1]) { li ->
+                idx += 1
+                val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+                "\n$idx. $itemText"
+            }
+            "\n$body\n"
+        }
+        s = s.replace(Regex("(?is)<ul\\b[^>]*>(.*?)</ul>")) { m ->
+            val body = Regex("(?is)<li\\b[^>]*>(.*?)</li>").replace(m.groupValues[1]) { li ->
+                val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+                if (itemText.startsWith("- [x]") || itemText.startsWith("- [ ]")) "\n$itemText" else "\n- $itemText"
+            }
+            "\n$body\n"
+        }
+        s = s.replace(Regex("(?is)<li\\b[^>]*>(.*?)</li>")) { li ->
+            val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+            if (itemText.startsWith("- [x]") || itemText.startsWith("- [ ]")) "\n$itemText" else "\n- $itemText"
+        }
+
+        // 9. 超链接
+        s = s.replace(Regex("(?is)<a\\b([^>]*)>(.*?)</a>")) { m ->
+            val href = decodeHtmlEntities(extractHtmlAttr("<a ${m.groupValues[1]}>", "href"))
+            val text = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            when {
+                href.isBlank() -> text
+                text.isBlank() -> href
+                text == href -> href
+                else -> "[$text]($href)"
+            }
+        }
+
+        // 10. 行内样式：粗体、斜体、删除线、行内代码
+        s = s.replace(Regex("(?is)<(?:strong|b)(?:\\s[^>]*)?>(.*?)</(?:strong|b)>")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "**$t**"
+        }
+        s = s.replace(Regex("(?is)<(?:em|i)(?:\\s[^>]*)?>(.*?)</(?:em|i)>")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "*$t*"
+        }
+        s = s.replace(Regex("(?is)<(?:s|del|strike)(?:\\s[^>]*)?>(.*?)</(?:s|del|strike)>")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "~~$t~~"
+        }
+        s = s.replace(Regex("(?is)<code\\b[^>]*>(.*?)</code>")) { m ->
+            val t = m.groupValues[1].replace(Regex("<[^>]+>"), "").trim()
+            if (t.isBlank()) "" else "`$t`"
+        }
+        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*font-weight\s*:\s*(?:bold|[6-9]00)[^"']*["'][^>]*>(.*?)</span>""")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "**$t**"
+        }
+        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*font-style\s*:\s*italic[^"']*["'][^>]*>(.*?)</span>""")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "*$t*"
+        }
+        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*line-through[^"']*["'][^>]*>(.*?)</span>""")) { m ->
+            val t = m.groupValues[1].trim()
+            if (t.isBlank()) "" else "~~$t~~"
+        }
+
+        // 11. 段落与换行清理
+        s = s.replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</(?:p|div)>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+        s = decodeHtmlEntities(s)
+
+        for ((token, block) in codePlaceholders) {
+            s = s.replace(token, block)
+        }
+
+        s = s.replace("\r\n", "\n")
+            .replace(Regex("[ \\t]+\n"), "\n")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
+
+        // 12. 若资源列表里仍有未被 <en-media> 引用的图片，追加到文末避免漏图
+        val missingImgs = orderedResourceImages.filter { (_, ref) -> ref !in usedRefs && !s.contains(ref) }
+        if (missingImgs.isNotEmpty()) {
+            val tail = missingImgs.joinToString("\n\n") { (alt, ref) -> "![${alt.ifBlank { "图片" }}]($ref)" }
+            s = if (s.isBlank()) tail else "$s\n\n$tail"
+        }
+        return s
     }
+
+    internal fun cleanYinxiangContent(raw: String): String = enmlToMarkdown(raw)
 
     internal fun contentHash(title: String, body: String): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -527,27 +825,158 @@ object YinxiangSyncService {
         }
     }
 
-    private suspend fun fetchNoteDetailContent(token: String, noteGuid: String): String {
-        val payload = JSONObject()
-            .put("guid", noteGuid)
-            .put("source", "skill")
-            .put(
-                "resultSpec",
-                JSONObject()
-                    .put("includeContent", true)
-                    .put("includeResources", false)
-                    .put("includeTags", true)
-                    .put("includeResourceContent", false),
-            )
-        val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/getNoteDetail", payload)
+    private fun downloadImageBytes(url: String, token: String): ByteArray? {
+        return runCatching {
+            val reqBuilder = Request.Builder().url(url).get()
+            if (url.contains("yinxiang.com", ignoreCase = true) && token.isNotBlank()) {
+                reqBuilder.addHeader("auth", token.trim())
+            }
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.isEmpty() || bytes.size > 25 * 1024 * 1024) null else bytes
+            }
+        }.getOrNull()
+    }
+
+    private fun extractResourcesFromDetail(
+        root: JSONObject,
+        data: JSONObject,
+        detail: JSONObject,
+        token: String,
+        saveImageBytes: (ByteArray, String) -> String?,
+    ): Pair<Map<String, String>, List<Pair<String, String>>> {
+        val arr = detail.optJSONArray("resources")
+            ?: detail.optJSONArray("resourceList")
+            ?: detail.optJSONArray("attachments")
+            ?: data.optJSONArray("resources")
+            ?: data.optJSONArray("resourceList")
+            ?: root.optJSONArray("resources")
+            ?: return emptyMap<String, String>() to emptyList()
+
+        val hashToRef = LinkedHashMap<String, String>()
+        val orderedImages = ArrayList<Pair<String, String>>()
+
+        for (i in 0 until arr.length()) {
+            val res = arr.optJSONObject(i) ?: continue
+            val dataObj = res.optJSONObject("data")
+            val attrObj = res.optJSONObject("attributes")
+            val mime = res.optString("mime")
+                .ifBlank { res.optString("mimeType") }
+                .ifBlank { res.optString("contentType") }
+                .trim()
+            val fileName = attrObj?.optString("fileName")?.trim().orEmpty()
+                .ifBlank { res.optString("fileName").trim() }
+                .ifBlank { res.optString("name").trim() }
+
+            val rawHash = dataObj?.optString("bodyHash").orEmpty()
+                .ifBlank { res.optString("bodyHash") }
+                .ifBlank { res.optString("hash") }
+                .ifBlank { res.optString("md5") }
+                .ifBlank { res.optString("dataHash") }
+            var normHash = normalizeResourceHash(rawHash)
+
+            val rawB64 = dataObj?.optString("body").orEmpty()
+                .ifBlank { res.optString("body") }
+                .ifBlank { res.optString("content") }
+                .ifBlank { res.optString("base64") }
+                .ifBlank { res.optString("dataBase64") }
+            val remoteUrl = res.optString("url")
+                .ifBlank { res.optString("src") }
+                .ifBlank { res.optString("downloadUrl") }
+                .ifBlank { res.optString("imageUrl") }
+                .ifBlank { res.optString("webUrl") }
+                .ifBlank { attrObj?.optString("sourceURL").orEmpty() }
+                .trim()
+
+            var savedRef: String? = null
+            val decodedBytes = if (rawB64.isNotBlank()) decodeBase64Safe(rawB64) else null
+            val extFromBytes = guessImageExtension(mime, fileName, decodedBytes)
+
+            if (decodedBytes != null && decodedBytes.isNotEmpty() && extFromBytes != null) {
+                if (normHash.isBlank()) normHash = md5Hex(decodedBytes)
+                savedRef = saveImageBytes(decodedBytes, extFromBytes)
+            } else if (remoteUrl.startsWith("http://", ignoreCase = true) || remoteUrl.startsWith("https://", ignoreCase = true)) {
+                val downloaded = downloadImageBytes(remoteUrl, token)
+                val extFromDl = guessImageExtension(mime, fileName.ifBlank { remoteUrl.substringBefore('?') }, downloaded)
+                if (downloaded != null && downloaded.isNotEmpty() && extFromDl != null) {
+                    if (normHash.isBlank()) normHash = md5Hex(downloaded)
+                    savedRef = saveImageBytes(downloaded, extFromDl) ?: remoteUrl
+                } else if (extFromDl != null || mime.startsWith("image/", ignoreCase = true)) {
+                    savedRef = remoteUrl
+                }
+            }
+
+            if (!savedRef.isNullOrBlank()) {
+                if (normHash.isNotBlank()) hashToRef[normHash] = savedRef
+                val guid = res.optString("guid").trim().lowercase()
+                if (guid.isNotBlank()) hashToRef[guid] = savedRef
+                orderedImages += (fileName.ifBlank { "图片" } to savedRef)
+            }
+        }
+        return hashToRef to orderedImages
+    }
+
+    private suspend fun fetchNoteDetailContent(
+        context: Context,
+        token: String,
+        noteGuid: String,
+    ): String {
+        val specCandidates = listOf(
+            JSONObject()
+                .put("includeContent", true)
+                .put("includeResources", true)
+                .put("includeTags", true)
+                .put("includeResourceContent", true),
+            JSONObject()
+                .put("includeContent", true)
+                .put("includeResources", true)
+                .put("includeTags", true)
+                .put("includeResourceContent", false),
+            JSONObject()
+                .put("includeContent", true)
+                .put("includeResources", false)
+                .put("includeTags", true)
+                .put("includeResourceContent", false),
+        )
+        var raw = ""
+        for (spec in specCandidates) {
+            val payload = JSONObject()
+                .put("guid", noteGuid)
+                .put("source", "skill")
+                .put("resultSpec", spec)
+            val attempt = runCatching {
+                postRaw(token, "/third/ai-chat-note/grpc-api/search/getNoteDetail", payload)
+            }.getOrNull()
+            if (!attempt.isNullOrBlank()) {
+                val checkOk = runCatching {
+                    checkApiStatus(JSONObject(attempt), allowEmptyResult = true)
+                    true
+                }.getOrDefault(false)
+                if (checkOk) {
+                    raw = attempt
+                    break
+                }
+            }
+        }
+        if (raw.isBlank()) return ""
         val root = JSONObject(raw)
-        checkApiStatus(root, allowEmptyResult = true)
         val data = root.optJSONObject("data") ?: return ""
         val detail = data.optJSONObject("dataDetail") ?: data
+        val mediaStorage = com.davidzhu.wantnote.data.MediaStorage(context)
+        val saveImageBytes: (ByteArray, String) -> String? = { bytes, ext ->
+            runCatching { mediaStorage.saveBytes(bytes, ext) }.getOrNull()
+        }
+        val (resourceMap, orderedImages) = extractResourcesFromDetail(root, data, detail, token, saveImageBytes)
         val rawContent = detail.optString("content")
             .ifBlank { detail.optString("contentText") }
             .ifBlank { detail.optString("body") }
-        return cleanYinxiangContent(rawContent)
+        return enmlToMarkdown(
+            raw = rawContent,
+            resourceMap = resourceMap,
+            orderedResourceImages = orderedImages,
+            saveImageBytes = saveImageBytes,
+        )
     }
 
     suspend fun manualPullFromNotebook(
@@ -621,7 +1050,7 @@ object YinxiangSyncService {
                     }
 
                     val body = item.content.ifBlank {
-                        runCatching { fetchNoteDetailContent(cfg.authToken, item.noteGuid) }.getOrDefault("")
+                        runCatching { fetchNoteDetailContent(context, cfg.authToken, item.noteGuid) }.getOrDefault("")
                     }
                     if (item.title.isBlank() && body.isBlank()) {
                         skipped += 1

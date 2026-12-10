@@ -228,29 +228,29 @@ internal fun YinxiangSyncSubPage(snackbar: SnackbarHostState) {
                 )
                 WantButton(
                     onClick = {
-                        if (busy) return@WantButton
                         val label = cfg.cachedNotebooks.firstOrNull { it.guid == manualNotebookGuid }?.name ?: "全部笔记本"
-                        busy = true
-                        progress = 0.08f
-                        stage = "正在拉取印象笔记「$label」…"
-                        scope.launch {
-                            val res = YinxiangSyncService.manualPullFromNotebook(
+                        val targetBox = manualBoxName.ifBlank { "印象笔记" }
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "yinxiang",
+                            platformLabel = "印象笔记",
+                            taskType = "手动单向拉取",
+                            title = "拉取「$label」",
+                            direction = "单向拉取（印象笔记 → 想记）",
+                            contentSummary = "印象笔记「$label」 → 想记「$targetBox」",
+                            summaryPrefix = "拉取",
+                            initialStage = "正在后台拉取印象笔记「$label」…",
+                        ) { onProgress ->
+                            YinxiangSyncService.manualPullFromNotebook(
                                 context = context,
                                 repository = repository,
                                 notebookGuid = manualNotebookGuid,
                                 notebookName = label,
-                                localBoxName = manualBoxName.ifBlank { "印象笔记" },
-                                onProgress = { p, s -> progress = p; stage = s },
+                                localBoxName = targetBox,
+                                onProgress = onProgress,
                             )
-                            busy = false
-                            stage = ""
-                            progress = 0f
-                            res.onSuccess { report ->
-                                snackbar.showSnackbar(report.summary("拉取"))
-                            }.onFailure { err ->
-                                snackbar.showSnackbar("拉取失败：${err.message ?: "请检查网络或 Token"}")
-                            }
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取印象笔记「$label」，离开页面仍会继续执行") }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -295,26 +295,25 @@ internal fun YinxiangSyncSubPage(snackbar: SnackbarHostState) {
                                 YinxiangConfigStore.save(context, cfg.copy(rules = next))
                             },
                             onRunNow = {
-                                if (busy) return@ExternalSyncRuleCard
-                                busy = true
-                                progress = 0.08f
-                                stage = "正在执行规则「${rule.name}」…"
-                                scope.launch {
-                                    val res = YinxiangSyncService.runRule(
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                    context = context,
+                                    platformKey = "yinxiang",
+                                    platformLabel = "印象笔记",
+                                    taskType = "同步规则",
+                                    title = rule.name,
+                                    direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                                    contentSummary = "印象笔记「${rule.remoteSpaceName.ifBlank { "全部笔记本" }}」 ↔ 想记「${rule.localBoxName}」",
+                                    summaryPrefix = "同步",
+                                    initialStage = "正在后台执行规则「${rule.name}」…",
+                                ) { onProgress ->
+                                    YinxiangSyncService.runRule(
                                         context = context,
                                         repository = repository,
                                         rule = rule,
-                                        onProgress = { p, s -> progress = p; stage = s },
+                                        onProgress = onProgress,
                                     )
-                                    busy = false
-                                    stage = ""
-                                    progress = 0f
-                                    res.onSuccess { report ->
-                                        snackbar.showSnackbar("「${rule.name}」${report.summary("同步")}")
-                                    }.onFailure { err ->
-                                        snackbar.showSnackbar("规则执行失败：${err.message ?: "请检查网络"}")
-                                    }
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」，可在「同步历史」查看进度与结果") }
                             },
                             onEdit = { editingRule = rule },
                             onDelete = {

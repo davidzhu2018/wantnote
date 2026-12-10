@@ -290,29 +290,29 @@ internal fun IdeashellSyncSubPage(snackbar: SnackbarHostState) {
                 )
                 WantButton(
                     onClick = {
-                        if (busy) return@WantButton
                         val label = folderOptions.firstOrNull { it.first == manualFolderId }?.second ?: "全部最近笔记"
-                        busy = true
-                        progress = 0.08f
-                        stage = "正在拉取闪念贝壳「$label」…"
-                        scope.launch {
-                            val res = IdeashellSyncService.manualPullFromFolder(
+                        val targetBox = manualBoxName.ifBlank { "闪念贝壳" }
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "ideashell",
+                            platformLabel = "闪念贝壳",
+                            taskType = "手动单向拉取",
+                            title = "拉取「$label」",
+                            direction = "单向拉取（闪念贝壳 → 想记）",
+                            contentSummary = "闪念贝壳「$label」 → 想记「$targetBox」",
+                            summaryPrefix = "拉取",
+                            initialStage = "正在后台拉取闪念贝壳「$label」…",
+                        ) { onProgress ->
+                            IdeashellSyncService.manualPullFromFolder(
                                 context = context,
                                 repository = repository,
                                 folderId = manualFolderId,
                                 folderName = label,
-                                localBoxName = manualBoxName.ifBlank { "闪念贝壳" },
-                                onProgress = { p, s -> progress = p; stage = s },
+                                localBoxName = targetBox,
+                                onProgress = onProgress,
                             )
-                            busy = false
-                            stage = ""
-                            progress = 0f
-                            res.onSuccess { report ->
-                                snackbar.showSnackbar(report.summary("拉取"))
-                            }.onFailure { err ->
-                                snackbar.showSnackbar("拉取失败：${err.message ?: "请检查网络或重新授权"}")
-                            }
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取闪念贝壳「$label」，离开页面仍会继续执行") }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -357,26 +357,25 @@ internal fun IdeashellSyncSubPage(snackbar: SnackbarHostState) {
                                 IdeashellConfigStore.save(context, cfg.copy(rules = next))
                             },
                             onRunNow = {
-                                if (busy) return@ExternalSyncRuleCard
-                                busy = true
-                                progress = 0.08f
-                                stage = "正在执行规则「${rule.name}」…"
-                                scope.launch {
-                                    val res = IdeashellSyncService.runRule(
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                    context = context,
+                                    platformKey = "ideashell",
+                                    platformLabel = "闪念贝壳",
+                                    taskType = "同步规则",
+                                    title = rule.name,
+                                    direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                                    contentSummary = "闪念贝壳「${rule.remoteSpaceName.ifBlank { "全部最近笔记" }}」 ↔ 想记「${rule.localBoxName}」",
+                                    summaryPrefix = "同步",
+                                    initialStage = "正在后台执行规则「${rule.name}」…",
+                                ) { onProgress ->
+                                    IdeashellSyncService.runRule(
                                         context = context,
                                         repository = repository,
                                         rule = rule,
-                                        onProgress = { p, s -> progress = p; stage = s },
+                                        onProgress = onProgress,
                                     )
-                                    busy = false
-                                    stage = ""
-                                    progress = 0f
-                                    res.onSuccess { report ->
-                                        snackbar.showSnackbar("「${rule.name}」${report.summary("同步")}")
-                                    }.onFailure { err ->
-                                        snackbar.showSnackbar("规则执行失败：${err.message ?: "请检查网络或重新授权"}")
-                                    }
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」，可在「同步历史」查看进度与结果") }
                             },
                             onEdit = { editingRule = rule },
                             onDelete = {

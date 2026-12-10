@@ -301,34 +301,28 @@ internal fun SiyuanSyncSubPage(snackbar: SnackbarHostState) {
                             scope.launch { snackbar.showSnackbar("请先选择一个思源笔记本") }
                             return@WantButton
                         }
-                        busy = true
-                        progress = 0.05f
-                        stage = "正在启动思源单向拉取…"
-                        statusBanner = null
-                        scope.launch {
-                            val res = SiyuanSyncService.manualPullFromNotebook(
+                        val targetBox = manualBoxName.trim().ifBlank { "思源笔记" }
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "siyuan",
+                            platformLabel = "思源笔记",
+                            taskType = "手动单向拉取",
+                            title = "拉取「${nb.name}」",
+                            direction = "单向拉取（思源笔记 → 想记）",
+                            contentSummary = "思源笔记本「${nb.name}」 → 想记「$targetBox」",
+                            summaryPrefix = "拉取",
+                            initialStage = "正在后台拉取思源笔记本「${nb.name}」…",
+                        ) { onProgress ->
+                            SiyuanSyncService.manualPullFromNotebook(
                                 context = context,
                                 repository = repository,
                                 notebookId = nb.id,
                                 notebookName = nb.name,
-                                localBoxName = manualBoxName.trim().ifBlank { "思源笔记" },
-                                onProgress = { p, s -> progress = p; stage = s },
-                            )
-                            busy = false
-                            stage = ""
-                            res.fold(
-                                onSuccess = { rep ->
-                                    val msg = rep.summary("思源拉取")
-                                    statusBanner = true to msg
-                                    snackbar.showSnackbar(msg)
-                                },
-                                onFailure = { err ->
-                                    val m = err.message ?: "思源拉取失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
+                                localBoxName = targetBox,
+                                onProgress = onProgress,
                             )
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取思源「${nb.name}」") }
                     },
                     enabled = !busy && cfg.cachedNotebooks.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
@@ -355,36 +349,33 @@ internal fun SiyuanSyncSubPage(snackbar: SnackbarHostState) {
                     if (cfg.rules.any { it.enabled }) {
                         WantButton(
                             onClick = {
-                                if (busy) return@WantButton
-                                busy = true
-                                progress = 0.05f
-                                stage = "正在顺序执行全部已启用规则…"
-                                statusBanner = null
-                                scope.launch {
-                                    val enabledRules = cfg.rules.filter { it.enabled }
+                                val enabledRules = cfg.rules.filter { it.enabled }
+                                if (enabledRules.isEmpty()) return@WantButton
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                                    context = context,
+                                    platformKey = "siyuan",
+                                    platformLabel = "思源笔记",
+                                    taskType = "一键全部同步",
+                                    title = "执行全部启用规则（${enabledRules.size} 条）",
+                                    direction = "批量规则同步",
+                                    contentSummary = enabledRules.joinToString("；") { it.name },
+                                    initialStage = "正在后台顺序执行 ${enabledRules.size} 条思源规则…",
+                                ) { onProgress ->
                                     var okCount = 0
                                     var failMsg = ""
                                     for ((idx, r) in enabledRules.withIndex()) {
-                                        stage = "执行规则 (${idx + 1}/${enabledRules.size})：${r.name}"
                                         val res = SiyuanSyncService.runRule(context, repository, r, persistRuleStatus = true) { p, s ->
-                                            progress = (idx + p) / enabledRules.size.coerceAtLeast(1)
-                                            stage = s
+                                            onProgress((idx + p) / enabledRules.size.coerceAtLeast(1), "[${idx + 1}/${enabledRules.size}] $s")
                                         }
                                         res.fold(
                                             onSuccess = { okCount += 1 },
                                             onFailure = { e -> failMsg = e.message.orEmpty() },
                                         )
                                     }
-                                    busy = false
-                                    stage = ""
-                                    val msg = if (failMsg.isBlank()) {
-                                        "已完成全部 $okCount 条思源同步规则"
-                                    } else {
-                                        "已执行 $okCount/${enabledRules.size} 条规则（失败：$failMsg）"
-                                    }
-                                    statusBanner = failMsg.isBlank() to msg
-                                    snackbar.showSnackbar(msg)
+                                    if (failMsg.isBlank()) Result.success("已完成全部 $okCount 条思源同步规则")
+                                    else Result.failure(IllegalStateException("成功 $okCount/${enabledRules.size} 条：$failMsg"))
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交 ${enabledRules.size} 条思源规则后台任务") }
                             },
                             enabled = !busy,
                         ) { Text("执行全部") }
@@ -409,31 +400,20 @@ internal fun SiyuanSyncSubPage(snackbar: SnackbarHostState) {
                             SiyuanConfigStore.save(context, next)
                         },
                         onRunNow = {
-                            if (busy) return@ExternalSyncRuleCard
-                            busy = true
-                            progress = 0.05f
-                            stage = "正在执行规则「${rule.name}」…"
-                            statusBanner = null
-                            scope.launch {
-                                val res = SiyuanSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, s ->
-                                    progress = p
-                                    stage = s
-                                }
-                                busy = false
-                                stage = ""
-                                res.fold(
-                                    onSuccess = { rep ->
-                                        val msg = rep.summary("规则「${rule.name}」")
-                                        statusBanner = true to msg
-                                        snackbar.showSnackbar(msg)
-                                    },
-                                    onFailure = { err ->
-                                        val m = err.message ?: "规则执行失败"
-                                        statusBanner = false to m
-                                        snackbar.showSnackbar(m)
-                                    },
-                                )
+                            com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                context = context,
+                                platformKey = "siyuan",
+                                platformLabel = "思源笔记",
+                                taskType = "同步规则",
+                                title = rule.name,
+                                direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                                contentSummary = "思源「${rule.remoteSpaceName}」 ↔ 想记「${rule.localBoxName}」",
+                                summaryPrefix = "同步",
+                                initialStage = "正在后台执行规则「${rule.name}」…",
+                            ) { onProgress ->
+                                SiyuanSyncService.runRule(context, repository, rule, persistRuleStatus = true, onProgress = onProgress)
                             }
+                            scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」") }
                         },
                         onEdit = {
                             editingRule = rule

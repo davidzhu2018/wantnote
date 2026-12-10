@@ -387,35 +387,33 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                         WantButton(
                             onClick = {
                                 if (busy) return@WantButton
-                                busy = true
-                                ruleProgress = 0.05f
-                                ruleStage = "正在顺序执行全部已启用规则…"
-                                statusBanner = null
-                                scope.launch {
-                                    val enabledRules = cfg.rules.filter { it.enabled }
+                                val enabledRules = cfg.rules.filter { it.enabled }
+                                if (enabledRules.isEmpty()) return@WantButton
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                                    context = context,
+                                    platformKey = "xinzhi",
+                                    platformLabel = "新枝",
+                                    taskType = "一键全部同步",
+                                    title = "执行全部启用规则（${enabledRules.size} 条）",
+                                    direction = "批量规则同步",
+                                    contentSummary = enabledRules.joinToString("；") { it.name },
+                                    initialStage = "正在后台顺序执行 ${enabledRules.size} 条新枝规则…",
+                                ) { onProgress ->
                                     var okCount = 0
                                     var failMsg = ""
                                     for ((idx, r) in enabledRules.withIndex()) {
-                                        ruleStage = "执行规则 (${idx + 1}/${enabledRules.size})：${r.name}"
                                         val res = XinzhiSyncService.runRule(context, repository, r, persistRuleStatus = true) { p, s ->
-                                            ruleProgress = (idx + p) / enabledRules.size.coerceAtLeast(1)
-                                            ruleStage = s
+                                            onProgress((idx + p) / enabledRules.size.coerceAtLeast(1), "[${idx + 1}/${enabledRules.size}] $s")
                                         }
                                         res.fold(
                                             onSuccess = { okCount += 1 },
                                             onFailure = { e -> failMsg = e.message.orEmpty() },
                                         )
                                     }
-                                    busy = false
-                                    ruleStage = ""
-                                    val msg = if (failMsg.isBlank()) {
-                                        "已完成全部 $okCount 条新枝同步规则"
-                                    } else {
-                                        "已执行 $okCount/${enabledRules.size} 条规则（失败：$failMsg）"
-                                    }
-                                    statusBanner = failMsg.isBlank() to msg
-                                    snackbar.showSnackbar(msg)
+                                    if (failMsg.isBlank()) Result.success("已完成全部 $okCount 条新枝同步规则")
+                                    else Result.failure(IllegalStateException("成功 $okCount/${enabledRules.size} 条：$failMsg"))
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交 ${enabledRules.size} 条新枝规则后台任务") }
                             },
                             enabled = !busy,
                         ) { Text("执行全部") }
@@ -440,31 +438,20 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                             XinzhiConfigStore.save(context, next)
                         },
                         onRunNow = {
-                            if (busy) return@ExternalSyncRuleCard
-                            busy = true
-                            ruleProgress = 0.05f
-                            ruleStage = "正在执行规则「${rule.name}」…"
-                            statusBanner = null
-                            scope.launch {
-                                val res = XinzhiSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, s ->
-                                    ruleProgress = p
-                                    ruleStage = s
-                                }
-                                busy = false
-                                ruleStage = ""
-                                res.fold(
-                                    onSuccess = { rep ->
-                                        val msg = rep.summary("规则「${rule.name}」")
-                                        statusBanner = true to msg
-                                        snackbar.showSnackbar(msg)
-                                    },
-                                    onFailure = { err ->
-                                        val m = err.message ?: "规则执行失败"
-                                        statusBanner = false to m
-                                        snackbar.showSnackbar(m)
-                                    },
-                                )
+                            com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                context = context,
+                                platformKey = "xinzhi",
+                                platformLabel = "新枝",
+                                taskType = "同步规则",
+                                title = rule.name,
+                                direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                                contentSummary = "新枝「${rule.remoteSpaceName}」 ↔ 想记「${rule.localBoxName}」",
+                                summaryPrefix = "同步",
+                                initialStage = "正在后台执行规则「${rule.name}」…",
+                            ) { onProgress ->
+                                XinzhiSyncService.runRule(context, repository, rule, persistRuleStatus = true, onProgress = onProgress)
                             }
+                            scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」") }
                         },
                         onEdit = {
                             editingRule = rule
@@ -519,36 +506,29 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                 )
                 WantButton(
                     onClick = {
-                        if (busy) return@WantButton
                         val label = remoteSpaceOptions.firstOrNull { it.first == pullContainerId }?.second ?: "默认暂存箱"
-                        busy = true
-                        ruleProgress = 0.05f
-                        ruleStage = "正在启动新枝单向拉取…"
-                        statusBanner = null
-                        scope.launch {
-                            val res = XinzhiSyncService.manualPullFromContainer(
+                        val targetBox = pullBoxName.trim().ifBlank { "新枝" }
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                            context = context,
+                            platformKey = "xinzhi",
+                            platformLabel = "新枝",
+                            taskType = "手动单向拉取",
+                            title = "拉取「$label」",
+                            direction = "单向拉取（新枝 → 想记）",
+                            contentSummary = "新枝「$label」 → 想记「$targetBox」",
+                            summaryPrefix = "拉取",
+                            initialStage = "正在后台拉取新枝「$label」…",
+                        ) { onProgress ->
+                            XinzhiSyncService.manualPullFromContainer(
                                 context = context,
                                 repository = repository,
                                 containerId = pullContainerId,
                                 containerTitle = label,
-                                localBoxName = pullBoxName.trim().ifBlank { "新枝" },
-                                onProgress = { p, s -> ruleProgress = p; ruleStage = s },
-                            )
-                            busy = false
-                            ruleStage = ""
-                            res.fold(
-                                onSuccess = { rep ->
-                                    val msg = rep.summary("新枝拉取")
-                                    statusBanner = true to msg
-                                    snackbar.showSnackbar(msg)
-                                },
-                                onFailure = { err ->
-                                    val m = err.message ?: "新枝拉取失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
+                                localBoxName = targetBox,
+                                onProgress = onProgress,
                             )
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取新枝「$label」") }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -624,13 +604,17 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
 
                 WantButton(
                     onClick = {
-                        if (busy) return@WantButton
-                        busy = true
-                        syncProgress = 0
-                        syncTotal = 0
-                        syncCurrentTitle = ""
-                        scope.launch {
-                            val res = XinzhiSyncService.syncNotesToContainer(
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                            context = context,
+                            platformKey = "xinzhi",
+                            platformLabel = "新枝",
+                            taskType = "手动单向推送",
+                            title = "推送至「$selectedAlbumLabel」",
+                            direction = "单向推送（想记 → 新枝）",
+                            contentSummary = "想记笔记 → 新枝「$selectedAlbumLabel」",
+                            initialStage = "正在后台推送至新枝「$selectedAlbumLabel」…",
+                        ) { onProgress ->
+                            XinzhiSyncService.syncNotesToContainer(
                                 context = context,
                                 repository = repository,
                                 sourceBoxId = selectedBoxId.ifBlank { null },
@@ -638,29 +622,26 @@ internal fun XinzhiSyncSubPage(snackbar: SnackbarHostState) {
                                 containerTitle = selectedAlbumLabel,
                                 skipAlreadySynced = skipSynced,
                                 onProgress = { processed, total, title ->
-                                    syncProgress = processed
-                                    syncTotal = total
-                                    syncCurrentTitle = title
+                                    val ratio = if (total > 0) processed.toFloat() / total.toFloat() else 0.2f
+                                    onProgress(ratio, "正在推送 ($processed/$total)：$title")
                                 },
-                            )
-                            busy = false
-                            res.fold(
+                            ).fold(
                                 onSuccess = { r ->
                                     val msg = buildString {
-                                        append("推送完成：新增发送 ${r.pushedCount} 篇")
+                                        append("新增发送 ${r.pushedCount} 篇")
                                         if (r.skippedCount > 0) append("，跳过 ${r.skippedCount} 篇")
-                                        if (r.failedCount > 0) append("，失败 ${r.failedCount} 篇（${r.lastError}）")
+                                        if (r.failedCount > 0) append("，失败 ${r.failedCount} 篇")
                                     }
-                                    statusBanner = (r.failedCount == 0) to msg
-                                    snackbar.showSnackbar(msg)
+                                    if (r.failedCount > 0 && r.pushedCount == 0) {
+                                        Result.failure(IllegalStateException("$msg：${r.lastError}"))
+                                    } else {
+                                        Result.success(if (r.lastError.isNotBlank()) "$msg（${r.lastError}）" else msg)
+                                    }
                                 },
-                                onFailure = { err ->
-                                    val m = err.message ?: "推送到新枝失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
+                                onFailure = { Result.failure(it) },
                             )
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：推送至新枝「$selectedAlbumLabel」") }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),

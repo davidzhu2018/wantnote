@@ -315,34 +315,35 @@ internal fun NotionSyncSubPage(snackbar: SnackbarHostState) {
 
                 WantButton(
                     onClick = {
-                        if (busy) return@WantButton
-                        busy = true
-                        progress = 0.05f
-                        stage = "正在启动 Notion 同步…"
-                        statusBanner = null
-                        scope.launch {
-                            val res = NotionSyncService.syncToNotion(
+                        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                            context = context,
+                            platformKey = "notion",
+                            platformLabel = "Notion",
+                            taskType = "手动单向推送",
+                            title = "同步到 Notion",
+                            direction = "单向推送（想记 → Notion）",
+                            contentSummary = "想记笔记 → Notion「${cfg.rootPageTitle.ifBlank { "总页面" }}」",
+                            initialStage = "正在后台同步到 Notion…",
+                        ) { onProgress ->
+                            NotionSyncService.syncToNotion(
                                 context = context,
                                 repository = repository,
                                 sourceBoxId = selectedBoxId.ifBlank { null },
                                 skipUnchanged = skipUnchanged,
-                                onProgress = { p, s -> progress = p; stage = s },
-                            )
-                            busy = false
-                            stage = ""
-                            res.fold(
+                                onProgress = onProgress,
+                            ).fold(
                                 onSuccess = { rep ->
                                     val msg = rep.summary() + if (rep.lastError.isNotBlank()) "（${rep.lastError}）" else ""
-                                    statusBanner = (rep.failedNotes == 0) to msg
-                                    snackbar.showSnackbar(msg)
+                                    if (rep.failedNotes > 0 && rep.createdNotes == 0 && rep.updatedNotes == 0) {
+                                        Result.failure(IllegalStateException(msg))
+                                    } else {
+                                        Result.success(msg)
+                                    }
                                 },
-                                onFailure = { err ->
-                                    val m = err.message ?: "Notion 同步失败"
-                                    statusBanner = false to m
-                                    snackbar.showSnackbar(m)
-                                },
+                                onFailure = { Result.failure(it) },
                             )
                         }
+                        scope.launch { snackbar.showSnackbar("已提交后台任务：同步到 Notion，离开页面仍会继续执行") }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),

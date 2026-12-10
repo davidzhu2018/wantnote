@@ -96,30 +96,28 @@ internal fun WpsNoteSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun runManualPull() {
-        if (busy) return
-        busy = true
-        progress = 0.05f
-        progressText = "正在从 WPS笔记拉取笔记…"
-        scope.launch {
-            val res = WpsNoteSyncService.manualPullFromTag(
+        val label = if (manualSpaceId == WpsNoteSyncService.ALL_NOTES_SENTINEL) "全部笔记" else "#$manualSpaceId"
+        val targetBox = manualBoxName.ifBlank { "WPS笔记" }
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+            context = context,
+            platformKey = "wps",
+            platformLabel = "WPS笔记",
+            taskType = "手动单向拉取",
+            title = "拉取「$label」",
+            direction = "单向拉取（WPS笔记 → 想记）",
+            contentSummary = "WPS笔记「$label」 → 想记「$targetBox」",
+            summaryPrefix = "拉取",
+            initialStage = "正在后台从 WPS笔记拉取「$label」…",
+        ) { onProgress ->
+            WpsNoteSyncService.manualPullFromTag(
                 context = context,
                 repository = repository,
                 tagName = manualSpaceId,
-                targetBoxName = manualBoxName,
-            ) { p, msg ->
-                progress = p
-                progressText = msg
-            }
-            busy = false
-            res.fold(
-                onSuccess = { rep ->
-                    snackbar.showSnackbar("拉取完成：新增 ${rep.pulledNew}，更新 ${rep.pulledUpdated}，跳过 ${rep.skipped}")
-                },
-                onFailure = { err ->
-                    snackbar.showSnackbar("拉取失败: ${err.message ?: "未知错误"}")
-                },
+                targetBoxName = targetBox,
+                onProgress = onProgress,
             )
         }
+        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取 WPS笔记「$label」，离开页面仍会继续执行") }
     }
 
     Column(
@@ -297,21 +295,20 @@ internal fun WpsNoteSyncSubPage(snackbar: SnackbarHostState) {
                                 WpsNoteConfigStore.save(context, cfg.copy(rules = updated))
                             },
                             onRunNow = {
-                                if (busy) return@ExternalSyncRuleCard
-                                busy = true
-                                progress = 0.05f
-                                progressText = "正在执行 WPS笔记规则「${rule.name}」…"
-                                scope.launch {
-                                    val res = WpsNoteSyncService.runRule(context, repository, rule) { p, msg ->
-                                        progress = p
-                                        progressText = msg
-                                    }
-                                    busy = false
-                                    res.fold(
-                                        onSuccess = { rep -> snackbar.showSnackbar("同步完成：拉取 +${rep.pulledNew}/↻${rep.pulledUpdated} · 推送 +${rep.pushedNew}/↻${rep.pushedUpdated} · 跳过 ${rep.skipped}") },
-                                        onFailure = { err -> snackbar.showSnackbar("同步失败: ${err.message ?: "未知错误"}") },
-                                    )
+                                com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+                                    context = context,
+                                    platformKey = "wps",
+                                    platformLabel = "WPS笔记",
+                                    taskType = "同步规则",
+                                    title = rule.name,
+                                    direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+                                    contentSummary = "WPS笔记「${rule.remoteSpaceName.ifBlank { "全部笔记" }}」 ↔ 想记「${rule.localBoxName}」",
+                                    summaryPrefix = "同步",
+                                    initialStage = "正在后台执行 WPS笔记规则「${rule.name}」…",
+                                ) { onProgress ->
+                                    WpsNoteSyncService.runRule(context, repository, rule, onProgress = onProgress)
                                 }
+                                scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」，可在「同步历史」查看进度与结果") }
                             },
                             onEdit = {
                                 editingRule = rule

@@ -88,6 +88,7 @@ private enum class EcosystemPage(val title: String) {
     MUSES("缪斯记（Muses）"),
     WORKFLOWY("Workflowy"),
     BRIDGE("桥接互联"),
+    HISTORY("同步任务与历史记录"),
 }
 
 private val AUTO_SYNC_INTERVALS = listOf(
@@ -156,6 +157,9 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val bridgeCfg by com.davidzhu.wantnote.sync.BridgeConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val taskRecords by com.davidzhu.wantnote.sync.EcosystemTaskManager.observe(ecoCtx).collectAsStateWithLifecycle()
+            val runningTaskCount = taskRecords.count { it.status == com.davidzhu.wantnote.sync.EcosystemTaskStatus.RUNNING }
+            val failedTaskCount = taskRecords.count { it.status == com.davidzhu.wantnote.sync.EcosystemTaskStatus.FAILED }
 
             Column(
                 modifier = Modifier
@@ -164,11 +168,38 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "连接第三方笔记与阅读生态，按双向同步、单向同步与桥接分组管理。",
+                    text = "连接第三方笔记与阅读生态，按双向同步、单向同步与桥接分组管理。所有同步任务均在后台运行并自动留存历史记录。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
+
+                EcosystemRunningTasksBanner(
+                    platformKey = null,
+                    onOpenHistory = { page = EcosystemPage.HISTORY },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                ) {
+                    EcosystemMenuRow(
+                        title = "同步任务与历史记录",
+                        subtitle = if (taskRecords.isEmpty()) {
+                            "查看所有手动拉取、同步规则与桥接任务的后台进度、同步方向、结果与报错详情"
+                        } else {
+                            "进行中 $runningTaskCount 条 · 历史共 ${taskRecords.size} 条${if (failedTaskCount > 0) " · 失败 $failedTaskCount 条" else ""}"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.HISTORY },
+                    )
+                }
 
                 // ================= 分组一：双向同步 =================
                 Text(
@@ -488,7 +519,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
 
         EcosystemPage.DINOX -> {
             Column(modifier = Modifier.fillMaxSize()) {
-                SubPageBackBar(title = "Dinox", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Dinox", onBack = { page = EcosystemPage.MENU }, platformKey = "dinox", onOpenHistory = { page = EcosystemPage.HISTORY })
                 EcosystemTab(snackbar = snackbar)
             }
         }
@@ -502,14 +533,14 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
 
         EcosystemPage.READWISE -> {
             Column(modifier = Modifier.fillMaxSize()) {
-                SubPageBackBar(title = "Readwise", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Readwise", onBack = { page = EcosystemPage.MENU }, platformKey = "readwise", onOpenHistory = { page = EcosystemPage.HISTORY })
                 ReadwiseSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.WEREAD -> {
             Column(modifier = Modifier.fillMaxSize()) {
-                SubPageBackBar(title = "微信读书", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "微信读书", onBack = { page = EcosystemPage.MENU }, platformKey = "weread", onOpenHistory = { page = EcosystemPage.HISTORY })
                 WeReadSyncSubPage(snackbar = snackbar)
             }
         }
@@ -523,127 +554,133 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
 
         EcosystemPage.WRITEATHON -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "写拉松 Writeathon", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "写拉松 Writeathon", onBack = { page = EcosystemPage.MENU }, platformKey = "writeathon", onOpenHistory = { page = EcosystemPage.HISTORY })
                 WriteathonSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.YUQUE -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "语雀", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "语雀", onBack = { page = EcosystemPage.MENU }, platformKey = "yuque", onOpenHistory = { page = EcosystemPage.HISTORY })
                 YuqueSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.GET_NOTE -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "得到大脑（Get 笔记）", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "得到大脑（Get 笔记）", onBack = { page = EcosystemPage.MENU }, platformKey = "getnote", onOpenHistory = { page = EcosystemPage.HISTORY })
                 GetNoteSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.XINZHI -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "新枝", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "新枝", onBack = { page = EcosystemPage.MENU }, platformKey = "xinzhi", onOpenHistory = { page = EcosystemPage.HISTORY })
                 XinzhiSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.NOTION -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "Notion", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Notion", onBack = { page = EcosystemPage.MENU }, platformKey = "notion", onOpenHistory = { page = EcosystemPage.HISTORY })
                 NotionSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.OBSIDIAN -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "Obsidian", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Obsidian", onBack = { page = EcosystemPage.MENU }, platformKey = "obsidian", onOpenHistory = { page = EcosystemPage.HISTORY })
                 ObsidianSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.ATOMD -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "Atomd", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Atomd", onBack = { page = EcosystemPage.MENU }, platformKey = "atomd", onOpenHistory = { page = EcosystemPage.HISTORY })
                 AtomdSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.SIYUAN -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "思源笔记", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "思源笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "siyuan", onOpenHistory = { page = EcosystemPage.HISTORY })
                 SiyuanSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.IMA -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "腾讯 IMA", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "腾讯 IMA", onBack = { page = EcosystemPage.MENU }, platformKey = "ima", onOpenHistory = { page = EcosystemPage.HISTORY })
                 ImaSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.YINXIANG -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "印象笔记", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "印象笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "yinxiang", onOpenHistory = { page = EcosystemPage.HISTORY })
                 YinxiangSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.IDEASHELL -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "闪念贝壳", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "闪念贝壳", onBack = { page = EcosystemPage.MENU }, platformKey = "ideashell", onOpenHistory = { page = EcosystemPage.HISTORY })
                 IdeashellSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.SNAPNOTE -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "闪念笔记（SnapNote）", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "闪念笔记（SnapNote）", onBack = { page = EcosystemPage.MENU }, platformKey = "snapnote", onOpenHistory = { page = EcosystemPage.HISTORY })
                 SnapNoteSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.ORCA -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "虎鲸笔记", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "虎鲸笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "orca", onOpenHistory = { page = EcosystemPage.HISTORY })
                 OrcaSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.WPS_NOTE -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "WPS笔记", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "WPS笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "wps", onOpenHistory = { page = EcosystemPage.HISTORY })
                 WpsNoteSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.YOUDAO -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "有道云笔记", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "有道云笔记", onBack = { page = EcosystemPage.MENU }, platformKey = "youdao", onOpenHistory = { page = EcosystemPage.HISTORY })
                 YoudaoSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.MUSES -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "缪斯记（Muses）", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "缪斯记（Muses）", onBack = { page = EcosystemPage.MENU }, platformKey = "muses", onOpenHistory = { page = EcosystemPage.HISTORY })
                 MusesSyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.WORKFLOWY -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "Workflowy", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "Workflowy", onBack = { page = EcosystemPage.MENU }, platformKey = "workflowy", onOpenHistory = { page = EcosystemPage.HISTORY })
                 WorkflowySyncSubPage(snackbar = snackbar)
             }
         }
 
         EcosystemPage.BRIDGE -> {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                SubPageBackBar(title = "桥接互联", onBack = { page = EcosystemPage.MENU })
+                SubPageBackBar(title = "桥接互联", onBack = { page = EcosystemPage.MENU }, platformKey = "bridge", onOpenHistory = { page = EcosystemPage.HISTORY })
                 BridgeSyncSubPage(snackbar = snackbar)
+            }
+        }
+        EcosystemPage.HISTORY -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                SubPageBackBar(title = "同步任务与历史记录", onBack = { page = EcosystemPage.MENU })
+                EcosystemHistorySubPage(snackbar = snackbar)
             }
         }
     }
@@ -685,23 +722,48 @@ private fun EcosystemMenuRow(
 }
 
 @Composable
-private fun SubPageBackBar(title: String, onBack: () -> Unit) {
+private fun SubPageBackBar(
+    title: String,
+    onBack: () -> Unit,
+    platformKey: String? = null,
+    onOpenHistory: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onBack)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回生态互联")
-        Text(
-            text = "生态互联 / $title",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onBack)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回生态互联")
+            Text(
+                text = "生态互联 / $title",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (onOpenHistory != null) {
+            WantTextButton(onClick = onOpenHistory) {
+                Text("同步历史")
+            }
+        }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    if (platformKey != null) {
+        EcosystemRunningTasksBanner(
+            platformKey = platformKey,
+            onOpenHistory = onOpenHistory,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
 }
 
 /** Flomo 仅支持官方 URL API 输入，供卡片长按与多选队列「发送到 Flomo」使用。 */
@@ -808,17 +870,21 @@ private fun ReadwiseSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun runReadwiseSync(fullSync: Boolean) {
-        if (busy) return
-        busy = true
-        syncCurrent = 0
-        syncTotal = 0
-        syncMessage = if (fullSync) "正在启动 Readwise 全量同步…" else "正在启动 Readwise 增量同步…"
-        scope.launch {
-            val cleanToken = token.trim()
+        val cleanToken = token.trim()
+        val label = if (fullSync) "全量拉取" else "增量拉取"
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+            context = context,
+            platformKey = "readwise",
+            platformLabel = "Readwise",
+            taskType = "手动单向拉取",
+            title = "Readwise $label",
+            direction = "单向拉取（Readwise → 想记）",
+            contentSummary = "Readwise 高亮与摘录（$label）→ 按分类映射卡片盒",
+            initialStage = "正在启动 Readwise $label…",
+        ) { onProgress ->
             settingsRepo.update { it.copy(readwiseToken = cleanToken) }
-            dirty = false
             val cur = settingsRepo.get()
-            val res = ExternalReadingSyncService.syncReadwise(
+            ExternalReadingSyncService.syncReadwise(
                 token = cleanToken,
                 categoryBoxesJson = cur.readwiseCategoryBoxesJson,
                 categoryTagsJson = cur.readwiseCategoryTagsJson,
@@ -826,22 +892,15 @@ private fun ReadwiseSyncSubPage(snackbar: SnackbarHostState) {
                 fullSync = fullSync,
                 repository = notesRepo,
                 onProgress = { c, t, msg ->
-                    syncCurrent = c
-                    syncTotal = t
-                    syncMessage = msg
+                    val ratio = if (t > 0) (c.toFloat() / t.toFloat()).coerceIn(0.05f, 0.98f) else 0.3f
+                    onProgress(ratio, msg)
                 },
-            )
-            res.onSuccess { summary ->
+            ).map { summary ->
                 settingsRepo.update { it.copy(readwiseLastSyncAt = System.currentTimeMillis()) }
-                statusText = summary.message
-                snackbar.showSnackbar(summary.message)
-            }.onFailure { err ->
-                statusText = err.message ?: "Readwise 同步失败"
-                snackbar.showSnackbar(statusText)
+                summary.message
             }
-            busy = false
-            syncMessage = ""
         }
+        scope.launch { snackbar.showSnackbar("已提交 Readwise $label 后台任务，可在「同步历史」查看进度与结果") }
     }
 
     Column(
@@ -1129,39 +1188,36 @@ private fun WeReadSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun runWeReadSync(fullSync: Boolean) {
-        if (busy) return
-        busy = true
-        syncCurrent = 0
-        syncTotal = 0
-        syncMessage = if (fullSync) "正在启动微信读书全量同步…" else "正在启动微信读书增量同步…"
-        scope.launch {
-            val cleanKey = apiKey.trim()
+        val cleanKey = apiKey.trim()
+        val label = if (fullSync) "全量拉取" else "增量拉取"
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+            context = context,
+            platformKey = "weread",
+            platformLabel = "微信读书",
+            taskType = "手动单向拉取",
+            title = "微信读书 $label",
+            direction = "单向拉取（微信读书 → 想记）",
+            contentSummary = "微信读书划线与高亮（$label）→ 指定卡片盒",
+            initialStage = "正在启动微信读书 $label…",
+        ) { onProgress ->
             settingsRepo.update { it.copy(wereadApiKey = cleanKey) }
-            dirty = false
             val cur = settingsRepo.get()
-            val res = ExternalReadingSyncService.syncWeRead(
+            ExternalReadingSyncService.syncWeRead(
                 apiKey = cleanKey,
                 targetBoxId = cur.wereadBoxId,
                 lastSyncAt = cur.wereadLastSyncAt,
                 fullSync = fullSync,
                 repository = notesRepo,
                 onProgress = { c, t, msg ->
-                    syncCurrent = c
-                    syncTotal = t
-                    syncMessage = msg
+                    val ratio = if (t > 0) (c.toFloat() / t.toFloat()).coerceIn(0.05f, 0.98f) else 0.3f
+                    onProgress(ratio, msg)
                 },
-            )
-            res.onSuccess { summary ->
+            ).map { summary ->
                 settingsRepo.update { it.copy(wereadLastSyncAt = System.currentTimeMillis()) }
-                statusText = summary.message
-                snackbar.showSnackbar(summary.message)
-            }.onFailure { err ->
-                statusText = err.message ?: "微信读书同步失败"
-                snackbar.showSnackbar(statusText)
+                summary.message
             }
-            busy = false
-            syncMessage = ""
         }
+        scope.launch { snackbar.showSnackbar("已提交微信读书 $label 后台任务，可在「同步历史」查看进度与结果") }
     }
 
     Column(

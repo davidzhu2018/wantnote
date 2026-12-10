@@ -1331,4 +1331,98 @@ class V025FeaturesTest {
         assertEquals("nid-42", parsed[0].noteGuid)
         assertEquals("周报", parsed[0].title)
     }
+
+    @Test
+    fun v0411_ecosystemTaskHistoryAndYinxiangEnmlMarkdownWithImages() {
+        // 1. 生态互联后台任务历史记录序列化与反序列化（含方向、内容、状态、结果、报错信息）
+        val recOk = com.davidzhu.wantnote.sync.EcosystemSyncTaskRecord(
+            id = "t1",
+            platformKey = "yinxiang",
+            platformLabel = "印象笔记",
+            taskType = "手动单向拉取",
+            title = "拉取「默认笔记本」",
+            direction = "单向拉取（印象笔记 → 想记）",
+            contentSummary = "印象笔记「默认笔记本」 → 想记「印象笔记」",
+            status = com.davidzhu.wantnote.sync.EcosystemTaskStatus.SUCCESS,
+            progress = 1f,
+            stageMessage = "已完成",
+            resultSummary = "拉取完成：新增 8，更新 2，跳过 1",
+            errorMessage = "",
+            startedAt = 1000L,
+            finishedAt = 3500L,
+            durationMs = 2500L,
+        )
+        val recErr = com.davidzhu.wantnote.sync.EcosystemSyncTaskRecord(
+            id = "t2",
+            platformKey = "bridge",
+            platformLabel = "桥接互联",
+            taskType = "桥接规则",
+            title = "WPS ↔ 印象笔记",
+            direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.bridgeDirectionLabel(
+                com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL,
+                "WPS笔记",
+                "印象笔记",
+            ),
+            contentSummary = "WPS笔记「全部」 ↔ 印象笔记「默认」",
+            status = com.davidzhu.wantnote.sync.EcosystemTaskStatus.FAILED,
+            progress = 0.4f,
+            stageMessage = "执行失败",
+            resultSummary = "",
+            errorMessage = "印象笔记授权已失效",
+            startedAt = 4000L,
+            finishedAt = 5200L,
+            durationMs = 1200L,
+        )
+        val encoded = com.davidzhu.wantnote.sync.EcosystemTaskManager.encodeRecordsJson(listOf(recOk, recErr))
+        val decoded = com.davidzhu.wantnote.sync.EcosystemTaskManager.parseRecordsJson(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("单向拉取（印象笔记 → 想记）", decoded[0].direction)
+        assertEquals("拉取完成：新增 8，更新 2，跳过 1", decoded[0].resultSummary)
+        assertEquals(com.davidzhu.wantnote.sync.EcosystemTaskStatus.FAILED, decoded[1].status)
+        assertEquals("印象笔记授权已失效", decoded[1].errorMessage)
+        assertEquals("桥接双向（WPS笔记 ↔ 印象笔记）", decoded[1].direction)
+
+        // 2. 印象笔记 Base64 MD5 资源哈希规范化（16字节 MD5 -> 32位小写十六进制）
+        val md5Base64 = "1B2M2Y8AsgTpgAmY7PhCfg=="
+        assertEquals(
+            "d41d8cd98f00b204e9800998ecf8427e",
+            com.davidzhu.wantnote.sync.YinxiangSyncService.normalizeResourceHash(md5Base64),
+        )
+
+        // 3. 印象笔记 ENML/HTML 转完整 Markdown（保留标题、粗斜体、删除线、待办、有序/无序列表、代码块、引用、表格、链接与图片）
+        val enml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE en-note SYSTEM "http://xml.evernote.com/pub/enml2.dtd">
+            <en-note>
+              <h1>周度复盘</h1>
+              <div>这是<strong>重点</strong>和<em>斜体</em>以及<del>旧方案</del>，参考<a href="https://example.com">官方文档</a>。</div>
+              <div><en-todo checked="true"/>完成接口联调</div>
+              <div><en-todo checked="false"/>补充单测</div>
+              <ol><li>第一步</li><li>第二步</li></ol>
+              <blockquote>关键结论</blockquote>
+              <pre><code>val x = 1</code></pre>
+              <table><tr><th>模块</th><th>状态</th></tr><tr><td>同步</td><td>完成</td></tr></table>
+              <en-media type="image/png" hash="d41d8cd98f00b204e9800998ecf8427e" alt="架构图" />
+              <img src="https://img.example.com/pic.jpg" alt="配图" />
+            </en-note>
+        """.trimIndent()
+        val md = com.davidzhu.wantnote.sync.YinxiangSyncService.enmlToMarkdown(
+            raw = enml,
+            resourceMap = mapOf("d41d8cd98f00b204e9800998ecf8427e" to "media/yx_arch.png"),
+        )
+        assertTrue(md.contains("# 周度复盘"))
+        assertTrue(md.contains("**重点**"))
+        assertTrue(md.contains("*斜体*"))
+        assertTrue(md.contains("~~旧方案~~"))
+        assertTrue(md.contains("[官方文档](https://example.com)"))
+        assertTrue(md.contains("- [x] 完成接口联调"))
+        assertTrue(md.contains("- [ ] 补充单测"))
+        assertTrue(md.contains("1. 第一步"))
+        assertTrue(md.contains("2. 第二步"))
+        assertTrue(md.contains("> 关键结论"))
+        assertTrue(md.contains("```\nval x = 1\n```"))
+        assertTrue(md.contains("| 模块 | 状态 |"))
+        assertTrue(md.contains("![架构图](media/yx_arch.png)"))
+        assertTrue(md.contains("![配图](https://img.example.com/pic.jpg)"))
+    }
 }

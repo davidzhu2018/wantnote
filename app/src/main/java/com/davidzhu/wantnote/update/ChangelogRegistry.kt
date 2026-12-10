@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.1",
+            date = "2026-12-09",
+            items = listOf(
+                "生态互联全平台同步任务升级为全局后台任务（支持手动单向拉取、单向/双向同步规则、单向/双向桥接规则与批量执行），离开页面不中断并在首页及各平台顶部实时展示进度条",
+                "生态互联新增「同步任务与历史记录」页面，持久化记录每次任务的同步方向、同步内容、执行状态、结果统计、报错信息（支持一键复制）与耗时，支持按状态筛选与清空",
+                "修复从印象笔记拉取的笔记只有纯文字、无图片和无格式的问题：拉取详情时开启附件资源与内容（includeResources/includeResourceContent），自动将 ENML/HTML 转换为完整 Markdown（标题/粗斜体/删除线/代码块/引用/列表/待办/表格/链接），并将 <en-media> 与 Base64/图床图片本地化保存与渲染",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.0",
             date = "2026-12-09",
             items = listOf(

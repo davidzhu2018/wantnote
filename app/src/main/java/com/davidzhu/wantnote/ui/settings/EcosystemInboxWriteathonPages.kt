@@ -394,33 +394,23 @@ internal fun WriteathonSyncSubPage(snackbar: SnackbarHostState) {
                             targetBoxName = cleanBox,
                         ),
                     )
-                    syncing = true
-                    syncProgress = 0.05f
-                    syncStage = "正在启动写拉松双向同步…"
-                    statusBanner = null
-                    scope.launch {
-                        val res = WriteathonSyncService.syncBidirectional(
+                    com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                        context = context,
+                        platformKey = "writeathon",
+                        platformLabel = "写拉松 Writeathon",
+                        taskType = "双向同步",
+                        title = "写拉松双向同步",
+                        direction = "双向同步（写拉松 ↔ 想记）",
+                        contentSummary = "写拉松「${saved.spaceTitle.ifBlank { "默认空间" }}」 ↔ 想记",
+                        initialStage = "正在后台执行写拉松双向同步…",
+                    ) { onProgress ->
+                        WriteathonSyncService.syncBidirectional(
                             context = context,
                             repository = repository,
-                            onProgress = { p, s ->
-                                syncProgress = p
-                                syncStage = s
-                            },
-                        )
-                        syncing = false
-                        res.fold(
-                            onSuccess = { report ->
-                                val msg = report.summary()
-                                statusBanner = true to msg
-                                snackbar.showSnackbar(msg)
-                            },
-                            onFailure = { err ->
-                                val m = err.message ?: "写拉松双向同步失败"
-                                statusBanner = false to m
-                                snackbar.showSnackbar(m)
-                            },
-                        )
+                            onProgress = onProgress,
+                        ).map { it.summary() }
                     }
+                    scope.launch { snackbar.showSnackbar("已提交后台任务：写拉松双向同步，离开页面仍会继续执行") }
                 },
                 enabled = !syncing && !verifying,
                 modifier = Modifier.fillMaxWidth(),

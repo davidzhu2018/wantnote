@@ -93,49 +93,45 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun runManualPull() {
-        if (busy) return
-        busy = true
-        progress = 0.08f
-        progressText = "正在从闪念笔记拉取「$manualSpaceName」…"
-        scope.launch {
-            val res = SnapNoteSyncService.manualPullFromTag(
+        val targetBox = manualBoxName.ifBlank { "闪念笔记" }
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+            context = context,
+            platformKey = "snapnote",
+            platformLabel = "闪念笔记",
+            taskType = "手动单向拉取",
+            title = "拉取「$manualSpaceName」",
+            direction = "单向拉取（闪念笔记 → 想记）",
+            contentSummary = "闪念笔记「$manualSpaceName」 → 想记「$targetBox」",
+            summaryPrefix = "拉取",
+            initialStage = "正在后台从闪念笔记拉取「$manualSpaceName」…",
+        ) { onProgress ->
+            SnapNoteSyncService.manualPullFromTag(
                 context = context,
                 repository = repository,
                 tagPath = manualSpaceId,
                 tagDisplayName = manualSpaceName,
-                localBoxName = manualBoxName,
-            ) { p, msg ->
-                progress = p
-                progressText = msg
-            }
-            busy = false
-            progress = 0f
-            progressText = ""
-            res.fold(
-                onSuccess = { rep -> snackbar.showSnackbar(rep.summary("闪念笔记拉取")) },
-                onFailure = { err -> snackbar.showSnackbar("拉取失败：${err.message}") },
+                localBoxName = targetBox,
+                onProgress = onProgress,
             )
         }
+        scope.launch { snackbar.showSnackbar("已提交后台任务：拉取闪念笔记「$manualSpaceName」，离开页面仍会继续执行") }
     }
 
     fun executeRule(rule: ExternalSyncRule) {
-        if (busy) return
-        busy = true
-        progress = 0.05f
-        progressText = "正在执行规则「${rule.name}」…"
-        scope.launch {
-            val res = SnapNoteSyncService.runRule(context, repository, rule, persistRuleStatus = true) { p, msg ->
-                progress = p
-                progressText = msg
-            }
-            busy = false
-            progress = 0f
-            progressText = ""
-            res.fold(
-                onSuccess = { rep -> snackbar.showSnackbar(rep.summary("闪念笔记同步")) },
-                onFailure = { err -> snackbar.showSnackbar("同步失败：${err.message}") },
-            )
+        com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
+            context = context,
+            platformKey = "snapnote",
+            platformLabel = "闪念笔记",
+            taskType = "同步规则",
+            title = rule.name,
+            direction = com.davidzhu.wantnote.sync.EcosystemTaskManager.directionLabel(rule.direction),
+            contentSummary = "闪念笔记「${rule.remoteSpaceName.ifBlank { "全部笔记" }}」 ↔ 想记「${rule.localBoxName}」",
+            summaryPrefix = "同步",
+            initialStage = "正在后台执行规则「${rule.name}」…",
+        ) { onProgress ->
+            SnapNoteSyncService.runRule(context, repository, rule, persistRuleStatus = true, onProgress = onProgress)
         }
+        scope.launch { snackbar.showSnackbar("已提交后台同步规则「${rule.name}」，可在「同步历史」查看进度与结果") }
     }
 
     Column(
