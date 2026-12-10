@@ -48,6 +48,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import top.yukonga.miuix.kmp.basic.Button
@@ -73,15 +75,11 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.navigationevent.NavigationEventDispatcher
-import androidx.navigationevent.NavigationEventDispatcherOwner
-import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.davidzhu.wantnote.data.LiquidGlassSurfaceRole
 import com.davidzhu.wantnote.data.UiStyle
 import com.davidzhu.wantnote.data.CustomButtonStyle
 import com.davidzhu.wantnote.ui.theme.LocalCustomUiStyle
 import com.davidzhu.wantnote.ui.theme.LocalUiStyle
-import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.Calendar
 
 /**
@@ -169,9 +167,11 @@ fun WantBackTopBar(
 }
 
 /**
- * Miuix 弹窗（WindowDialog）：标题 / 正文 / 底部按钮。
+ * 0.42.7：Miuix 风格弹窗（基于原生 Compose [Dialog]）：标题 / 正文 / 底部按钮。
  *
- * 正文可滚动并限制高度，标签、卡片盒这类长列表不会撑破屏幕。
+ * 直接使用稳定无状态的 Compose [Dialog] 承载 Miuix 圆角卡片外观，彻底消除条件渲染
+ * `WindowDialog(show = true)` 在快速连续开关弹窗（如连续单条删除两条笔记）时
+ * 内部动画协程与 `NavigationEventHandler` 卸载竞态导致的闪退。
  */
 @Composable
 fun WantAlertDialog(
@@ -182,47 +182,59 @@ fun WantAlertDialog(
     title: @Composable (() -> Unit)? = null,
     text: @Composable (() -> Unit)? = null,
     @Suppress("UNUSED_PARAMETER") icon: (@Composable () -> Unit)? = null,
-    @Suppress("UNUSED_PARAMETER") shape: Shape? = null,
-    @Suppress("UNUSED_PARAMETER") containerColor: Color = Color.Unspecified,
+    shape: Shape? = null,
+    containerColor: Color = Color.Unspecified,
     @Suppress("UNUSED_PARAMETER") textContentColor: Color = Color.Unspecified,
     @Suppress("UNUSED_PARAMETER") tonalElevation: Dp = 0.dp,
     @Suppress("UNUSED_PARAMETER") properties: Any? = null,
 ) {
-    // 0.14.0 双保险：升级 activity-compose 1.13.0 后正常由宿主窗口提供
-    // NavigationEventDispatcherOwner；此处兜底防止个别定制窗口返回 null 导致闪退。
-    val existingOwner = LocalNavigationEventDispatcherOwner.current
-    val fallbackOwner = remember(existingOwner) {
-        existingOwner ?: object : NavigationEventDispatcherOwner {
-            override val navigationEventDispatcher = NavigationEventDispatcher()
-        }
-    }
-    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides fallbackOwner) {
-    WindowDialog(
-        show = true,
-        modifier = modifier,
+    val dialogShape = shape ?: RoundedCornerShape(26.dp)
+    val bgColor = if (containerColor != Color.Unspecified) containerColor else MiuixTheme.colorScheme.surface
+    Dialog(
         onDismissRequest = onDismissRequest,
-        content = {
-            Column {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    if (title != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
-                            contentAlignment = Alignment.Center,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 420.dp)
+                .border(
+                    width = 0.8.dp,
+                    color = MiuixTheme.colorScheme.outline.copy(alpha = 0.35f),
+                    shape = dialogShape,
+                ),
+            shape = dialogShape,
+            color = bgColor,
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                if (title != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides MiuixTheme.colorScheme.onSurface,
                         ) {
-                            CompositionLocalProvider(
-                                LocalContentColor provides MiuixTheme.colorScheme.onSurface,
-                            ) {
-                                title()
-                            }
+                            title()
                         }
                     }
-                    text?.invoke()
+                }
+                if (text != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides MiuixTheme.colorScheme.onSurface,
+                        ) {
+                            text()
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 CompositionLocalProvider(LocalFillDialogButtons provides true) {
@@ -238,8 +250,7 @@ fun WantAlertDialog(
                     }
                 }
             }
-        },
-    )
+        }
     }
 }
 

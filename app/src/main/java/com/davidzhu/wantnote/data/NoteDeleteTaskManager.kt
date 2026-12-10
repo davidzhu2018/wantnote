@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -46,6 +47,7 @@ object NoteDeleteTaskManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<DeleteJob>(Channel.UNLIMITED)
     private val resultSeq = AtomicLong(0L)
+    private val pendingBatchJobs = AtomicInteger(0)
 
     private val _state = MutableStateFlow(NoteDeleteTaskState())
     val state: StateFlow<NoteDeleteTaskState> = _state.asStateFlow()
@@ -101,6 +103,7 @@ object NoteDeleteTaskManager {
         ensureWorkerStarted()
         val label = customLabel ?: if (ids.size == 1) "正在删除笔记…" else "正在批量删除 ${ids.size} 篇笔记…"
         if (ids.size > 1) {
+            pendingBatchJobs.incrementAndGet()
             _state.update { cur ->
                 if (cur.isRunning) cur else cur.copy(
                     isRunning = true,
@@ -152,6 +155,9 @@ object NoteDeleteTaskManager {
             0 to total
         } finally {
             delayedBannerJob?.cancel()
+            if (total > 1) {
+                pendingBatchJobs.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+            }
         }
 
         val msg = when {
@@ -162,13 +168,14 @@ object NoteDeleteTaskManager {
             else -> "已删除 $deletedCount 篇笔记，另有 $failedCount 篇删除失败"
         }
         val hasMoreQueued = !queue.isEmpty
+        val keepBanner = hasMoreQueued && pendingBatchJobs.get() > 0
         _state.update {
             NoteDeleteTaskState(
                 isRunning = hasMoreQueued,
-                showBanner = hasMoreQueued,
+                showBanner = keepBanner,
                 current = if (hasMoreQueued) 0 else total,
                 total = if (hasMoreQueued) 0 else total,
-                stageLabel = if (hasMoreQueued) "准备下一批删除任务…" else "",
+                stageLabel = if (keepBanner) "准备下一批删除任务…" else "",
                 lastResultId = resultSeq.incrementAndGet(),
                 lastResultMessage = msg,
             )

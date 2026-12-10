@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.7",
+            date = "2026-12-10",
+            items = listOf(
+                "紧急修复连续单条删除笔记（删完一条紧接着删第二条）闪退：将 WantAlertDialog 底层由条件渲染的 Miuix WindowDialog(show = true) 切换为稳定无状态的原生 Compose Dialog（保留一致的 Miuix 圆角卡片样式），彻底消除连续开关弹窗时的动画与 NavigationEventHandler 卸载竞态",
+                "同步移除主页操作菜单弹窗中的嵌套 verticalScroll，并修复 NoteDeleteTaskManager 在连续单条删除排队时误触发顶部悬浮条瞬态闪烁的问题",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.6",
             date = "2026-12-10",
             items = listOf(

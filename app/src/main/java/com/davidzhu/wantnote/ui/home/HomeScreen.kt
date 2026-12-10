@@ -1280,7 +1280,6 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
                         .border(
@@ -1288,7 +1287,6 @@ fun HomeScreen(
                             color = MiuixTheme.colorScheme.outline.copy(alpha = 0.45f),
                             shape = RoundedCornerShape(18.dp),
                         )
-                        .verticalScroll(rememberScrollState())
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
