@@ -1943,4 +1943,15 @@ class V025FeaturesTest {
         assertEquals(1, rawFolders.size)
         assertEquals("sp_999", rawFolders[0].id)
     }
+
+    @Test
+    fun v0421_hideOneNoteGoogleKeepAndKDocs() {
+        val visible = com.davidzhu.wantnote.ui.settings.VISIBLE_BRIDGE_PLATFORMS
+        assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.ONENOTE in visible)
+        assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.GOOGLE_KEEP in visible)
+        assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.KDOCS in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.TENCENT_DOCS in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.YIMU_NOTE in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.HUADAI in visible)
+    }
 }

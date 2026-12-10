@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.1",
+            date = "2026-12-10",
+            items = listOf(
+                "生态互联与桥接平台池中隐藏 OneNote、Google Keep 与金山文档入口，保持界面精简聚焦",
+                "首页卡片长按「发送到」菜单同步隐藏 OneNote、Google Keep 与金山文档三个平台入口",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.0",
             date = "2026-12-10",
             items = listOf(

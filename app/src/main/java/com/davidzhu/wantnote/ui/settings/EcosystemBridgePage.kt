@@ -59,8 +59,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 0.39.3：生态互联「桥接」分组 → 「桥接互联」子页面。
  * 支持创建、编辑、启停、删除并手动执行 A 平台 ↔ / → / ← B 平台桥接规则。
  */
-private val VISIBLE_BRIDGE_PLATFORMS: List<BridgePlatform> = BridgePlatform.entries.filterNot {
-    it == BridgePlatform.ORCA
+internal val VISIBLE_BRIDGE_PLATFORMS: List<BridgePlatform> = BridgePlatform.entries.filterNot {
+    it == BridgePlatform.ORCA ||
+        it == BridgePlatform.ONENOTE ||
+        it == BridgePlatform.GOOGLE_KEEP ||
+        it == BridgePlatform.KDOCS
 }
 
 @Composable

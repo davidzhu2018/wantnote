@@ -417,51 +417,15 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     EcosystemMenuRow(
-                        title = "OneNote",
-                        subtitle = if (onCfg.isConfigured()) {
-                            "已连接 Microsoft Graph · 分区 ${onCfg.cachedSections.size} 个 · 同步规则 ${onCfg.rules.size} 条"
-                        } else {
-                            "配置 Microsoft Graph Token，支持分区拉取、HTML/Markdown 互转、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.ONENOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "Google Keep",
-                        subtitle = if (gkCfg.isConfigured()) {
-                            "已连接 Keep API v1 · 同步规则 ${gkCfg.rules.size} 条"
-                        } else {
-                            "配置 Google Keep OAuth Token，支持文本与清单双向转换、同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.GOOGLE_KEEP },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
                         title = "腾讯文档（在线文档）",
                         subtitle = if (tdCfg.isConfigured()) {
-                            "已连接 OpenAPI（仅在线文档）· 目录 ${tdCfg.cachedFolders.size} 个 · 同步规则 ${tdCfg.rules.size} 条"
+                            "已连接云端 MCP（仅在线文档）· 目录 ${tdCfg.cachedFolders.size} 个 · 同步规则 ${tdCfg.rules.size} 条"
                         } else {
-                            "仅对接腾讯文档在线文档（doc），支持格式转换、双向同步规则与跨平台桥接"
+                            "仅对接腾讯文档在线文档（MCP），支持格式转换、双向同步规则与跨平台桥接"
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.TENCENT_DOCS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "金山文档（在线文档）",
-                        subtitle = if (kdCfg.isConfigured()) {
-                            "已连接开放平台（仅在线文档）· 目录 ${kdCfg.cachedFolders.size} 个 · 同步规则 ${kdCfg.rules.size} 条"
-                        } else {
-                            "仅对接金山文档在线文档/文字文档，支持 .docx/Markdown 格式转换、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.KDOCS },
                     )
 
                 }
