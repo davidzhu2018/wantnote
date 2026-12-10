@@ -75,6 +75,8 @@ data class KDocsConfig(
     companion object {
         const val DEFAULT_API_ORIGIN = "https://developer.kdocs.cn"
         const val DOCS_URL = "https://developer.kdocs.cn/server/guide/api-overview.html"
+        const val TOKEN_PORTAL_URL = "https://open.wps.cn/"
+        const val AUTH_GUIDE_URL = "https://developer.kdocs.cn/common/authorization/web.html"
     }
 }
 

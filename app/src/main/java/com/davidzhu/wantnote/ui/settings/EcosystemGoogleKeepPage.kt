@@ -147,6 +147,24 @@ internal fun GoogleKeepSyncSubPage(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
+                text = "点击获取 Access Token（OAuth 2.0 Playground）：${GoogleKeepConfig.TOKEN_PLAYGROUND_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(GoogleKeepConfig.TOKEN_PLAYGROUND_URL) }
+                },
+            )
+            Text(
+                text = "创建 OAuth 凭据（Google Cloud Console）：${GoogleKeepConfig.CLOUD_CREDENTIALS_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(GoogleKeepConfig.CLOUD_CREDENTIALS_URL) }
+                },
+            )
+            Text(
                 text = "官方 REST API 文档：${GoogleKeepConfig.OFFICIAL_DOCS_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,

@@ -76,7 +76,8 @@ data class OneNoteConfig(
     companion object {
         const val DEFAULT_GRAPH_ORIGIN = "https://graph.microsoft.com"
         const val DOCS_URL = "https://learn.microsoft.com/zh-cn/graph/integrate-with-onenote"
-        const val GRAPH_EXPLORER_URL = "https://developer.microsoft.com/graph/graph-explorer"
+        const val GRAPH_EXPLORER_URL = "https://developer.microsoft.com/zh-cn/graph/graph-explorer"
+        const val AZURE_APP_URL = "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
     }
 }
 

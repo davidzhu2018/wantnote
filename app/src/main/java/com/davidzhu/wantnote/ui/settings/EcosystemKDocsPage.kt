@@ -147,6 +147,24 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
+                text = "点击获取 Access Token（WPS 开放平台控制台）：${KDocsConfig.TOKEN_PORTAL_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(KDocsConfig.TOKEN_PORTAL_URL) }
+                },
+            )
+            Text(
+                text = "OAuth2 授权与 Token 获取文档：${KDocsConfig.AUTH_GUIDE_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(KDocsConfig.AUTH_GUIDE_URL) }
+                },
+            )
+            Text(
                 text = "开放平台 API 总览：${KDocsConfig.DOCS_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,

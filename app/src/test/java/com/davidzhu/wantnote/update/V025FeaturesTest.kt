@@ -1854,4 +1854,30 @@ class V025FeaturesTest {
         )
         assertEquals(listOf("https://a.com/1.png", "https://b.com/2.webp"), extracted)
     }
+
+    @Test
+    fun v0419_tencentDocsMcpAndTokenPortals() {
+        // 1. 腾讯文档 MCP JSON 配置片段与纯 Token 解析
+        val jsonSnippet = """{"mcpServers":{"tencent-docs":{"url":"https://docs.qq.com/openapi/mcp","headers":{"Authorization":"td_mcp_secret_token_99"}}}}"""
+        val (ep, tok) = com.davidzhu.wantnote.sync.TencentDocsSyncService.parseEndpointAndToken("", jsonSnippet)
+        assertEquals("https://docs.qq.com/openapi/mcp", ep)
+        assertEquals("td_mcp_secret_token_99", tok)
+
+        // 2. 腾讯文档 MCP 在线文档品类严格过滤（支持 smartcanvas / wiki_tdoc，排除 excel / smartsheet / mind / flowchart / board）
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("smartcanvas", "项目方案"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("wiki_tdoc", "团队知识库"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("excel", "数据表"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("flowchart", "流程图"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("board", "白板"))
+
+        // 3. 四平台 Token 获取超链接入口常量非空且为 HTTPS
+        assertTrue(com.davidzhu.wantnote.sync.OneNoteConfig.GRAPH_EXPLORER_URL.startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.OneNoteConfig.AZURE_APP_URL.startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.GoogleKeepConfig.TOKEN_PLAYGROUND_URL.startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.GoogleKeepConfig.CLOUD_CREDENTIALS_URL.startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsConfig.TOKEN_PORTAL_URL.startsWith("https://docs.qq.com/open/auth/mcp.html"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsConfig.MCP_GUIDE_URL.startsWith("https://docs.qq.com/aio/p/scscyt11f44r7mn"))
+        assertTrue(com.davidzhu.wantnote.sync.KDocsConfig.TOKEN_PORTAL_URL.startsWith("https://"))
+        assertTrue(com.davidzhu.wantnote.sync.KDocsConfig.AUTH_GUIDE_URL.startsWith("https://"))
+    }
 }

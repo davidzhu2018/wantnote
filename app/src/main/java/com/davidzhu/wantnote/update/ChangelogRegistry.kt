@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.9",
+            date = "2026-12-10",
+            items = listOf(
+                "腾讯文档生态互联全面切换为官方云端 MCP 协议（https://docs.qq.com/openapi/mcp）：支持直接粘贴个人 MCP Token 或完整 mcpServers JSON 配置片段一键连接，严格仅同步在线文档/智能文档（smartcanvas / doc），支持目录扫描、手动单向拉取、单向/双向同步规则与跨平台桥接",
+                "OneNote、Google Keep、腾讯文档与金山文档配置页面全面新增「获取 Token」可点击超链接入口，点击即可跳转对应官方授权页或开发者控制台快速获取令牌",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.8",
             date = "2026-12-10",
             items = listOf(

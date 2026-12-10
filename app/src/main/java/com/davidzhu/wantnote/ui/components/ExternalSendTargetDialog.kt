@@ -785,7 +785,7 @@ fun GenericEcosystemSendTargetDialog(
                     )
                 }
                 EcosystemSendPlatform.TENCENT_DOCS -> {
-                    com.davidzhu.wantnote.sync.TencentDocsSyncService.verifyAndFetchFolders(context, tdCfg.clientId, tdCfg.openId, tdCfg.accessToken, tdCfg.resolvedOrigin()).fold(
+                    com.davidzhu.wantnote.sync.TencentDocsSyncService.verifyAndFetchFolders(context, tdCfg.resolvedEndpoint(), tdCfg.apiToken).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取腾讯文档目录失败" },
                     )

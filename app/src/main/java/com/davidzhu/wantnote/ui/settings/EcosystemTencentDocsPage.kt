@@ -44,7 +44,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 0.41.7：生态互联 → 腾讯文档（仅在线文档）双向同步配置页面。
+ * 0.41.9：生态互联 → 腾讯文档（官方云端 MCP，仅同步在线文档）双向同步配置页面。
  */
 @Composable
 internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
@@ -55,9 +55,8 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
     val cfg by TencentDocsConfigStore.observe(context).collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var clientIdInput by remember(cfg.clientId) { mutableStateOf(cfg.clientId) }
-    var openIdInput by remember(cfg.openId) { mutableStateOf(cfg.openId) }
-    var tokenInput by remember(cfg.accessToken) { mutableStateOf(cfg.accessToken) }
+    var endpointInput by remember(cfg.endpoint) { mutableStateOf(cfg.resolvedEndpoint()) }
+    var tokenInput by remember(cfg.apiToken) { mutableStateOf(cfg.apiToken) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var progressText by remember { mutableStateOf("") }
@@ -81,22 +80,20 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
         if (busy) return
         busy = true
         progress = 0.25f
-        progressText = "正在验证腾讯文档 OpenAPI 凭据并扫描目录…"
+        progressText = "正在连接腾讯文档云端 MCP 并扫描目录…"
         scope.launch {
             val res = TencentDocsSyncService.verifyAndFetchFolders(
                 context = context,
-                rawClientId = clientIdInput,
-                rawOpenId = openIdInput,
-                rawAccessToken = tokenInput,
-                origin = cfg.resolvedOrigin(),
+                rawEndpoint = endpointInput,
+                rawTokenInput = tokenInput,
             )
             busy = false
             res.fold(
                 onSuccess = { folders ->
-                    clientIdInput = TencentDocsSyncService.cleanSecret(clientIdInput)
-                    openIdInput = TencentDocsSyncService.cleanSecret(openIdInput)
-                    tokenInput = TencentDocsSyncService.cleanSecret(tokenInput)
-                    snackbar.showSnackbar("腾讯文档连接成功，已同步 ${folders.size} 个目录（仅同步在线文档）")
+                    val (ep, tok) = TencentDocsSyncService.parseEndpointAndToken(endpointInput, tokenInput)
+                    endpointInput = ep
+                    tokenInput = tok
+                    snackbar.showSnackbar("腾讯文档 MCP 连接成功，已同步 ${folders.size} 个目录（仅同步在线文档）")
                 },
                 onFailure = { err ->
                     snackbar.showSnackbar("连接失败: ${err.message ?: "未知错误"}")
@@ -117,7 +114,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
             direction = "单向拉取（腾讯在线文档 → 想记）",
             contentSummary = "腾讯文档「$label」 → 想记「$targetBox」",
             summaryPrefix = "拉取",
-            initialStage = "正在后台从腾讯文档拉取在线文档「$label」…",
+            initialStage = "正在后台通过 MCP 从腾讯文档拉取在线文档「$label」…",
         ) { onProgress ->
             TencentDocsSyncService.manualPull(
                 context = context,
@@ -147,45 +144,46 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "腾讯文档（在线文档）OpenAPI 配置",
+                text = "腾讯文档（云端 MCP）连接配置",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "仅同步腾讯文档中的「在线文档（doc）」，自动过滤表格、幻灯片、收集表、思维导图与 PDF，并在拉取与推送时自动进行结构化文档 ↔ Markdown 格式转换。",
+                text = "通过腾讯文档官方云端 MCP（https://docs.qq.com/openapi/mcp）双向同步「在线文档 / 智能文档」，自动过滤表格、幻灯片、收集表、思维导图与 PDF。支持直接粘贴个人 Token 或完整 mcpServers JSON 配置片段。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "开放平台文档：${TencentDocsConfig.DOCS_URL}",
+                text = "点击获取个人 MCP Token：${TencentDocsConfig.TOKEN_PORTAL_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textDecoration = TextDecoration.Underline,
                 modifier = Modifier.clickable {
-                    runCatching { uriHandler.openUri(TencentDocsConfig.DOCS_URL) }
+                    runCatching { uriHandler.openUri(TencentDocsConfig.TOKEN_PORTAL_URL) }
+                },
+            )
+            Text(
+                text = "腾讯文档 MCP 接入文档：${TencentDocsConfig.MCP_GUIDE_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(TencentDocsConfig.MCP_GUIDE_URL) }
                 },
             )
             WantTextField(
-                value = clientIdInput,
-                onValueChange = { clientIdInput = it },
-                label = "Client-Id（应用 ID）",
-                placeholder = "例如：docs_app_id",
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            WantTextField(
-                value = openIdInput,
-                onValueChange = { openIdInput = it },
-                label = "Open-Id（授权 user_id）",
-                placeholder = "OAuth2 换取令牌返回的 user_id",
+                value = endpointInput,
+                onValueChange = { endpointInput = it },
+                label = "MCP 服务器地址",
+                placeholder = TencentDocsConfig.DEFAULT_MCP_ENDPOINT,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             WantTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
-                label = "Access-Token",
-                placeholder = "粘贴腾讯文档 OAuth2 Access-Token",
+                label = "个人 MCP Token（或粘贴 JSON 配置片段）",
+                placeholder = "粘贴从 docs.qq.com/open/auth/mcp.html 获取的 Token",
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
@@ -193,7 +191,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 WantButton(
                     onClick = { verifyAndRefresh() },
-                    enabled = !busy && clientIdInput.isNotBlank() && openIdInput.isNotBlank() && tokenInput.isNotBlank(),
+                    enabled = !busy && tokenInput.isNotBlank(),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(if (cfg.isConfigured()) "重新验证并扫描目录" else "验证并扫描目录")
@@ -202,10 +200,9 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
                     WantTextButton(
                         onClick = {
                             TencentDocsConfigStore.clear(context)
-                            clientIdInput = ""
-                            openIdInput = ""
+                            endpointInput = TencentDocsConfig.DEFAULT_MCP_ENDPOINT
                             tokenInput = ""
-                            scope.launch { snackbar.showSnackbar("已清除腾讯文档配置") }
+                            scope.launch { snackbar.showSnackbar("已清除腾讯文档 MCP 配置") }
                         },
                         enabled = !busy,
                     ) {
@@ -216,7 +213,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
             if (cfg.isConfigured()) {
                 val syncTime = if (cfg.lastSyncAt > 0L) " · 上次同步 ${Dates.formatTime(cfg.lastSyncAt)}" else ""
                 Text(
-                    text = "已连接腾讯文档 · 目录 ${cfg.cachedFolders.size} 个 · 规则 ${cfg.rules.size} 条$syncTime",
+                    text = "已连接腾讯文档 MCP · 目录 ${cfg.cachedFolders.size} 个 · 规则 ${cfg.rules.size} 条$syncTime",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -234,7 +231,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
             ) {
                 WantLinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    text = progressText.ifBlank { "正在连接腾讯文档…" },
+                    text = progressText.ifBlank { "正在连接腾讯文档 MCP…" },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -147,21 +147,30 @@ internal fun OneNoteSyncSubPage(snackbar: SnackbarHostState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "官方文档：${OneNoteConfig.DOCS_URL}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable {
-                    runCatching { uriHandler.openUri(OneNoteConfig.DOCS_URL) }
-                },
-            )
-            Text(
-                text = "Graph Explorer 获取测试令牌：${OneNoteConfig.GRAPH_EXPLORER_URL}",
+                text = "点击获取 Access Token（Graph Explorer）：${OneNoteConfig.GRAPH_EXPLORER_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textDecoration = TextDecoration.Underline,
                 modifier = Modifier.clickable {
                     runCatching { uriHandler.openUri(OneNoteConfig.GRAPH_EXPLORER_URL) }
+                },
+            )
+            Text(
+                text = "注册应用获取长期 Token（Azure 门户）：${OneNoteConfig.AZURE_APP_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(OneNoteConfig.AZURE_APP_URL) }
+                },
+            )
+            Text(
+                text = "OneNote API 官方文档：${OneNoteConfig.DOCS_URL}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    runCatching { uriHandler.openUri(OneNoteConfig.DOCS_URL) }
                 },
             )
             WantTextField(

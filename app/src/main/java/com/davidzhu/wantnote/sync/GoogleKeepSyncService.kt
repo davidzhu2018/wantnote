@@ -69,6 +69,8 @@ data class GoogleKeepConfig(
         const val DEFAULT_API_ORIGIN = "https://keep.googleapis.com"
         const val OFFICIAL_DOCS_URL = "https://developers.google.com/workspace/keep/api/reference/rest?hl=zh-cn"
         const val GUIDE_DOCS_URL = "https://aimitools.com/zh/api/google-keep-api/"
+        const val TOKEN_PLAYGROUND_URL = "https://developers.google.com/oauthplayground/"
+        const val CLOUD_CREDENTIALS_URL = "https://console.cloud.google.com/apis/credentials"
     }
 }
 
