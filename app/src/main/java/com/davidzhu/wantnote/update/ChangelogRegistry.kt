@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.4",
+            date = "2026-12-09",
+            items = listOf(
+                "升级印象笔记富文本转 Markdown 与图文混排引擎：同时注册元数据 bodyHash（兼容 Hex/Base64/字节数组）、实测字节 MD5 与资源 GUID，并对 <en-media>/<img> 原位匹配（含顺序兜底），确保图片保留在原文位置不再集中堆到底部，完整还原标题、分段、粗斜体、列表、待办与引用格式",
+                "单条删除与主页多选批量删除全部升级为全局后台任务队列（NoteDeleteTaskManager），并在全局顶部悬浮 Toast 实时展示删除进度与完成提醒",
+                "优化伴生笔记查询为按标记定向 SQL 检索（消除删除单条笔记时的全库读盘卡顿），并在提交多选删除时立即退出多选态与页面解耦，彻底修复笔记快删除完毕时的闪退问题",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.3",
             date = "2026-12-09",
             items = listOf(

@@ -203,6 +203,9 @@ interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC")
     suspend fun getAll(): List<Note>
 
+    @Query("SELECT * FROM notes WHERE body LIKE '%<!-- wantnote-tab:%'")
+    suspend fun getCompanionCandidates(): List<Note>
+
     @Query(
         """
         SELECT * FROM notes

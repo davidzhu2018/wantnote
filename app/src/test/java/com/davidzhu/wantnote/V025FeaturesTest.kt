@@ -1469,4 +1469,41 @@ class V025FeaturesTest {
         assertTrue(md.contains("第一段"))
         assertTrue(md.contains("![配图](media/yx_local_1.png)"))
     }
+
+    @Test
+    fun v0414_yinxiangInlineImageOrderAndRichMarkdown() {
+        val enml = """
+            <en-note>
+              <div><span style="font-size: 22px; font-weight: bold;">图文混排标题</span></div>
+              <div>第一段包含<b>加粗</b>文字。</div>
+              <div><en-media type="image/png" hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/></div>
+              <div>第二段在第一张图之后。</div>
+              <div><en-media type="image/jpeg" hash="unmatched_hash_fallback"/></div>
+              <div>第三段在第二张图之后。</div>
+              <ul>
+                <li><div><en-todo checked="true"/>已完成项</div></li>
+                <li><div>普通列表项</div></li>
+              </ul>
+            </en-note>
+        """.trimIndent()
+        val md = com.davidzhu.wantnote.sync.YinxiangSyncService.enmlToMarkdown(
+            raw = enml,
+            resourceMap = mapOf("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" to "media/img1.png"),
+            orderedResourceImages = listOf("图一" to "media/img1.png", "图二" to "media/img2.jpg"),
+        )
+        assertTrue(md.contains("## 图文混排标题"))
+        assertTrue(md.contains("**加粗**"))
+        assertTrue(md.contains("- [x] 已完成项"))
+        assertFalse(md.contains("- - [x]"))
+        val p1 = md.indexOf("第一段")
+        val i1 = md.indexOf("media/img1.png")
+        val p2 = md.indexOf("第二段")
+        val i2 = md.indexOf("media/img2.jpg")
+        val p3 = md.indexOf("第三段")
+        assertTrue("图片应保持在原有段落之间，而不是堆在文末: $md", p1 in 0 until i1 && i1 < p2 && p2 < i2 && i2 < p3)
+
+        // JSONArray 16字节 bodyHash 解析
+        val jsonObj = org.json.JSONObject("""{"bodyHash":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}""")
+        assertEquals("000102030405060708090a0b0c0d0e0f", com.davidzhu.wantnote.sync.YinxiangSyncService.extractHashFromJson(jsonObj, "bodyHash"))
+    }
 }

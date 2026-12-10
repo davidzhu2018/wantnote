@@ -396,6 +396,33 @@ object YinxiangSyncService {
         return s.lowercase()
     }
 
+    internal fun extractHashFromJson(obj: JSONObject?, vararg keys: String): String {
+        if (obj == null) return ""
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val arr = obj.optJSONArray(k)
+            if (arr != null && arr.length() == 16) {
+                val sb = StringBuilder(32)
+                var ok = true
+                for (i in 0 until 16) {
+                    val v = arr.optInt(i, Int.MIN_VALUE)
+                    if (v == Int.MIN_VALUE) {
+                        ok = false
+                        break
+                    }
+                    sb.append("%02x".format(v and 0xFF))
+                }
+                if (ok) return sb.toString()
+            }
+            val str = obj.optString(k).trim()
+            if (str.isNotEmpty() && !str.startsWith("[")) {
+                val norm = normalizeResourceHash(str)
+                if (norm.isNotEmpty()) return norm
+            }
+        }
+        return ""
+    }
+
     private fun md5Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -480,6 +507,16 @@ object YinxiangSyncService {
      * 0.41.1：将印象笔记 ENML / HTML 完整转换为保留标题、粗体、斜体、删除线、代码块、引用、
      * 列表、待办复选框、表格、超链接与图片（`<en-media>` / `<img>`）的标准 Markdown。
      */
+    private fun wrapInlineMarkdown(text: String, marker: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        if (!trimmed.contains('\n')) return "$marker$trimmed$marker"
+        return trimmed.lines().joinToString("\n") { line ->
+            val t = line.trim()
+            if (t.isEmpty()) "" else "$marker$t$marker"
+        }
+    }
+
     internal fun enmlToMarkdown(
         raw: String,
         resourceMap: Map<String, String> = emptyMap(),
@@ -515,11 +552,26 @@ object YinxiangSyncService {
         }
 
         val usedRefs = HashSet<String>()
+        var nextFallbackImgIdx = 0
+        fun claimNextUnusedImage(): Pair<String, String>? {
+            while (nextFallbackImgIdx < orderedResourceImages.size) {
+                val cand = orderedResourceImages[nextFallbackImgIdx++]
+                if (cand.second !in usedRefs) {
+                    usedRefs += cand.second
+                    return cand
+                }
+            }
+            return null
+        }
+
         val codePlaceholders = ArrayList<Pair<String, String>>()
         fun stashCodeBlock(codeText: String): String {
             val token = "\uE000YXCODE${codePlaceholders.size}\uE001"
-            val cleanCode = decodeHtmlEntities(codeText.replace(Regex("(?i)<br\\s*/?>"), "\n").replace(Regex("(?i)</div>"), "\n").replace(Regex("<[^>]+>"), ""))
-                .trim('\n', '\r')
+            val cleanCode = decodeHtmlEntities(
+                codeText.replace(Regex("(?i)<br\\s*/?>"), "\n")
+                    .replace(Regex("(?i)</div>"), "\n")
+                    .replace(Regex("<[^>]+>"), ""),
+            ).trim('\n', '\r')
             codePlaceholders += token to "\n\n```\n$cleanCode\n```\n\n"
             return token
         }
@@ -540,30 +592,55 @@ object YinxiangSyncService {
         // 2. 表格转 Markdown 表格
         s = s.replace(Regex("(?is)<table[^>]*>(.*?)</table>")) { m -> htmlTableToMarkdown(m.groupValues[1]) }
 
-        // 3. <en-media> 图片/附件标签 → 本地化或远端 Markdown 图片
-        val enMediaRegex = Regex("(?is)<en-media\\b([^>]*?)(?:/>|>.*?</en-media>)")
+        // 3. <en-media> 原位替换为 Markdown 图片/附件（支持 hash / data-hash / guid / 顺序兜底，确保图文混排不掉到底部）
+        val enMediaRegex = Regex("(?is)<en-media\\b([^>]*?)(?:/>|>(?:\\s*</en-media>)?)")
         s = s.replace(enMediaRegex) { m ->
             val tag = m.value
-            val hash = normalizeResourceHash(extractHtmlAttr(tag, "hash"))
+            val hash = normalizeResourceHash(
+                extractHtmlAttr(tag, "hash").ifBlank { extractHtmlAttr(tag, "data-hash") },
+            )
+            val guid = extractHtmlAttr(tag, "guid").trim().lowercase()
             val type = extractHtmlAttr(tag, "type").lowercase()
-            val alt = extractHtmlAttr(tag, "alt").ifBlank { extractHtmlAttr(tag, "title") }.ifBlank { "图片" }
-            val ref = resourceMap[hash]
+            val isImageType = type.isBlank() || type.startsWith("image/")
+            val alt = decodeHtmlEntities(
+                extractHtmlAttr(tag, "alt").ifBlank { extractHtmlAttr(tag, "title") },
+            ).ifBlank { "图片" }
+
+            var ref = resourceMap[hash] ?: if (guid.isNotBlank()) resourceMap[guid] else null
+            var finalAlt = alt
+            if (ref.isNullOrBlank() && isImageType) {
+                val fallback = claimNextUnusedImage()
+                if (fallback != null) {
+                    ref = fallback.second
+                    if (finalAlt == "图片" && fallback.first.isNotBlank()) finalAlt = fallback.first
+                }
+            }
             if (!ref.isNullOrBlank()) {
                 usedRefs += ref
-                if (type.isBlank() || type.startsWith("image/")) "\n\n![$alt]($ref)\n\n" else "\n\n[$alt]($ref)\n\n"
+                if (isImageType) "\n\n![$finalAlt]($ref)\n\n" else "\n\n[$finalAlt]($ref)\n\n"
             } else {
                 ""
             }
         }
 
-        // 4. HTML <img> 标签（支持 https 图床与 data:image/... base64 本地落盘）
+        // 4. HTML <img> 原位替换为 Markdown 图片（支持 Base64 / 外链本地化 / hash 映射 / 顺序兜底）
         val imgTagRegex = Regex("(?is)<img\\b[^>]*?/?>")
         s = s.replace(imgTagRegex) { m ->
             val tag = m.value
             val rawSrc = extractHtmlAttr(tag, "src")
                 .ifBlank { extractHtmlAttr(tag, "data-src") }
                 .ifBlank { extractHtmlAttr(tag, "data-original") }
+            val imgHash = normalizeResourceHash(
+                extractHtmlAttr(tag, "hash")
+                    .ifBlank { extractHtmlAttr(tag, "data-hash") }
+                    .ifBlank { extractHtmlAttr(tag, "data-en-media") },
+            )
             val alt = decodeHtmlEntities(extractHtmlAttr(tag, "alt")).ifBlank { "图片" }
+            if (imgHash.isNotBlank() && resourceMap[imgHash] != null) {
+                val mapped = resourceMap[imgHash]!!
+                usedRefs += mapped
+                return@replace "\n\n![$alt]($mapped)\n\n"
+            }
             if (rawSrc.startsWith("data:image/", ignoreCase = true) && saveImageBytes != null) {
                 val comma = rawSrc.indexOf(',')
                 if (comma > 0) {
@@ -590,15 +667,20 @@ object YinxiangSyncService {
                 usedRefs += cleanSrc
                 "\n\n![$alt]($cleanSrc)\n\n"
             } else {
-                ""
+                val fallback = claimNextUnusedImage()
+                if (fallback != null) {
+                    "\n\n![${alt.ifBlank { fallback.first }}](${fallback.second})\n\n"
+                } else {
+                    ""
+                }
             }
         }
 
         // 5. 待办复选框 <en-todo>
-        s = s.replace(Regex("""(?i)<en-todo\b[^>]*\bchecked\s*=\s*["']true["'][^>]*/?>"""), "- [x] ")
-        s = s.replace(Regex("""(?i)<en-todo\b[^>]*/?>"""), "- [ ] ")
+        s = s.replace(Regex("(?i)<en-todo\\b[^>]*\\bchecked\\s*=\\s*[\"']true[\"'][^>]*/?>"), "- [x] ")
+        s = s.replace(Regex("(?i)<en-todo\\b[^>]*/?>"), "- [ ] ")
 
-        // 6. 标题 h1 ~ h6
+        // 6. 标题 h1 ~ h6（兼容标题内嵌套 span/b）
         for (level in 1..6) {
             val prefix = "#".repeat(level)
             s = s.replace(Regex("(?is)<h$level\\b[^>]*>(.*?)</h$level>")) { m ->
@@ -607,43 +689,50 @@ object YinxiangSyncService {
             }
         }
 
-        // 7. 分割线与引用
+        // 7. 分割线与引用块
         s = s.replace(Regex("(?i)<hr\\b[^>]*/?>"), "\n\n---\n\n")
         s = s.replace(Regex("(?is)<blockquote\\b[^>]*>(.*?)</blockquote>")) { m ->
             val inner = m.groupValues[1]
                 .replace(Regex("(?i)<br\\s*/?>"), "\n")
-                .replace(Regex("(?i)</(p|div)>"), "\n")
+                .replace(Regex("(?i)</(?:p|div)>"), "\n")
                 .replace(Regex("<[^>]+>"), "")
                 .trim()
-            if (inner.isBlank()) "" else "\n\n" + inner.lines().joinToString("\n") { "> ${it.trim()}" } + "\n\n"
+            if (inner.isBlank()) "" else "\n\n" + inner.lines().filter { it.isNotBlank() }.joinToString("\n") { "> ${it.trim()}" } + "\n\n"
         }
 
-        // 8. 有序列表与无序列表
+        // 8. 有序列表与无序列表（先剥离 <li> 内部的 <div>/<p> 包裹，避免 - - [x] 或多余断行）
+        fun cleanLiInner(rawLi: String): String = rawLi
+            .replace(Regex("(?i)</?(?:div|p)[^>]*>"), "")
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .trim()
+
         s = s.replace(Regex("(?is)<ol\\b[^>]*>(.*?)</ol>")) { m ->
             var idx = 0
             val body = Regex("(?is)<li\\b[^>]*>(.*?)</li>").replace(m.groupValues[1]) { li ->
                 idx += 1
-                val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+                val itemText = cleanLiInner(li.groupValues[1])
                 "\n$idx. $itemText"
             }
-            "\n$body\n"
+            "\n\n$body\n\n"
         }
         s = s.replace(Regex("(?is)<ul\\b[^>]*>(.*?)</ul>")) { m ->
             val body = Regex("(?is)<li\\b[^>]*>(.*?)</li>").replace(m.groupValues[1]) { li ->
-                val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+                val itemText = cleanLiInner(li.groupValues[1])
                 if (itemText.startsWith("- [x]") || itemText.startsWith("- [ ]")) "\n$itemText" else "\n- $itemText"
             }
-            "\n$body\n"
+            "\n\n$body\n\n"
         }
         s = s.replace(Regex("(?is)<li\\b[^>]*>(.*?)</li>")) { li ->
-            val itemText = li.groupValues[1].replace(Regex("(?i)<br\\s*/?>"), "\n").trim()
+            val itemText = cleanLiInner(li.groupValues[1])
             if (itemText.startsWith("- [x]") || itemText.startsWith("- [ ]")) "\n$itemText" else "\n- $itemText"
         }
 
         // 9. 超链接
         s = s.replace(Regex("(?is)<a\\b([^>]*)>(.*?)</a>")) { m ->
             val href = decodeHtmlEntities(extractHtmlAttr("<a ${m.groupValues[1]}>", "href"))
-            val text = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            val innerRaw = m.groupValues[2].trim()
+            if (innerRaw.contains("![")) return@replace innerRaw
+            val text = innerRaw.replace(Regex("<[^>]+>"), "").trim()
             when {
                 href.isBlank() -> text
                 text.isBlank() -> href
@@ -652,55 +741,68 @@ object YinxiangSyncService {
             }
         }
 
-        // 10. 行内样式：粗体、斜体、删除线、行内代码
+        // 10.5. 印象笔记常见大字号视觉标题（含 <div><span style="font-size: 18px+">...</span></div>）转 Markdown 标题
+        s = s.replace(
+            Regex("(?is)<(?:div|p)\\b[^>]*>\\s*<span\\b[^>]*style\\s*=\\s*[\"'][^\"']*font-size\\s*:\\s*(1[8-9]|2[0-9]|3[0-9]|4[0-9])(?:px|pt)[^\"']*[\"'][^>]*>(.*?)</span>\\s*</(?:div|p)>"),
+        ) { m ->
+            val size = m.groupValues[1].toIntOrNull() ?: 18
+            val inner = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            if (inner.isBlank() || inner.length > 100 || inner.contains("\n") || inner.contains("![")) {
+                m.value
+            } else {
+                val prefix = when {
+                    size >= 26 -> "# "
+                    size >= 21 -> "## "
+                    else -> "### "
+                }
+                "\n\n$prefix$inner\n\n"
+            }
+        }
+        s = s.replace(
+            Regex("(?is)<(?:div|p)\\b[^>]*style\\s*=\\s*[\"'][^\"']*font-size\\s*:\\s*(1[8-9]|2[0-9]|3[0-9]|4[0-9])(?:px|pt)[^\"']*[\"'][^>]*>(.*?)</(?:div|p)>"),
+        ) { m ->
+            val size = m.groupValues[1].toIntOrNull() ?: 20
+            val inner = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            if (inner.isBlank() || inner.length > 100 || inner.contains("\n") || inner.contains("![")) {
+                m.value
+            } else {
+                val prefix = when {
+                    size >= 26 -> "# "
+                    size >= 21 -> "## "
+                    else -> "### "
+                }
+                "\n\n$prefix$inner\n\n"
+            }
+        }
+
+        // 10. 行内样式：粗体、斜体、删除线、行内代码与印象笔记常见 span style
         s = s.replace(Regex("(?is)<(?:strong|b)(?:\\s[^>]*)?>(.*?)</(?:strong|b)>")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "**$t**"
+            wrapInlineMarkdown(m.groupValues[1], "**")
         }
         s = s.replace(Regex("(?is)<(?:em|i)(?:\\s[^>]*)?>(.*?)</(?:em|i)>")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "*$t*"
+            wrapInlineMarkdown(m.groupValues[1], "*")
         }
         s = s.replace(Regex("(?is)<(?:s|del|strike)(?:\\s[^>]*)?>(.*?)</(?:s|del|strike)>")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "~~$t~~"
+            wrapInlineMarkdown(m.groupValues[1], "~~")
         }
         s = s.replace(Regex("(?is)<code\\b[^>]*>(.*?)</code>")) { m ->
             val t = m.groupValues[1].replace(Regex("<[^>]+>"), "").trim()
             if (t.isBlank()) "" else "`$t`"
         }
-        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*font-weight\s*:\s*(?:bold|[6-9]00)[^"']*["'][^>]*>(.*?)</span>""")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "**$t**"
-        }
-        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*font-style\s*:\s*italic[^"']*["'][^>]*>(.*?)</span>""")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "*$t*"
-        }
-        s = s.replace(Regex("""(?is)<span\b[^>]*style\s*=\s*["'][^"']*line-through[^"']*["'][^>]*>(.*?)</span>""")) { m ->
-            val t = m.groupValues[1].trim()
-            if (t.isBlank()) "" else "~~$t~~"
-        }
-
-        // 10.5. 印象笔记常见大字号视觉标题（如 <div style="font-size: 22px; ...">）转 Markdown 标题
         s = s.replace(
-            Regex("(?is)<(?:div|p)\\b[^>]*style\\s*=\\s*[\"'][^\"']*font-size\\s*:\\s*(2[0-9]|3[0-9]|4[0-9])(?:px|pt)[^\"']*[\"'][^>]*>(.*?)</(?:div|p)>"),
-        ) { m ->
-            val size = m.groupValues[1].toIntOrNull() ?: 20
-            val inner = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
-            if (inner.isBlank() || inner.length > 120 || inner.contains("\n")) {
-                m.value
-            } else {
-                val prefix = if (size >= 26) "# " else "## "
-                "\n\n$prefix$inner\n\n"
-            }
-        }
+            Regex("(?is)<span\\b[^>]*style\\s*=\\s*[\"'][^\"']*(?:font-weight\\s*:\\s*(?:bold|[6-9]00)|--en-bold\\s*:\\s*true)[^\"']*[\"'][^>]*>(.*?)</span>"),
+        ) { m -> wrapInlineMarkdown(m.groupValues[1], "**") }
+        s = s.replace(
+            Regex("(?is)<span\\b[^>]*style\\s*=\\s*[\"'][^\"']*(?:font-style\\s*:\\s*italic|--en-italic\\s*:\\s*true)[^\"']*[\"'][^>]*>(.*?)</span>"),
+        ) { m -> wrapInlineMarkdown(m.groupValues[1], "*") }
+        s = s.replace(
+            Regex("(?is)<span\\b[^>]*style\\s*=\\s*[\"'][^\"']*(?:line-through|--en-strikethrough\\s*:\\s*true)[^\"']*[\"'][^>]*>(.*?)</span>"),
+        ) { m -> wrapInlineMarkdown(m.groupValues[1], "~~") }
 
-        // 11. 段落与换行清理（保留空行分段，避免正文粘成一整段纯文本）
+        // 11. 段落与换行转换（每个 <div>/<p> 保留清晰分段，列表/引用行保持紧凑）
         s = s.replace(Regex("(?i)<(?:div|p)[^>]*>\\s*<br\\s*/?>\\s*</(?:div|p)>"), "\n\n")
             .replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("(?i)</p>"), "\n\n")
-            .replace(Regex("(?i)</div>"), "\n")
+            .replace(Regex("(?i)</(?:p|div)>"), "\n\n")
             .replace(Regex("<[^>]+>"), "")
         s = decodeHtmlEntities(s)
 
@@ -708,12 +810,38 @@ object YinxiangSyncService {
             s = s.replace(token, block)
         }
 
-        s = s.replace("\r\n", "\n")
-            .replace(Regex("[ \\t]+\n"), "\n")
-            .replace(Regex("\n{3,}"), "\n\n")
-            .trim()
+        // 收拢连续列表项/待办/引用之间的多余空行，保留普通段落之间的空行
+        val rawLines = s.replace("\r\n", "\n").lines()
+        val compact = StringBuilder()
+        var prevWasListOrQuote = false
+        var blankRun = 0
+        for (line in rawLines) {
+            val t = line.trimEnd()
+            val trimmedLine = t.trim()
+            if (trimmedLine.isEmpty()) {
+                blankRun += 1
+                continue
+            }
+            val isListOrQuote = trimmedLine.startsWith("- ") ||
+                trimmedLine.startsWith("* ") ||
+                trimmedLine.startsWith("> ") ||
+                Regex("^\\d+\\.\\s+").containsMatchIn(trimmedLine)
+            if (compact.isNotEmpty()) {
+                if (isListOrQuote && prevWasListOrQuote && blankRun <= 1) {
+                    compact.append('\n')
+                } else if (blankRun > 0) {
+                    compact.append("\n\n")
+                } else {
+                    compact.append('\n')
+                }
+            }
+            compact.append(t)
+            prevWasListOrQuote = isListOrQuote
+            blankRun = 0
+        }
+        s = compact.toString().replace(Regex("\n{3,}"), "\n\n").trim()
 
-        // 12. 若资源列表里仍有未被 <en-media> 引用的图片，追加到文末避免漏图
+        // 12. 仅当资源列表里仍有完全未被正文引用的图片时，追加到文末避免漏图
         val missingImgs = orderedResourceImages.filter { (_, ref) -> ref !in usedRefs && !s.contains(ref) }
         if (missingImgs.isNotEmpty()) {
             val tail = missingImgs.joinToString("\n\n") { (alt, ref) -> "![${alt.ifBlank { "图片" }}]($ref)" }
@@ -996,12 +1124,8 @@ object YinxiangSyncService {
                 .ifBlank { res.optString("resourceGuid") }
                 .trim()
 
-            val rawHash = dataObj?.optString("bodyHash").orEmpty()
-                .ifBlank { res.optString("bodyHash") }
-                .ifBlank { res.optString("hash") }
-                .ifBlank { res.optString("md5") }
-                .ifBlank { res.optString("dataHash") }
-            var normHash = normalizeResourceHash(rawHash)
+            val normHash = extractHashFromJson(dataObj, "bodyHash", "hash", "md5")
+                .ifBlank { extractHashFromJson(res, "bodyHash", "hash", "md5", "dataHash") }
 
             val rawB64 = dataObj?.optString("body").orEmpty()
                 .ifBlank { if (dataObj == null) res.optString("data") else "" }
@@ -1022,11 +1146,12 @@ object YinxiangSyncService {
                 .trim()
 
             var savedRef: String? = null
+            var actualMd5 = ""
             val decodedBytes = if (rawB64.isNotBlank()) decodeBase64Safe(rawB64) else null
             val extFromBytes = guessImageExtension(mime, fileName, decodedBytes)
 
             if (decodedBytes != null && decodedBytes.isNotEmpty() && extFromBytes != null) {
-                if (normHash.isBlank()) normHash = md5Hex(decodedBytes)
+                actualMd5 = md5Hex(decodedBytes)
                 savedRef = saveImageBytes(decodedBytes, extFromBytes)
             } else {
                 val candidateUrls = buildList {
@@ -1048,7 +1173,7 @@ object YinxiangSyncService {
                             bytes,
                         )
                         if (extFromDl != null) {
-                            if (normHash.isBlank()) normHash = md5Hex(bytes)
+                            actualMd5 = md5Hex(bytes)
                             savedRef = saveImageBytes(bytes, extFromDl) ?: u
                             break
                         }
@@ -1063,7 +1188,9 @@ object YinxiangSyncService {
             }
 
             if (!savedRef.isNullOrBlank()) {
+                // 0.41.4：同时注册元数据 bodyHash、实测字节 MD5 与资源 guid，确保 <en-media hash="..."/> 原位精确命中
                 if (normHash.isNotBlank()) hashToRef[normHash] = savedRef
+                if (actualMd5.isNotBlank()) hashToRef[actualMd5] = savedRef
                 if (guid.isNotBlank()) hashToRef[guid.lowercase()] = savedRef
                 orderedImages += (fileName.ifBlank { "图片" } to savedRef)
             }
@@ -1072,20 +1199,31 @@ object YinxiangSyncService {
     }
 
     internal fun selectRichestNoteContent(detail: JSONObject): String {
-        val candidates = listOf(
-            detail.optString("enml"),
-            detail.optString("contentEnml"),
-            detail.optString("contentHtml"),
-            detail.optString("htmlContent"),
-            detail.optString("rawContent"),
-            detail.optString("noteContent"),
-            detail.optString("content"),
-            detail.optString("body"),
-            detail.optString("contentText"),
-        ).map { it.trim() }.filter { it.isNotEmpty() }
+        val preferredKeys = listOf(
+            "enml", "enmlContent", "contentEnml", "contentXml", "xmlContent",
+            "contentHtml", "htmlContent", "noteHtml", "html", "richContent",
+            "rawContent", "originContent", "originalContent", "noteContent",
+            "markdown", "mdContent", "content", "body", "contentText",
+        )
+        val candidates = ArrayList<String>()
+        val seen = HashSet<String>()
+        for (k in preferredKeys) {
+            val v = detail.optString(k).trim()
+            if (v.isNotEmpty() && seen.add(v)) candidates += v
+        }
+        val keys = detail.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = detail.optString(k).trim()
+            if (v.length >= 8 && seen.add(v) && (v.contains("<") || v.contains("&lt;"))) {
+                candidates += v
+            }
+        }
         if (candidates.isEmpty()) return ""
-        val markupRegex = Regex("(?i)(?:<|&lt;)(?:en-note|en-media|en-todo|img|div|p|h[1-6]|ul|ol|table|pre|blockquote)\\b")
-        return candidates.firstOrNull { markupRegex.containsMatchIn(it) }
+        val enmlRegex = Regex("(?i)(?:<|&lt;)(?:en-note|en-media|en-todo)\\b")
+        val htmlRegex = Regex("(?i)(?:<|&lt;)(?:img|div|p|h[1-6]|ul|ol|table|pre|blockquote|strong|b|a)\\b")
+        return candidates.firstOrNull { enmlRegex.containsMatchIn(it) }
+            ?: candidates.firstOrNull { htmlRegex.containsMatchIn(it) }
             ?: candidates.first()
     }
 

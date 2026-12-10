@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -108,6 +109,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
 import com.davidzhu.wantnote.transfer.WebClipperService
 import com.davidzhu.wantnote.sync.EcosystemSyncTaskRecord
+import com.davidzhu.wantnote.data.NoteDeleteTaskManager
+import com.davidzhu.wantnote.data.NoteDeleteTaskState
 import com.davidzhu.wantnote.sync.EcosystemTaskManager
 import com.davidzhu.wantnote.sync.EcosystemTaskStatus
 import com.davidzhu.wantnote.transfer.WebClipperTaskQueue
@@ -245,6 +248,8 @@ fun WantNoteApp(
         ecosystemTasks.filter { it.status == EcosystemTaskStatus.RUNNING }
     }
     val lastEcosystemNotice by EcosystemTaskManager.lastFinishedNotice.collectAsStateWithLifecycle()
+    val deleteTaskState by NoteDeleteTaskManager.state.collectAsStateWithLifecycle()
+    var handledDeleteResultId by remember { mutableStateOf(0L) }
     var plusMenuOpen by remember { mutableStateOf(false) }
     var recorderDialogOpen by remember { mutableStateOf(false) }
     var clipperDialogOpen by remember { mutableStateOf(false) }
@@ -311,6 +316,15 @@ fun WantNoteApp(
         if (notice.eventId > 0L && notice.eventId != handledEcosystemNoticeId && notice.message.isNotBlank()) {
             handledEcosystemNoticeId = notice.eventId
             Toast.makeText(context, notice.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(deleteTaskState.lastResultId) {
+        val id = deleteTaskState.lastResultId
+        val msg = deleteTaskState.lastResultMessage
+        if (id > 0L && id != handledDeleteResultId && !msg.isNullOrBlank()) {
+            handledDeleteResultId = id
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -615,6 +629,13 @@ fun WantNoteApp(
                     },
                 )
             }
+            AnimatedVisibility(
+                visible = deleteTaskState.isRunning,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+            ) {
+                NoteDeleteGlobalProgressBanner(state = deleteTaskState)
+            }
         }
         }
     }
@@ -800,6 +821,65 @@ private fun EcosystemGlobalProgressBanner(
             progress = { active.progress.coerceIn(0.04f, 0.99f) },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+/**
+ * 0.41.4：笔记删除（单条/批量）全局悬浮进度 Toast（参考剪藏进度条样式，跨页面实时悬浮显示）。
+ */
+@Composable
+private fun NoteDeleteGlobalProgressBanner(state: NoteDeleteTaskState) {
+    val safeTotal = state.total.coerceAtLeast(1)
+    val pct = (state.current * 100 / safeTotal).coerceIn(0, 100)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                role = LiquidGlassSurfaceRole.CARD,
+                baseColor = MaterialTheme.colorScheme.surface,
+                elevationOverride = 10.dp,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = state.stageLabel.ifBlank { "正在后台删除笔记…" },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.total > 1) {
+                Text(
+                    text = "${state.current}/${state.total} · $pct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        if (state.total > 1) {
+            WantLinearProgressIndicator(
+                progress = { (state.current.toFloat() / safeTotal.toFloat()).coerceIn(0.04f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 

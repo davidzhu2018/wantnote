@@ -198,7 +198,6 @@ fun HomeScreen(
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showBatchDinoxDialog by remember { mutableStateOf(false) }
     var sendQueue by remember { mutableStateOf<SendQueueProgress?>(null) }
-    var deleteQueue by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
 
     val filtered = items
@@ -212,7 +211,7 @@ fun HomeScreen(
     }
 
     BackHandler(enabled = multiSelectMode) {
-        if (sendQueue == null && deleteQueue == null) {
+        if (sendQueue == null) {
             exitMultiSelect()
         }
     }
@@ -360,8 +359,8 @@ fun HomeScreen(
                 actions = {
                     if (multiSelectMode) {
                         WantTextButton(
-                            onClick = { if (sendQueue == null && deleteQueue == null) exitMultiSelect() },
-                            enabled = sendQueue == null && deleteQueue == null,
+                            onClick = { if (sendQueue == null) exitMultiSelect() },
+                            enabled = sendQueue == null,
                         ) {
                             Text("完成")
                         }
@@ -395,17 +394,17 @@ fun HomeScreen(
                     ) {
                         WantTextButton(
                             onClick = { vm.selectAll(filtered.map { it.note.id }) },
-                            enabled = sendQueue == null && deleteQueue == null,
+                            enabled = sendQueue == null,
                         ) { Text("全选") }
                         WantTextButton(
                             onClick = { vm.clearSelection() },
-                            enabled = sendQueue == null && deleteQueue == null,
+                            enabled = sendQueue == null,
                         ) { Text("取消全选") }
                         WantTextButton(
                             onClick = {
                                 vm.invertSelection(filtered.map { it.note.id })
                             },
-                            enabled = sendQueue == null && deleteQueue == null,
+                            enabled = sendQueue == null,
                         ) { Text("反选") }
                     }
                 } else {
@@ -531,43 +530,6 @@ fun HomeScreen(
                     }
                 }
 
-                // 0.41.2：多选批量删除实时进度横幅
-                deleteQueue?.let { (current, total) ->
-                    val safeTotal = total.coerceAtLeast(1)
-                    val pct = (current * 100 / safeTotal).coerceIn(0, 100)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "正在删除选中笔记（$current/$total）…",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        WantLinearProgressIndicator(
-                            progress = { (current.toFloat() / safeTotal.toFloat()).coerceIn(0.03f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
 
                 PullToRefreshBox(
                     isRefreshing = isPullRefreshing,
@@ -621,7 +583,7 @@ fun HomeScreen(
                             multiSelectMode = multiSelectMode,
                             selectedIds = selectedIds,
                             onToggleSelect = { id ->
-                                if (sendQueue == null && deleteQueue == null) {
+                                if (sendQueue == null) {
                                     vm.toggleSelect(id)
                                 }
                             },
@@ -632,7 +594,7 @@ fun HomeScreen(
 
             // 0.19.0：多选底部操作胶囊（置顶 / 星标 / 删除 / 设置卡片盒 / 设置标签 / 发送到flomo / 发送到Dinox）
             if (multiSelectMode) {
-                val hasSelection = selectedIds.isNotEmpty() && sendQueue == null && deleteQueue == null
+                val hasSelection = selectedIds.isNotEmpty() && sendQueue == null
                 val allPinned = selectedNotes.isNotEmpty() && selectedNotes.all { it.note.pinned }
                 val allStarred = selectedNotes.isNotEmpty() && selectedNotes.all { it.note.starred }
                 MultiSelectBottomCapsule(
@@ -1821,30 +1783,13 @@ fun HomeScreen(
             confirmButton = {
                 WantTextButton(
                     onClick = {
-                        if (targetIds.isEmpty() || deleteQueue != null) {
-                            showBatchDeleteDialog = false
-                            return@WantTextButton
-                        }
                         showBatchDeleteDialog = false
-                        deleteQueue = 0 to targetIds.size
-                        scope.launch {
-                            val (deletedCount, failedCount) = try {
-                                repository.deleteNotes(targetIds) { done, total ->
-                                    deleteQueue = done to total
-                                }
-                            } catch (e: Throwable) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
-                                0 to targetIds.size
-                            } finally {
-                                deleteQueue = null
-                            }
+                        if (targetIds.isNotEmpty()) {
                             exitMultiSelect()
-                            val msg = when {
-                                failedCount == 0 -> "已删除 $deletedCount 篇笔记"
-                                deletedCount == 0 -> "删除失败（共 $failedCount 篇），请重试"
-                                else -> "已删除 $deletedCount 篇笔记，另有 $failedCount 篇删除失败"
-                            }
-                            snackbar.showSnackbar(msg)
+                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
+                                repository = repository,
+                                noteIds = targetIds,
+                            )
                         }
                     },
                 ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -1910,11 +1855,13 @@ fun HomeScreen(
                 WantTextButton(
                     onClick = {
                         val id = target.note.id
+                        val title = SearchText.displayTitle(target.note)
                         deleteTarget = null
-                        scope.launch {
-                            val deleted = repository.deleteNote(id)
-                            snackbar.showSnackbar(if (deleted) "已删除笔记" else "笔记已不存在")
-                        }
+                        com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
+                            repository = repository,
+                            noteId = id,
+                            noteTitle = title,
+                        )
                     },
                 ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
             },

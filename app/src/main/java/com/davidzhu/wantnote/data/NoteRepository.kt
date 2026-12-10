@@ -5,6 +5,7 @@ import com.davidzhu.wantnote.transfer.MarkdownBlock
 import com.davidzhu.wantnote.transfer.MarkdownCodec
 import com.davidzhu.wantnote.transfer.MarkdownMigrator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -374,19 +375,15 @@ class NoteRepository(
         val total = uniqueIds.size
         if (total == 0) return@withContext 0 to 0
 
-        withContext(Dispatchers.Main.immediate) { onProgress(0, total) }
-        val allNotes = runCatching { notes.getAll() }.getOrDefault(emptyList())
-        val noteById = allNotes.associateBy { it.id }
-
-        // 仅在存在伴生标记的笔记中一次性建立 parentId -> companions 索引，避免 O(N²) 读盘
+        runCatching { onProgress(0, total) }
+        // 0.41.4：仅扫描伴生候选笔记，避免大库批量删除前全表加载 Notes 占用大量内存
+        val companionCandidates = runCatching { notes.getCompanionCandidates() }.getOrDefault(emptyList())
         val companionsByParent = HashMap<String, MutableList<Note>>()
         val idSet = uniqueIds.toHashSet()
-        for (n in allNotes) {
-            if (NoteTabCompanions.isCompanionMarkdown(n.body)) {
-                for (pid in idSet) {
-                    if (n.id != pid && NoteTabCompanions.isCompanionOf(n.body, pid)) {
-                        companionsByParent.getOrPut(pid) { mutableListOf() }.add(n)
-                    }
+        for (n in companionCandidates) {
+            for (pid in idSet) {
+                if (n.id != pid && NoteTabCompanions.isCompanionOf(n.body, pid)) {
+                    companionsByParent.getOrPut(pid) { mutableListOf() }.add(n)
                 }
             }
         }
@@ -398,11 +395,11 @@ class NoteRepository(
 
         // 0.41.3：按批次（每批 10 篇）提交数据库事务，大幅减少 Room Flow 频繁刷新与 UI 重组抖动，
         // 且所有 onProgress 回调统一切换至主线程执行，彻底避免后台线程写 Compose 状态导致闪退。
-        for (chunk in uniqueIds.chunked(10)) {
+        for (chunk in uniqueIds.chunked(15)) {
             val chunkNotes = ArrayList<Note>()
             val chunkTargets = LinkedHashMap<String, Note>()
             for (id in chunk) {
-                val existing = noteById[id] ?: runCatching { notes.getById(id) }.getOrNull()
+                val existing = runCatching { notes.getById(id) }.getOrNull()
                 if (existing != null) {
                     chunkNotes += existing
                     chunkTargets[existing.id] = existing
@@ -478,7 +475,10 @@ class NoteRepository(
 
             processedCount += chunk.size
             val doneSnapshot = processedCount.coerceAtMost(total)
-            withContext(Dispatchers.Main.immediate) { onProgress(doneSnapshot, total) }
+            runCatching { onProgress(doneSnapshot, total) }
+            if (processedCount < total) {
+                delay(16L)
+            }
         }
 
         if (mediaStorage != null && allCandidateMedia.isNotEmpty()) {
@@ -491,17 +491,14 @@ class NoteRepository(
      * 0.38.3：查找归属于指定原文 ID 的全部伴生 Tab MD 笔记（转录 / 总结 / 脑图）。
      */
     suspend fun findCompanionNotes(parentNoteId: String): List<Note> {
-        val allNotes = notes.getAll()
+        // 0.41.4：仅查询带伴生标记的候选笔记，避免删除单条笔记时全库逐篇读盘导致卡顿
+        val candidates = runCatching { notes.getCompanionCandidates() }.getOrDefault(emptyList())
+        if (candidates.isEmpty()) return emptyList()
         val matched = mutableListOf<Note>()
-        for (n in allNotes) {
+        for (n in candidates) {
             if (n.id == parentNoteId) continue
             if (NoteTabCompanions.isCompanionOf(n.body, parentNoteId)) {
                 matched += n
-            } else {
-                val md = runCatching { loadContent(n) }.getOrDefault("")
-                if (NoteTabCompanions.isCompanionOf(md, parentNoteId)) {
-                    matched += n
-                }
             }
         }
         return matched
