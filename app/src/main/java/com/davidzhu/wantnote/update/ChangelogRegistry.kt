@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.9",
+            date = "2026-12-09",
+            items = listOf(
+                "修复闪念贝壳手动单向拉取新增 0 的问题：升级笔记列表解析器，全面兼容 Markdown 表格/列表/32 位十六进制 ID、代码块围栏 JSON 及嵌套对象，并自动拉取完整正文",
+                "修复印象笔记手动单向拉取新增 0 的问题：完善 searchNotesByFilter 分页与按笔记本筛选多格式回退（notebookGuid / noteFilter / words），兼容多种返回数组与包裹字段",
+                "修复含图床图片的笔记发送到 WPS笔记后显示源码的问题：自动拆分 Markdown/HTML 图床图片并调用云端 MCP 专用 insert_image 接口真正渲染图片块，同时支持粗体/斜体/链接/列表与 codeblock 语义排版",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.8",
             date = "2026-12-09",
             items = listOf(

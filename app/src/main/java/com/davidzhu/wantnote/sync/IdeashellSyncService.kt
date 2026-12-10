@@ -487,13 +487,134 @@ object IdeashellSyncService {
     internal fun parseNotesFromToolText(rawText: String): List<IdeashellNoteItem> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val arr = extractJsonArray(trimmed, listOf("notes", "items", "data", "list", "results")) ?: return emptyList()
-        val out = ArrayList<IdeashellNoteItem>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            parseSingleNoteObject(obj)?.let { out += it }
+
+        val byId = LinkedHashMap<String, IdeashellNoteItem>()
+
+        fun addItem(item: IdeashellNoteItem) {
+            val existing = byId[item.noteId]
+            if (existing == null) {
+                byId[item.noteId] = item
+            } else {
+                byId[item.noteId] = existing.copy(
+                    title = existing.title.ifBlank { item.title },
+                    content = if (item.content.length > existing.content.length) item.content else existing.content,
+                    folderId = existing.folderId.ifBlank { item.folderId },
+                    tags = (existing.tags + item.tags).distinct(),
+                    updatedMs = maxOf(existing.updatedMs, item.updatedMs),
+                )
+            }
         }
-        return out
+
+        fun collectFromJson(node: Any?) {
+            when (node) {
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        collectFromJson(node.opt(i))
+                    }
+                }
+                is JSONObject -> {
+                    val hasNoteKeys = node.has("note_id") || node.has("noteId") ||
+                        ((node.has("id") || node.has("uuid") || node.has("_id")) &&
+                            (node.has("title") || node.has("content") || node.has("body") ||
+                                node.has("summary") || node.has("snippet") || node.has("text") ||
+                                node.has("markdown") || node.has("created_at") || node.has("updated_at")))
+                    if (hasNoteKeys) {
+                        parseSingleNoteObject(node)?.let(::addItem)
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = node.opt(k)
+                        if (v is JSONArray || v is JSONObject) {
+                            collectFromJson(v)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1. 尝试解析纯 JSON、Markdown 代码块内 JSON 或嵌套 JSON
+        val jsonCandidates = ArrayList<String>()
+        jsonCandidates += trimmed
+        val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+        fenceRegex.findAll(trimmed).forEach { m ->
+            m.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { jsonCandidates += it }
+        }
+        val firstBrace = trimmed.indexOf('{')
+        val lastBrace = trimmed.lastIndexOf('}')
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            jsonCandidates += trimmed.substring(firstBrace, lastBrace + 1)
+        }
+        val firstBracket = trimmed.indexOf('[')
+        val lastBracket = trimmed.lastIndexOf(']')
+        if (firstBracket >= 0 && lastBracket > firstBracket) {
+            jsonCandidates += trimmed.substring(firstBracket, lastBracket + 1)
+        }
+        for (cand in jsonCandidates.distinct()) {
+            val parsed: Any? = when {
+                cand.startsWith("[") -> runCatching { JSONArray(cand) }.getOrNull()
+                cand.startsWith("{") -> runCatching { JSONObject(cand) }.getOrNull()
+                else -> null
+            }
+            if (parsed != null) {
+                collectFromJson(parsed)
+                if (byId.isNotEmpty()) return byId.values.toList()
+            }
+        }
+
+        // 2. 兼容 Markdown 表格 / 列表 / 标题 + note_id 纯文本格式（闪念贝壳 ID 通常为 32 位十六进制或 UUID）
+        val idRegex = Regex("\\b([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\\b", RegexOption.IGNORE_CASE)
+        val kvIdRegex = Regex("(?:note_id|noteId|id)\\s*[:=]\\s*`?([a-zA-Z0-9_-]{8,})`?", RegexOption.IGNORE_CASE)
+        val kvTitleRegex = Regex("(?:title|标题)\\s*[:=：]\\s*([^|\\n]+)", RegexOption.IGNORE_CASE)
+
+        var pendingTitle = ""
+        trimmed.lines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty()) return@forEach
+
+            if (line.startsWith("|") && line.endsWith("|")) {
+                val cells = line.trim('|').split('|').map { it.trim().trim('`', '*') }
+                if (cells.all { it.matches(Regex("^[-: ]+$")) }) return@forEach
+                val idIdx = cells.indexOfFirst { idRegex.matches(it) }
+                if (idIdx >= 0) {
+                    val nid = cells[idIdx]
+                    val titleCell = cells.withIndex()
+                        .firstOrNull { (i, c) -> i != idIdx && c.isNotBlank() && !c.all { ch -> ch.isDigit() } }
+                        ?.value.orEmpty()
+                    addItem(IdeashellNoteItem(noteId = nid, title = titleCell, content = ""))
+                    return@forEach
+                }
+            }
+
+            val idMatch = kvIdRegex.find(line) ?: idRegex.find(line)
+            if (idMatch != null) {
+                val nid = idMatch.groupValues[1].trim()
+                val explicitTitle = kvTitleRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val beforeId = line.substring(0, idMatch.range.first)
+                    .replace(Regex("(?:note_id|noteId|id)\\s*[:=]?\\s*$", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("^\\d+[.)、]\\s*"), "")
+                    .replace(Regex("^[-*•#]+\\s*"), "")
+                    .trim()
+                    .trimEnd('(', '[', ':', '：', '-', '—', ',', '，', '|', '`', '*')
+                    .trim()
+                val chosenTitle = explicitTitle.ifBlank { beforeId }.ifBlank { pendingTitle }
+                addItem(IdeashellNoteItem(noteId = nid, title = chosenTitle, content = ""))
+                pendingTitle = ""
+            } else {
+                val explicitTitle = kvTitleRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val headerOrBullet = line
+                    .replace(Regex("^\\d+[.)、]\\s*"), "")
+                    .replace(Regex("^[-*•#]+\\s*"), "")
+                    .trim()
+                    .trim('*')
+                    .trim()
+                val candidate = explicitTitle.ifBlank { headerOrBullet }
+                if (candidate.isNotBlank() && candidate.length <= 120 && !candidate.startsWith("total", ignoreCase = true)) {
+                    pendingTitle = candidate
+                }
+            }
+        }
+        return byId.values.toList()
     }
 
     internal fun parseSingleNoteFromToolText(rawText: String, fallbackId: String = ""): IdeashellNoteItem? {
@@ -514,16 +635,22 @@ object IdeashellSyncService {
 
     private fun parseSingleNoteObject(obj: JSONObject, fallbackId: String = ""): IdeashellNoteItem? {
         val id = obj.optString("note_id")
+            .ifBlank { obj.optString("noteId") }
             .ifBlank { obj.optString("id") }
+            .ifBlank { obj.optString("uuid") }
+            .ifBlank { obj.optString("_id") }
             .ifBlank { fallbackId }
             .trim()
         if (id.isEmpty()) return null
-        val title = obj.optString("title").trim()
+        val title = obj.optString("title").ifBlank { obj.optString("name") }.trim()
         val content = obj.optString("content")
+            .ifBlank { obj.optString("markdown") }
             .ifBlank { obj.optString("body") }
+            .ifBlank { obj.optString("text") }
             .ifBlank { obj.optString("summary") }
+            .ifBlank { obj.optString("snippet") }
             .trim()
-        val folderId = obj.optString("folder_id").trim()
+        val folderId = obj.optString("folder_id").ifBlank { obj.optString("folderId") }.trim()
         val tags = mutableListOf<String>()
         obj.optJSONArray("tags")?.let { arr ->
             for (i in 0 until arr.length()) {

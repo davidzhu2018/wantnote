@@ -250,17 +250,44 @@ object YinxiangSyncService {
         val statusCode = root.optJSONObject("status")?.optInt("code", 0) ?: 0
         if (statusCode == 1107) return@runCatching emptyList()
         checkApiStatus(root, allowEmptyResult = true)
-        val data = root.optJSONObject("data") ?: root
-        val arr = data.optJSONArray("noteDetailList") ?: JSONArray()
+        val dataObj = root.optJSONObject("data") ?: root
+        val arr = dataObj.optJSONArray("noteDetailList")
+            ?: dataObj.optJSONArray("notes")
+            ?: dataObj.optJSONArray("noteList")
+            ?: dataObj.optJSONArray("items")
+            ?: dataObj.optJSONArray("list")
+            ?: dataObj.optJSONArray("dataList")
+            ?: dataObj.optJSONArray("records")
+            ?: root.optJSONArray("data")
+            ?: JSONArray()
         val out = ArrayList<YinxiangNoteItem>()
         for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val guid = item.optString("noteGuid").ifBlank { item.optString("guid") }.trim()
+            val rawItem = arr.optJSONObject(i) ?: continue
+            val item = rawItem.optJSONObject("note") ?: rawItem.optJSONObject("dataDetail") ?: rawItem
+            val guid = item.optString("noteGuid")
+                .ifBlank { item.optString("guid") }
+                .ifBlank { item.optString("id") }
+                .ifBlank { rawItem.optString("noteGuid") }
+                .ifBlank { rawItem.optString("guid") }
+                .trim()
             if (guid.isEmpty()) continue
-            val title = item.optString("noteTitle").ifBlank { item.optString("title") }.trim()
-            val content = cleanYinxiangContent(item.optString("content"))
-            val nbGuid = item.optString("notebookGuid").trim()
-            val nbName = item.optString("notebookName").trim()
+            val title = item.optString("noteTitle")
+                .ifBlank { item.optString("title") }
+                .ifBlank { item.optString("name") }
+                .trim()
+            val content = cleanYinxiangContent(
+                item.optString("content")
+                    .ifBlank { item.optString("body") }
+                    .ifBlank { item.optString("contentText") }
+                    .ifBlank { item.optString("summary") },
+            )
+            val nbGuid = item.optString("notebookGuid")
+                .ifBlank { item.optString("notebookId") }
+                .ifBlank { item.optString("bookGuid") }
+                .trim()
+            val nbName = item.optString("notebookName")
+                .ifBlank { item.optString("bookName") }
+                .trim()
             val tags = mutableListOf<String>()
             item.optJSONArray("tagList")?.let { tArr ->
                 for (j in 0 until tArr.length()) {
@@ -412,26 +439,73 @@ object YinxiangSyncService {
         }
     }
 
+    private fun buildDefaultResultSpec(): JSONObject = JSONObject()
+        .put("includeContent", true)
+        .put("includeResources", false)
+        .put("includeTags", true)
+        .put("includeResourceContent", false)
+
+    private suspend fun queryNotesWithPayload(token: String, basePayload: JSONObject): List<YinxiangNoteItem> {
+        val merged = LinkedHashMap<String, YinxiangNoteItem>()
+        val pageSize = 50
+        for (page in 0 until 10) {
+            val payload = JSONObject(basePayload.toString()).apply {
+                put("offset", page * pageSize)
+                put("maxNotes", pageSize)
+                put("resultSpec", buildDefaultResultSpec())
+            }
+            val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/searchNotesByFilter", payload)
+            val batch = parseSearchNotesResponse(raw).getOrThrow()
+            val before = merged.size
+            batch.forEach { merged[it.noteGuid] = it }
+            if (batch.size < pageSize || merged.size == before) break
+        }
+        return merged.values.toList()
+    }
+
     private suspend fun listRemoteNotes(
         token: String,
         notebookGuid: String,
         notebookName: String,
     ): List<YinxiangNoteItem> {
-        val payload = JSONObject().apply {
-            put(
-                "resultSpec",
-                JSONObject()
-                    .put("includeContent", true)
-                    .put("includeResources", false)
-                    .put("includeTags", true)
-                    .put("includeResourceContent", false),
-            )
+        val isAll = notebookGuid.isBlank() ||
+            notebookGuid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) ||
+            notebookGuid.equals("DEFAULT", ignoreCase = true) ||
+            notebookGuid.equals("__DEFAULT__", ignoreCase = true) ||
+            notebookGuid.equals("ALL", ignoreCase = true)
+
+        if (!isAll) {
+            // 1. 优先按 notebookGuid 直接向服务端筛选（兼容顶层参数、noteFilter 包裹、words 语法）
+            val scopedCandidates = buildList {
+                add(JSONObject().put("notebookGuid", notebookGuid))
+                add(JSONObject().put("noteFilter", JSONObject().put("notebookGuid", notebookGuid)))
+                add(JSONObject().put("filter", JSONObject().put("notebookGuid", notebookGuid)))
+                if (notebookName.isNotBlank()) {
+                    add(JSONObject().put("words", "notebook:\"$notebookName\""))
+                }
+            }
+            for (cand in scopedCandidates) {
+                val res = runCatching { queryNotesWithPayload(token, cand) }.getOrNull()
+                if (!res.isNullOrEmpty()) return res
+            }
         }
-        val raw = postRaw(token, "/third/ai-chat-note/grpc-api/search/searchNotesByFilter", payload)
-        val all = parseSearchNotesResponse(raw).getOrThrow()
-        if (notebookGuid.isBlank() || notebookGuid.equals(ALL_NOTEBOOKS_SENTINEL, ignoreCase = true) || notebookGuid.equals("DEFAULT", ignoreCase = true) || notebookGuid.equals("__DEFAULT__", ignoreCase = true) || notebookGuid.equals("ALL", ignoreCase = true)) {
-            return all
+
+        // 2. 全量拉取（兼容无筛选词、空字符串、通配符与 noteFilter 包裹）
+        val broadCandidates = listOf(
+            JSONObject(),
+            JSONObject().put("words", "*"),
+            JSONObject().put("words", ""),
+            JSONObject().put("noteFilter", JSONObject().put("words", "")),
+        )
+        var all: List<YinxiangNoteItem> = emptyList()
+        for (cand in broadCandidates) {
+            val res = runCatching { queryNotesWithPayload(token, cand) }.getOrNull()
+            if (!res.isNullOrEmpty()) {
+                all = res
+                break
+            }
         }
+        if (isAll) return all
         return all.filter { item ->
             item.notebookGuid == notebookGuid ||
                 (notebookName.isNotBlank() && item.notebookName.equals(notebookName, ignoreCase = true))

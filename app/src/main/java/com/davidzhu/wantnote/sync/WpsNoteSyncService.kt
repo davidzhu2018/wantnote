@@ -445,7 +445,7 @@ object WpsNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.40.8")
+                    put("version", "0.40.9")
                 })
             })
         }
@@ -532,27 +532,75 @@ object WpsNoteSyncService {
         .replace("&apos;", "'")
         .replace("&amp;", "&")
 
+    internal sealed class WpsContentSegment {
+        data class TextXml(val xml: String) : WpsContentSegment()
+        data class Image(val src: String, val alt: String = "") : WpsContentSegment()
+    }
+
+    private val MD_IMAGE_REGEX = Regex("""!\[([^\]
+]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
+    private val HTML_IMG_REGEX = Regex("""<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val HTML_ALT_REGEX = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+
     /**
-     * 将 Markdown 转为 WPS笔记语义 XML 块序列。
+     * 将单行 Markdown 行内格式（粗体、斜体、删除线、链接、行内代码）转为 WPS 语义 XML。
+     */
+    internal fun formatInlineMarkdownToWpsXml(raw: String): String {
+        val escaped = escapeXml(raw)
+        var res = escaped
+        // 链接 [text](https://...)
+        res = res.replace(Regex("""\[([^\]
+]+)\]\((https?://[^)\s]+)\)""")) { m ->
+            val label = m.groupValues[1]
+            val url = m.groupValues[2]
+            """<a href="$url">$label</a>"""
+        }
+        // 粗体 **text**
+        res = res.replace(Regex("""\*\*([^*
+]+?)\*\*""")) { m -> "<strong>${m.groupValues[1]}</strong>" }
+        // 删除线 ~~text~~
+        res = res.replace(Regex("""~~([^~
+]+?)~~""")) { m -> "<s>${m.groupValues[1]}</s>" }
+        // 斜体 *text*
+        res = res.replace(Regex("""(?<!\*)\*([^*
+]+?)\*(?!\*)""")) { m -> "<em>${m.groupValues[1]}</em>" }
+        // 行内代码 `code`
+        res = res.replace(Regex("""`([^`
+]+?)`""")) { m -> m.groupValues[1] }
+        return res
+    }
+
+    /**
+     * 将 Markdown 转为 WPS笔记语义 XML 块序列（纯文本块）。
      */
     internal fun markdownToWpsXml(markdown: String, extraTag: String? = null): String {
         val sb = StringBuilder()
         val lines = markdown.replace("\r\n", "\n").lines()
         var inCode = false
+        var codeLang = ""
         val codeBuf = ArrayList<String>()
 
         fun flushCode() {
             if (codeBuf.isNotEmpty()) {
-                sb.append("<pre><code>").append(escapeXml(codeBuf.joinToString("\n"))).append("</code></pre>")
+                val langAttr = if (codeLang.isNotBlank()) """ lang="${escapeXml(codeLang)}"""" else ""
+                sb.append("<codeblock").append(langAttr).append(">")
+                    .append(escapeXml(codeBuf.joinToString("\n")))
+                    .append("</codeblock>")
                 codeBuf.clear()
+                codeLang = ""
             }
         }
+
+        val orderedListRegex = Regex("""^\d+\.\s+(.+)$""")
+        val todoCheckedRegex = Regex("""^[-*]\s+\[[xX]\]\s+(.+)$""")
+        val todoUncheckedRegex = Regex("""^[-*]\s+\[\s\]\s+(.+)$""")
 
         for (rawLine in lines) {
             val trimmed = rawLine.trim()
             if (trimmed.startsWith("```")) {
                 if (!inCode) {
                     inCode = true
+                    codeLang = trimmed.removePrefix("```").trim()
                 } else {
                     inCode = false
                     flushCode()
@@ -563,16 +611,26 @@ object WpsNoteSyncService {
                 codeBuf += rawLine
                 continue
             }
+            val todoChecked = todoCheckedRegex.matchEntire(trimmed)
+            val todoUnchecked = todoUncheckedRegex.matchEntire(trimmed)
+            val ordered = orderedListRegex.matchEntire(trimmed)
             when {
                 trimmed.isEmpty() -> continue
-                trimmed.startsWith("### ") -> sb.append("<h3>").append(escapeXml(trimmed.removePrefix("### ").trim())).append("</h3>")
-                trimmed.startsWith("## ") -> sb.append("<h2>").append(escapeXml(trimmed.removePrefix("## ").trim())).append("</h2>")
-                trimmed.startsWith("# ") -> sb.append("<h1>").append(escapeXml(trimmed.removePrefix("# ").trim())).append("</h1>")
-                trimmed.startsWith("> ") -> sb.append("<blockquote><p>").append(escapeXml(trimmed.removePrefix("> ").trim())).append("</p></blockquote>")
+                trimmed.startsWith("###### ") -> sb.append("<h6>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("###### ").trim())).append("</h6>")
+                trimmed.startsWith("##### ") -> sb.append("<h5>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("##### ").trim())).append("</h5>")
+                trimmed.startsWith("#### ") -> sb.append("<h4>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("#### ").trim())).append("</h4>")
+                trimmed.startsWith("### ") -> sb.append("<h3>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("### ").trim())).append("</h3>")
+                trimmed.startsWith("## ") -> sb.append("<h2>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("## ").trim())).append("</h2>")
+                trimmed.startsWith("# ") -> sb.append("<h1>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("# ").trim())).append("</h1>")
+                trimmed.startsWith("> ") -> sb.append("<blockquote><p>").append(formatInlineMarkdownToWpsXml(trimmed.removePrefix("> ").trim())).append("</p></blockquote>")
                 trimmed == "---" || trimmed == "***" -> sb.append("<hr/>")
+                todoChecked != null -> sb.append("""<p listType="todo" checked="true">""").append(formatInlineMarkdownToWpsXml(todoChecked.groupValues[1].trim())).append("</p>")
+                todoUnchecked != null -> sb.append("""<p listType="todo" checked="false">""").append(formatInlineMarkdownToWpsXml(todoUnchecked.groupValues[1].trim())).append("</p>")
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
-                    sb.append("<p>• ").append(escapeXml(trimmed.substring(2).trim())).append("</p>")
-                else -> sb.append("<p>").append(escapeXml(rawLine.trimEnd())).append("</p>")
+                    sb.append("""<p listType="bullet">""").append(formatInlineMarkdownToWpsXml(trimmed.substring(2).trim())).append("</p>")
+                ordered != null ->
+                    sb.append("""<p listType="ordered">""").append(formatInlineMarkdownToWpsXml(ordered.groupValues[1].trim())).append("</p>")
+                else -> sb.append("<p>").append(formatInlineMarkdownToWpsXml(rawLine.trimEnd())).append("</p>")
             }
         }
         if (inCode) flushCode()
@@ -581,6 +639,91 @@ object WpsNoteSyncService {
             sb.append("<p><tag>#").append(escapeXml(cleanTag)).append("</tag></p>")
         }
         return sb.toString().ifBlank { "<p></p>" }
+    }
+
+    /**
+     * 0.40.9：将含图床图片（`![alt](https://...)` 或 `<img src="...">`）的 Markdown 拆分为有序的文本 XML 段与图片段，
+     * 便于通过 WPS 云端 MCP 专用 `insert_image` 接口真正渲染出图片块而非显示 Markdown 源码。
+     */
+    internal fun splitMarkdownIntoWpsSegments(markdown: String, extraTag: String? = null): List<WpsContentSegment> {
+        val segments = ArrayList<WpsContentSegment>()
+        val textLines = ArrayList<String>()
+        var inCode = false
+
+        fun flushText() {
+            if (textLines.isEmpty()) return
+            val joined = textLines.joinToString("\n").trim()
+            textLines.clear()
+            if (joined.isNotEmpty()) {
+                val xml = markdownToWpsXml(joined, extraTag = null)
+                if (xml.isNotBlank() && xml != "<p></p>") {
+                    segments += WpsContentSegment.TextXml(xml)
+                }
+            }
+        }
+
+        fun isSupportedImageSrc(url: String): Boolean {
+            val u = url.trim().lowercase()
+            return u.startsWith("https://") || u.startsWith("http://") || u.startsWith("data:image/")
+        }
+
+        val combinedImageRegex = Regex(
+            """(!\[([^\]
+]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\))|(<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        for (rawLine in markdown.replace("\r\n", "\n").lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("```")) {
+                inCode = !inCode
+                textLines += rawLine
+                continue
+            }
+            if (inCode) {
+                textLines += rawLine
+                continue
+            }
+            val matches = combinedImageRegex.findAll(rawLine).toList()
+            if (matches.isEmpty()) {
+                textLines += rawLine
+                continue
+            }
+            var cursor = 0
+            for (m in matches) {
+                val before = rawLine.substring(cursor, m.range.first).trim()
+                if (before.isNotEmpty()) {
+                    textLines += before
+                }
+                val mdSrc = m.groupValues.getOrNull(3).orEmpty().trim()
+                val mdAlt = m.groupValues.getOrNull(2).orEmpty().trim()
+                val htmlTag = m.groupValues.getOrNull(4).orEmpty()
+                val htmlSrc = m.groupValues.getOrNull(5).orEmpty().trim()
+                val src = if (mdSrc.isNotEmpty()) mdSrc else htmlSrc
+                val alt = if (mdSrc.isNotEmpty()) mdAlt else HTML_ALT_REGEX.find(htmlTag)?.groupValues?.getOrNull(1).orEmpty().trim()
+                if (isSupportedImageSrc(src)) {
+                    flushText()
+                    segments += WpsContentSegment.Image(src = src, alt = alt)
+                } else {
+                    textLines += m.value
+                }
+                cursor = m.range.last + 1
+            }
+            val after = rawLine.substring(cursor).trim()
+            if (after.isNotEmpty()) {
+                textLines += after
+            }
+        }
+        flushText()
+
+        val cleanTag = extraTag?.trim()?.trimStart('#')?.trim().orEmpty()
+        if (cleanTag.isNotBlank()) {
+            segments += WpsContentSegment.TextXml("<p><tag>#${escapeXml(cleanTag)}</tag></p>")
+        }
+        if (segments.isEmpty()) {
+            segments += WpsContentSegment.TextXml("<p></p>")
+        }
+        return segments
     }
 
     /**
@@ -597,6 +740,7 @@ object WpsNoteSyncService {
             .replace(Regex("<h[4-6][^>]*>(.*?)</h[4-6]>", RegexOption.DOT_MATCHES_ALL)) { "#### ${it.groupValues[1].trim()}\n\n" }
             .replace(Regex("<li[^>]*>(.*?)</li>", RegexOption.DOT_MATCHES_ALL)) { "- ${it.groupValues[1].trim()}\n" }
             .replace(Regex("<blockquote[^>]*>(.*?)</blockquote>", RegexOption.DOT_MATCHES_ALL)) { "> ${it.groupValues[1].trim()}\n\n" }
+            .replace(Regex("<codeblock[^>]*>(.*?)</codeblock>", RegexOption.DOT_MATCHES_ALL)) { "```\n${it.groupValues[1].trim()}\n```\n\n" }
             .replace(Regex("<pre[^>]*><code[^>]*>(.*?)</code></pre>", RegexOption.DOT_MATCHES_ALL)) { "```\n${it.groupValues[1].trim()}\n```\n\n" }
             .replace(Regex("<hr\\s*/?>"), "\n---\n\n")
             .replace(Regex("<br\\s*/?>"), "\n")
@@ -907,64 +1051,172 @@ object WpsNoteSyncService {
         return parts.filter { it.isNotBlank() }.joinToString("\n\n").trim()
     }
 
-    private fun writeContentToNote(
+    private fun fetchOutlineBlockIds(session: McpSessionContext, noteId: String): List<String> {
+        val outline = runCatching {
+            session.call(
+                "get_note_outline",
+                JSONObject().apply {
+                    put("note_id", noteId)
+                    put("include_preview", false)
+                },
+            )
+        }.getOrNull() ?: return emptyList()
+        val blocks = outline.optJSONArray("blocks") ?: return emptyList()
+        val ids = ArrayList<String>()
+        for (i in 0 until blocks.length()) {
+            val b = blocks.optJSONObject(i) ?: continue
+            val bid = b.optString("id").trim().ifBlank { b.optString("block_id").trim() }
+            if (bid.isNotBlank()) ids += bid
+        }
+        return ids
+    }
+
+    private fun extractLastBlockId(res: JSONObject?): String? {
+        if (res == null) return null
+        val direct = res.optString("last_block_id").trim()
+            .ifBlank { res.optString("block_id").trim() }
+            .ifBlank { res.optString("id").trim() }
+        if (direct.isNotBlank()) return direct
+        val inserted = res.optJSONArray("inserted_block_ids") ?: res.optJSONArray("block_ids")
+        if (inserted != null && inserted.length() > 0) {
+            return inserted.optString(inserted.length() - 1).trim().takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    private fun writeMarkdownToNote(
         session: McpSessionContext,
         noteId: String,
-        xmlContent: String,
+        markdown: String,
+        extraTag: String? = null,
     ) {
-        val outline = runCatching {
-            session.call("get_note_outline", JSONObject().apply { put("note_id", noteId) })
-        }.getOrNull()
-        val blocks = outline?.optJSONArray("blocks")
-        val blockIds = ArrayList<String>()
-        if (blocks != null) {
-            for (i in 0 until blocks.length()) {
-                val bid = blocks.optJSONObject(i)?.optString("id")?.trim()
-                    ?: blocks.optJSONObject(i)?.optString("block_id")?.trim()
-                    ?: ""
-                if (bid.isNotBlank()) blockIds += bid
+        val cleanTag = extraTag?.trim()?.trimStart('#')?.trim().orEmpty()
+        val canUseDedicatedTagTool = cleanTag.isNotBlank() &&
+            ("add_note_tags" in session.availableTools || "manage_note_tags" in session.availableTools)
+        val segments = splitMarkdownIntoWpsSegments(
+            markdown = markdown,
+            extraTag = if (canUseDedicatedTagTool) null else cleanTag.ifBlank { null },
+        )
+
+        val initialBlockIds = fetchOutlineBlockIds(session, noteId)
+        if (initialBlockIds.size > 1) {
+            runCatching {
+                session.call("edit_block", JSONObject().apply {
+                    put("note_id", noteId)
+                    put("op", "delete")
+                    put("block_ids", JSONArray(initialBlockIds.drop(1)))
+                })
             }
         }
-        if (blockIds.isNotEmpty()) {
-            val firstId = blockIds.first()
-            if (blockIds.size == 1) {
-                session.call("edit_block", JSONObject().apply {
-                    put("note_id", noteId)
-                    put("op", "replace")
-                    put("block_id", firstId)
-                    put("content", xmlContent)
-                })
-            } else if ("batch_edit" in session.availableTools || session.availableTools.isEmpty()) {
-                val ops = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("op", "delete")
-                        put("block_ids", JSONArray(blockIds.drop(1)))
+
+        val firstPlaceholderId = initialBlockIds.firstOrNull()
+        var anchorBlockId: String? = firstPlaceholderId
+        var firstSlotUsed = false
+
+        for (seg in segments) {
+            when (seg) {
+                is WpsContentSegment.TextXml -> {
+                    val res = if (!firstSlotUsed && anchorBlockId != null) {
+                        firstSlotUsed = true
+                        session.call("edit_block", JSONObject().apply {
+                            put("note_id", noteId)
+                            put("op", "replace")
+                            put("block_id", anchorBlockId)
+                            put("content", seg.xml)
+                        })
+                    } else if (anchorBlockId != null) {
+                        session.call("edit_block", JSONObject().apply {
+                            put("note_id", noteId)
+                            put("op", "insert")
+                            put("anchor_id", anchorBlockId)
+                            put("position", "after")
+                            put("content", seg.xml)
+                        })
+                    } else {
+                        firstSlotUsed = true
+                        session.call("edit_block", JSONObject().apply {
+                            put("note_id", noteId)
+                            put("op", "insert")
+                            put("position", "end")
+                            put("content", seg.xml)
+                        })
+                    }
+                    anchorBlockId = extractLastBlockId(res)
+                        ?: fetchOutlineBlockIds(session, noteId).lastOrNull()
+                        ?: anchorBlockId
+                }
+                is WpsContentSegment.Image -> {
+                    val currentAnchor = anchorBlockId ?: fetchOutlineBlockIds(session, noteId).lastOrNull()
+                    val canInsertImg = "insert_image" in session.availableTools || session.availableTools.isEmpty()
+                    val imgRes = if (canInsertImg && currentAnchor != null) {
+                        runCatching {
+                            session.call("insert_image", JSONObject().apply {
+                                put("note_id", noteId)
+                                put("anchor_id", currentAnchor)
+                                put("position", "after")
+                                put("src", seg.src)
+                                if (seg.alt.isNotBlank()) put("alt", seg.alt)
+                            })
+                        }.getOrNull()
+                    } else null
+
+                    if (imgRes != null) {
+                        anchorBlockId = extractLastBlockId(imgRes)
+                            ?: fetchOutlineBlockIds(session, noteId).lastOrNull()
+                            ?: currentAnchor
+                        if (!firstSlotUsed && firstPlaceholderId != null && firstPlaceholderId != anchorBlockId) {
+                            firstSlotUsed = true
+                            runCatching {
+                                session.call("edit_block", JSONObject().apply {
+                                    put("note_id", noteId)
+                                    put("op", "delete")
+                                    put("block_ids", JSONArray().put(firstPlaceholderId))
+                                })
+                            }
+                        }
+                    } else {
+                        // 若该图床地址无法被云端拉取，降级为可点击链接而非裸 Markdown 源码
+                        val label = seg.alt.ifBlank { "图片链接" }
+                        val fallbackXml = """<p><a href="${escapeXml(seg.src)}">[图片] ${escapeXml(label)}</a></p>"""
+                        val fallbackRes = if (!firstSlotUsed && currentAnchor != null) {
+                            firstSlotUsed = true
+                            session.call("edit_block", JSONObject().apply {
+                                put("note_id", noteId)
+                                put("op", "replace")
+                                put("block_id", currentAnchor)
+                                put("content", fallbackXml)
+                            })
+                        } else if (currentAnchor != null) {
+                            session.call("edit_block", JSONObject().apply {
+                                put("note_id", noteId)
+                                put("op", "insert")
+                                put("anchor_id", currentAnchor)
+                                put("position", "after")
+                                put("content", fallbackXml)
+                            })
+                        } else null
+                        anchorBlockId = extractLastBlockId(fallbackRes)
+                            ?: fetchOutlineBlockIds(session, noteId).lastOrNull()
+                            ?: currentAnchor
+                    }
+                }
+            }
+        }
+
+        if (canUseDedicatedTagTool) {
+            runCatching {
+                if ("add_note_tags" in session.availableTools) {
+                    session.call("add_note_tags", JSONObject().apply {
+                        put("note_id", noteId)
+                        put("tag_names", JSONArray().put(cleanTag))
                     })
-                    put(JSONObject().apply {
-                        put("op", "replace")
-                        put("block_id", firstId)
-                        put("content", xmlContent)
+                } else {
+                    session.call("manage_note_tags", JSONObject().apply {
+                        put("note_id", noteId)
+                        put("add", JSONArray().put(cleanTag))
                     })
                 }
-                session.call("batch_edit", JSONObject().apply {
-                    put("note_id", noteId)
-                    put("operations", ops)
-                })
-            } else {
-                session.call("edit_block", JSONObject().apply {
-                    put("note_id", noteId)
-                    put("op", "replace")
-                    put("block_id", firstId)
-                    put("content", xmlContent)
-                })
             }
-        } else {
-            session.call("edit_block", JSONObject().apply {
-                put("note_id", noteId)
-                put("op", "insert")
-                put("position", "end")
-                put("content", xmlContent)
-            })
         }
         runCatching {
             if ("sync_note" in session.availableTools) {
@@ -1119,10 +1371,7 @@ object WpsNoteSyncService {
                         val title = note.title.trim().ifBlank { "想记笔记" }
                         val lHash = contentHash(title, localMd)
                         val existingMap = byLocal[note.id]
-                        val xmlContent = markdownToWpsXml(
-                            markdown = localMd,
-                            extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null,
-                        )
+                        val extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null
 
                         if (existingMap != null) {
                             if (lHash == existingMap.contentHash) {
@@ -1136,7 +1385,7 @@ object WpsNoteSyncService {
                                         put("title", title)
                                     })
                                 }
-                                writeContentToNote(session, existingMap.remoteId, xmlContent)
+                                writeMarkdownToNote(session, existingMap.remoteId, localMd, extraTag)
                             }.isSuccess
                             if (updatedOk) {
                                 val newMap = existingMap.copy(
@@ -1158,7 +1407,7 @@ object WpsNoteSyncService {
                         val newRemoteId = createdRes.optString("note_id").trim()
                             .ifBlank { createdRes.optString("id").trim() }
                         if (newRemoteId.isNotBlank()) {
-                            writeContentToNote(session, newRemoteId, xmlContent)
+                            writeMarkdownToNote(session, newRemoteId, localMd, extraTag)
                             val newMap = ExternalNoteMapping(
                                 localNoteId = note.id,
                                 remoteId = newRemoteId,
@@ -1218,10 +1467,7 @@ object WpsNoteSyncService {
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → WPS笔记」完成云端 MCP 配置" }
             val spaceKey = normalizeSpaceKey(targetTagOrAll)
             val title = note.title.trim().ifBlank { "想记笔记" }
-            val xmlContent = markdownToWpsXml(
-                markdown = bodyMarkdown,
-                extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null,
-            )
+            val extraTag = if (spaceKey != ALL_NOTES_SENTINEL) spaceKey else null
             var createdId = ""
             withMcpSession(cfg.resolvedEndpoint(), cfg.apiKey) { session ->
                 val createdRes = session.call("create_note", JSONObject().apply {
@@ -1230,7 +1476,7 @@ object WpsNoteSyncService {
                 createdId = createdRes.optString("note_id").trim()
                     .ifBlank { createdRes.optString("id").trim() }
                 require(createdId.isNotBlank()) { "WPS笔记未返回有效的 note_id" }
-                writeContentToNote(session, createdId, xmlContent)
+                writeMarkdownToNote(session, createdId, bodyMarkdown, extraTag)
             }
             createdId
         }

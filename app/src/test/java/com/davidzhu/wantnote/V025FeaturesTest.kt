@@ -1231,4 +1231,49 @@ class V025FeaturesTest {
         )
         assertNull(trashed)
     }
+
+    @Test
+    fun v0409_wpsImageSegmentsIdeashellAndYinxiangPullParsing() {
+        // 1. WPS笔记含图床图片拆分：正文段 + Image 段 + 后文段，代码块内图片语法保持原样
+        val md = """
+            # 测试标题
+            这是一段**加粗**文字，带[链接](https://example.com)
+            ![封面图](https://img.example.com/a.png)
+            后文说明
+            <img src="https://img.example.com/b.jpg" alt="附图" />
+            ```markdown
+            ![代码块内不拆](https://img.example.com/ignore.png)
+            ```
+        """.trimIndent()
+        val segs = com.davidzhu.wantnote.sync.WpsNoteSyncService.splitMarkdownIntoWpsSegments(md)
+        val imgSegs = segs.filterIsInstance<com.davidzhu.wantnote.sync.WpsNoteSyncService.WpsContentSegment.Image>()
+        assertEquals(2, imgSegs.size)
+        assertEquals("https://img.example.com/a.png", imgSegs[0].src)
+        assertEquals("封面图", imgSegs[0].alt)
+        assertEquals("https://img.example.com/b.jpg", imgSegs[1].src)
+        assertEquals("附图", imgSegs[1].alt)
+        val firstText = segs.filterIsInstance<com.davidzhu.wantnote.sync.WpsNoteSyncService.WpsContentSegment.TextXml>().first().xml
+        assertTrue(firstText.contains("<strong>加粗</strong>"))
+        assertTrue(firstText.contains("""<a href="https://example.com">链接</a>"""))
+
+        // 2. 闪念贝壳 Markdown 表格 / 列表 / 32位十六进制 ID 笔记解析
+        val ideashellMd = """
+            | 标题 | note_id |
+            | --- | --- |
+            | 晨间灵感 | a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4 |
+            - 读书摘录 (note_id: 11223344556677889900aabbccddeeff)
+        """.trimIndent()
+        val isNotes = com.davidzhu.wantnote.sync.IdeashellSyncService.parseNotesFromToolText(ideashellMd)
+        assertEquals(2, isNotes.size)
+        assertEquals("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", isNotes[0].noteId)
+        assertEquals("晨间灵感", isNotes[0].title)
+        assertEquals("11223344556677889900aabbccddeeff", isNotes[1].noteId)
+
+        // 3. 印象笔记多字段返回解析（notes / wrapped note）
+        val yxRaw = """{"status":{"code":0},"data":{"notes":[{"note":{"guid":"g99","title":"复盘","content":"正文内容","notebookGuid":"nb1"}}]}}"""
+        val yxNotes = com.davidzhu.wantnote.sync.YinxiangSyncService.parseSearchNotesResponse(yxRaw).getOrThrow()
+        assertEquals(1, yxNotes.size)
+        assertEquals("g99", yxNotes[0].noteGuid)
+        assertEquals("复盘", yxNotes[0].title)
+    }
 }
