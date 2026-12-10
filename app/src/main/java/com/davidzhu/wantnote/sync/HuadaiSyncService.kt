@@ -348,9 +348,15 @@ object HuadaiSyncService {
                     }
                 }
                 is JSONObject -> {
-                    val img = insertVal.optString("image").trim()
-                    if (img.isNotBlank()) {
-                        curLine.append("\n\n![图片]($img)\n\n")
+                    val imgUrl = extractUrlFromAny(insertVal.opt("image"))
+                        ?: extractUrlFromAny(insertVal.opt("img"))
+                        ?: extractUrlFromAny(insertVal.opt("picture"))
+                        ?: extractUrlFromAny(insertVal.opt("photo"))
+                        ?: extractUrlFromAny(insertVal.opt("file"))
+                        ?: extractUrlFromAny(insertVal.opt("attachment"))
+                        ?: extractUrlFromAny(insertVal.opt("media"))
+                    if (!imgUrl.isNullOrBlank()) {
+                        curLine.append("\n\n![图片]($imgUrl)\n\n")
                     }
                 }
             }
@@ -469,6 +475,84 @@ object HuadaiSyncService {
         return runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrDefault(0L)
     }
 
+    private fun extractUrlFromAny(raw: Any?): String? {
+        if (raw == null || raw == JSONObject.NULL) return null
+        when (raw) {
+            is String -> {
+                val s = raw.trim()
+                if (s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)) {
+                    return s
+                }
+                if (s.startsWith("//")) return "https:$s"
+            }
+            is JSONObject -> {
+                val mime = raw.optString("mime").ifBlank { raw.optString("content_type") }.lowercase()
+                val typeStr = raw.optString("type").lowercase()
+                val isNonImage = mime.startsWith("audio/") || mime.startsWith("video/") ||
+                    typeStr in setOf("audio", "voice", "video", "pdf", "doc", "docx")
+                if (isNonImage) return null
+                val urlKeys = listOf(
+                    "url", "src", "image_url", "img_url", "imageUrl", "imgUrl",
+                    "oss_url", "ossUrl", "cdn_url", "cdnUrl", "origin_url", "original_url",
+                    "file_url", "fileUrl", "download_url", "downloadUrl", "pic_url", "picUrl",
+                    "thumb_url", "thumbnail", "path", "link",
+                )
+                for (k in urlKeys) {
+                    val v = raw.optString(k).trim()
+                    if (v.startsWith("http://", ignoreCase = true) || v.startsWith("https://", ignoreCase = true)) {
+                        return v
+                    }
+                    if (v.startsWith("//")) return "https:$v"
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun extractStructuredImageUrls(o: JSONObject, obj: JSONObject): List<String> {
+        val urls = LinkedHashSet<String>()
+        fun collectFrom(source: JSONObject) {
+            val singleKeys = listOf(
+                "image", "image_url", "img_url", "imageUrl", "imgUrl",
+                "cover", "cover_url", "coverUrl", "pic_url", "picUrl",
+                "oss_url", "ossUrl", "file_url", "fileUrl",
+            )
+            for (k in singleKeys) {
+                extractUrlFromAny(source.opt(k))?.let { urls += it }
+            }
+            val arrayKeys = listOf(
+                "images", "imgs", "image_list", "img_list", "imageList", "imgList",
+                "image_urls", "img_urls", "imageUrls", "imgUrls",
+                "files", "file_list", "fileList", "attachments", "attachment_list", "attachmentList",
+                "media", "media_list", "resources", "pictures", "photos",
+            )
+            for (k in arrayKeys) {
+                val rawVal = source.opt(k)
+                val arr: JSONArray? = when (rawVal) {
+                    is JSONArray -> rawVal
+                    is String -> if (rawVal.trim().startsWith("[")) runCatching { JSONArray(rawVal.trim()) }.getOrNull() else null
+                    else -> null
+                }
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        extractUrlFromAny(arr.opt(i))?.let { urls += it }
+                    }
+                }
+            }
+            val childKeys = listOf("children", "blocks", "sub_blocks", "subBlocks")
+            for (ck in childKeys) {
+                val cArr = source.optJSONArray(ck) ?: continue
+                for (i in 0 until cArr.length()) {
+                    val child = cArr.optJSONObject(i) ?: continue
+                    collectFrom(child)
+                }
+            }
+        }
+        collectFrom(obj)
+        if (o !== obj) collectFrom(o)
+        return urls.toList()
+    }
+
     internal fun parseNoteItem(o: JSONObject, fallbackFolderId: String = "0"): HuadaiNoteItem? {
         val obj = o.optJSONObject("block") ?: o.optJSONObject("note") ?: o
         val uid = obj.optString("unique_id")
@@ -477,12 +561,25 @@ object HuadaiSyncService {
             .ifBlank { obj.optString("id") }
             .trim()
         if (uid.isBlank()) return null
-        val content = quillDeltaOrTextToMarkdown(
+        val baseContent = quillDeltaOrTextToMarkdown(
             obj.opt("content")
                 ?: obj.opt("markdown")
                 ?: obj.opt("text")
                 ?: obj.opt("body"),
         )
+        val extraImages = extractStructuredImageUrls(o, obj)
+            .filter { url -> !baseContent.contains(url) }
+        val content = if (extraImages.isEmpty()) {
+            baseContent
+        } else {
+            buildString {
+                if (baseContent.isNotBlank()) {
+                    append(baseContent.trimEnd())
+                    append("\n\n")
+                }
+                append(extraImages.joinToString("\n\n") { "![图片]($it)" })
+            }.trim()
+        }
         val rawTitle = obj.optString("title").ifBlank { obj.optString("name") }.trim()
         val title = rawTitle.ifBlank {
             content.lineSequence()
@@ -643,6 +740,7 @@ object HuadaiSyncService {
     ): JSONObject {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
         val cleanBody = bodyMarkdown.trim().ifBlank { cleanTitle }
+        val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
@@ -651,6 +749,10 @@ object HuadaiSyncService {
             put("is_collect", 0)
             put("is_todo", 0)
             put("status", 1)
+            if (imageUrls.isNotEmpty()) {
+                put("images", JSONArray(imageUrls))
+                put("img_urls", JSONArray(imageUrls))
+            }
             val fidNum = folderId?.trim()?.toLongOrNull()
             if (fidNum != null && fidNum >= 0L) {
                 put("folder_id", fidNum)
@@ -681,10 +783,15 @@ object HuadaiSyncService {
         }
 
         if (!existingUniqueId.isNullOrBlank()) {
+            val imageUrls = SyncImageResolver.extractRemoteImageUrls(finalBody)
             val updatePayload = JSONObject().apply {
                 put("unique_id", existingUniqueId)
                 put("type", 1)
                 put("content", finalBody)
+                if (imageUrls.isNotEmpty()) {
+                    put("images", JSONArray(imageUrls))
+                    put("img_urls", JSONArray(imageUrls))
+                }
             }
             postJson(origin, apiKey, "/block/update-block", updatePayload)
             return existingUniqueId
@@ -783,11 +890,22 @@ object HuadaiSyncService {
                         return@forEachIndexed
                     }
 
-                    val body = item.content.trim()
-                    if (item.title.isBlank() && body.isBlank()) {
+                    val rawBody = item.content.trim()
+                    if (item.title.isBlank() && rawBody.isBlank()) {
                         skipped += 1
                         return@forEachIndexed
                     }
+                    val body = SyncImageResolver.localizeRemoteImages(
+                        context = context,
+                        markdown = rawBody,
+                        httpClient = httpClient,
+                        extraHeaders = mapOf(
+                            "Referer" to "https://ihuadai.cn/",
+                            "Origin" to "https://ihuadai.cn",
+                        ),
+                        authHostHint = "ihuadai.cn",
+                        bearerToken = cleanApiKey(cfg.apiKey),
+                    )
                     val rHash = contentHash(item.title, body)
 
                     if (existing != null && existingLocalNote != null) {
@@ -920,13 +1038,14 @@ object HuadaiSyncService {
                         }
                     }
 
+                    val (pushMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
                     val tags = repository.getTagsForNote(localNote.id).map { it.path }
                     val remoteId = uploadOrUpdateRemoteNote(
                         origin = origin,
                         apiKey = cfg.apiKey,
                         existingUniqueId = existing?.remoteId,
                         title = title,
-                        bodyMarkdown = md,
+                        bodyMarkdown = pushMd,
                         tags = tags,
                         spaceKey = spaceKey,
                     )
@@ -986,12 +1105,16 @@ object HuadaiSyncService {
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 话袋」中配置 API Key" }
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = bodyMarkdown.ifBlank { note.body }.trim()
+            val (pushMd, _, unresolvedLocal) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
+            if (unresolvedLocal > 0) {
+                error("该笔记包含 $unresolvedLocal 张本地图片，话袋无法直接加载本地图片路径。请先在「设置 → 内容管理 → 图床设置」配置并启用图床后再发送。")
+            }
             uploadOrUpdateRemoteNote(
                 origin = cfg.resolvedOrigin(),
                 apiKey = cfg.apiKey,
                 existingUniqueId = null,
                 title = title,
-                bodyMarkdown = md,
+                bodyMarkdown = pushMd,
                 tags = tags,
                 spaceKey = targetFolderId,
             )

@@ -592,7 +592,7 @@ fun HomeScreen(
                 }
             }
 
-            // 0.19.0：多选底部操作胶囊（置顶 / 星标 / 删除 / 设置卡片盒 / 设置标签 / 发送到flomo / 发送到Dinox）
+            // 0.41.8：多选底部操作胶囊（置顶 / 星标 / 设置卡片盒 / 设置标签 / 删除 / 取消）
             if (multiSelectMode) {
                 val hasSelection = selectedIds.isNotEmpty() && sendQueue == null
                 val allPinned = selectedNotes.isNotEmpty() && selectedNotes.all { it.note.pinned }
@@ -626,8 +626,6 @@ fun HomeScreen(
                     onDelete = { showBatchDeleteDialog = true },
                     onSetBox = { showBatchBoxDialog = true },
                     onSetTags = { showBatchTagDialog = true },
-                    onSendFlomo = { runBatchSendFlomo(selectedNotes) },
-                    onSendDinox = { showBatchDinoxDialog = true },
                     onCancel = { exitMultiSelect() },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1984,8 +1982,6 @@ private fun MultiSelectBottomCapsule(
     onDelete: () -> Unit,
     onSetBox: () -> Unit,
     onSetTags: () -> Unit,
-    onSendFlomo: () -> Unit,
-    onSendDinox: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2027,18 +2023,6 @@ private fun MultiSelectBottomCapsule(
             label = "设置标签",
             enabled = enabled,
             onClick = onSetTags,
-        )
-        CapsuleActionItem(
-            icon = Icons.Outlined.Send,
-            label = "发送到flomo",
-            enabled = enabled,
-            onClick = onSendFlomo,
-        )
-        CapsuleActionItem(
-            icon = Icons.Outlined.Send,
-            label = "发送到Dinox",
-            enabled = enabled,
-            onClick = onSendDinox,
         )
         CapsuleActionItem(
             icon = Icons.Outlined.DeleteOutline,

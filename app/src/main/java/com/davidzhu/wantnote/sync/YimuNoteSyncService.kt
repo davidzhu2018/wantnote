@@ -603,16 +603,143 @@ object YimuNoteSyncService {
     }
 
     private fun extractArrayFromPayload(payload: JSONObject, vararg keys: String): JSONArray? {
-        for (k in keys) {
-            payload.optJSONArray(k)?.let { return it }
-        }
-        payload.optJSONObject("data")?.let { dataObj ->
+        fun search(obj: JSONObject, depth: Int): JSONArray? {
             for (k in keys) {
-                dataObj.optJSONArray(k)?.let { return it }
+                obj.optJSONArray(k)?.let { return it }
+            }
+            if (depth <= 0) return null
+            val containerKeys = listOf("data", "result", "payload", "response", "content")
+            for (ck in containerKeys) {
+                obj.optJSONArray(ck)?.let { return it }
+                obj.optJSONObject(ck)?.let { nested ->
+                    search(nested, depth - 1)?.let { return it }
+                }
+            }
+            val itKeys = obj.keys()
+            while (itKeys.hasNext()) {
+                val key = itKeys.next()
+                if (key in containerKeys || key == "rawText") continue
+                val childArr = obj.optJSONArray(key)
+                if (childArr != null && childArr.length() > 0 && childArr.optJSONObject(0) != null) {
+                    return childArr
+                }
+                val childObj = obj.optJSONObject(key)
+                if (childObj != null) {
+                    search(childObj, depth - 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(payload, 3)
+    }
+
+    /**
+     * 0.41.8：兼容一木笔记 MCP 工具返回 Markdown/纯文本列表（存入 `rawText`）的情况，解析笔记 ID、标题与摘要。
+     */
+    internal fun parseNoteSummariesFromRawText(rawText: String): List<YimuNoteSummary> {
+        val trimmed = rawText.trim()
+        if (trimmed.isBlank()) return emptyList()
+
+        // 1. 尝试提取内嵌 JSON 数组或对象（例如被 ```json ... ``` 或说明文字包裹）
+        val arrStart = trimmed.indexOf('[')
+        val arrEnd = trimmed.lastIndexOf(']')
+        if (arrStart >= 0 && arrEnd > arrStart) {
+            val parsedArr = runCatching { JSONArray(trimmed.substring(arrStart, arrEnd + 1)) }.getOrNull()
+            if (parsedArr != null && parsedArr.length() > 0) {
+                val out = ArrayList<YimuNoteSummary>()
+                for (i in 0 until parsedArr.length()) {
+                    parsedArr.optJSONObject(i)?.let { parseNoteSummary(it) }?.let { out += it }
+                }
+                if (out.isNotEmpty()) return out.distinctBy { it.id }
             }
         }
-        payload.optJSONArray("data")?.let { return it }
-        return null
+        val objStart = trimmed.indexOf('{')
+        val objEnd = trimmed.lastIndexOf('}')
+        if (objStart >= 0 && objEnd > objStart) {
+            val parsedObj = runCatching { JSONObject(trimmed.substring(objStart, objEnd + 1)) }.getOrNull()
+            if (parsedObj != null) {
+                val arr = extractArrayFromPayload(parsedObj, "notes", "memos", "items", "list", "records", "results")
+                if (arr != null) {
+                    val out = ArrayList<YimuNoteSummary>()
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { parseNoteSummary(it) }?.let { out += it }
+                    }
+                    if (out.isNotEmpty()) return out.distinctBy { it.id }
+                }
+                parseNoteSummary(parsedObj)?.let { return listOf(it) }
+            }
+        }
+
+        // 2. 解析 Markdown / 文本格式列表（如 `- [ID: xxx] 标题`、`noteId: xxx`、`**标题** (id: xxx)` 或表格行）
+        val idRegex = Regex(
+            """(?i)(?:note_?id|(?<![a-z0-9_])id)\s*[:=：]\s*`?([A-Za-z0-9_\-]{4,64})`?""",
+        )
+        val tagRegex = Regex("""#([^\s#，,。；;]+)""")
+        val collected = LinkedHashMap<String, YimuNoteSummary>()
+
+        // 优先按分段块解析（支持多行条目的标题+ID+正文）
+        val blocks = trimmed.split(Regex("""(?:\r?\n\s*---+\s*\r?\n|\r?\n(?=#{1,4}\s)|\r?\n(?=\d+\.\s)|\r?\n(?=-\s+\*\*|\*\s+\*\*))"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        fun parseSingleSegment(seg: String) {
+            val m = idRegex.find(seg) ?: return
+            val id = m.groupValues[1].trim()
+            if (id.isBlank()) return
+            val lines = seg.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val trimChars = charArrayOf(' ', '|', '-', ':', '：', '`')
+            val withoutIdFirstLine = lines.firstOrNull().orEmpty()
+                .replace(idRegex, "")
+                .replace(Regex("""^\d+\.\s*"""), "")
+                .replace(Regex("""^[-*+]\s*"""), "")
+                .replace(Regex("""^#+\s*"""), "")
+                .replace(Regex("""[\(\[（【]\s*[\)\]）】]"""), "")
+                .replace("**", "")
+                .trim(*trimChars)
+            val titleFromField = Regex("""(?i)(?:title|标题)\s*[:=：]\s*(.+)""")
+                .find(seg)?.groupValues?.get(1)?.trim().orEmpty()
+            val title = titleFromField.ifBlank { withoutIdFirstLine }.ifBlank { "一木笔记" }.take(60)
+            val tags = tagRegex.findAll(seg).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct().toList()
+            val idOnlyTrimChars = charArrayOf(' ', '|', '-', ':', '：', '(', ')', '（', '）', '`')
+            val bodyLines = lines.drop(1).filterNot { line ->
+                idRegex.containsMatchIn(line) && line.replace(idRegex, "").trim(*idOnlyTrimChars).isEmpty()
+            }
+            val content = bodyLines.joinToString("\n").trim()
+            collected[id] = YimuNoteSummary(
+                id = id,
+                title = title,
+                content = content,
+                tags = tags,
+            )
+        }
+
+        if (blocks.size > 1) {
+            blocks.forEach { parseSingleSegment(it) }
+        }
+        if (collected.isEmpty()) {
+            // 逐行扫描（适配每行一条笔记或 Markdown 表格）
+            for (line in trimmed.lines()) {
+                val cleanLine = line.trim()
+                if (cleanLine.isBlank() || cleanLine.startsWith("|---") || cleanLine.startsWith("| ---")) continue
+                if (idRegex.containsMatchIn(cleanLine)) {
+                    parseSingleSegment(cleanLine)
+                } else if (cleanLine.startsWith("|") && cleanLine.endsWith("|")) {
+                    val cols = cleanLine.trim('|').split('|').map { it.trim().trim('`') }
+                    if (cols.size >= 2) {
+                        val candidateId = cols[0]
+                        if (candidateId.matches(Regex("""[A-Za-z0-9_\-]{6,64}""")) &&
+                            !candidateId.equals("id", ignoreCase = true) &&
+                            !candidateId.equals("noteId", ignoreCase = true)
+                        ) {
+                            val title = cols[1].ifBlank { "一木笔记" }.take(60)
+                            val content = cols.drop(2).joinToString(" ").trim()
+                            collected[candidateId] = YimuNoteSummary(id = candidateId, title = title, content = content)
+                        }
+                    }
+                }
+            }
+        }
+        return collected.values.toList()
     }
 
     private fun parseTimestampMs(raw: Any?): Long {
@@ -931,27 +1058,54 @@ object YimuNoteSyncService {
                 }
             }
 
-            val payload = session.call(listTool.name, args)
+            val argKeySet = args.keys().asSequence().toSet()
+            val serverFiltered = (filterKind == YimuSpaceItem.KIND_TAG &&
+                ("tag" in argKeySet || "tagName" in argKeySet || "tag_name" in argKeySet || "tags" in argKeySet)) ||
+                (filterKind == YimuSpaceItem.KIND_FOLDER &&
+                    ("folderId" in argKeySet || "folder_id" in argKeySet || "folder" in argKeySet ||
+                        "folderName" in argKeySet || "notebookId" in argKeySet || "notebook_id" in argKeySet))
+
+            val payload = runCatching { session.call(listTool.name, args) }
+                .recoverCatching { err ->
+                    if (page == 1 && args.length() > 0) {
+                        session.call(listTool.name, JSONObject())
+                    } else {
+                        throw err
+                    }
+                }
+                .getOrThrow()
+
             val arr = extractArrayFromPayload(payload, "notes", "memos", "items", "list", "records", "results")
-            val beforeSize = collected.size
+            val pageSummaries = ArrayList<YimuNoteSummary>()
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val summary = parseNoteSummary(item) ?: continue
-                    val matchesSpace = when {
-                        filterVal.isNullOrBlank() -> true
-                        filterKind == YimuSpaceItem.KIND_TAG ->
-                            summary.tags.isEmpty() || summary.tags.any { it.equals(filterVal, ignoreCase = true) } ||
-                                summary.content.contains("#$filterVal", ignoreCase = true)
-                        filterKind == YimuSpaceItem.KIND_FOLDER ->
-                            (summary.folderId.isBlank() && summary.folderName.isBlank()) ||
-                                summary.folderId.equals(filterVal, ignoreCase = true) ||
-                                summary.folderName.equals(filterVal, ignoreCase = true)
-                        else -> true
-                    }
-                    if (matchesSpace) {
-                        collected[summary.id] = summary
-                    }
+                    parseNoteSummary(item)?.let { pageSummaries += it }
+                }
+            }
+            if (pageSummaries.isEmpty()) {
+                val rawText = payload.optString("rawText").trim()
+                if (rawText.isNotBlank()) {
+                    pageSummaries += parseNoteSummariesFromRawText(rawText)
+                }
+            }
+
+            val beforeSize = collected.size
+            for (summary in pageSummaries) {
+                val matchesSpace = when {
+                    serverFiltered -> true
+                    filterVal.isNullOrBlank() -> true
+                    filterKind == YimuSpaceItem.KIND_TAG ->
+                        summary.tags.isEmpty() || summary.tags.any { it.equals(filterVal, ignoreCase = true) } ||
+                            summary.content.contains("#$filterVal", ignoreCase = true)
+                    filterKind == YimuSpaceItem.KIND_FOLDER ->
+                        (summary.folderId.isBlank() && summary.folderName.isBlank()) ||
+                            summary.folderId.equals(filterVal, ignoreCase = true) ||
+                            summary.folderName.equals(filterVal, ignoreCase = true)
+                    else -> true
+                }
+                if (matchesSpace) {
+                    collected[summary.id] = summary
                 }
             }
             val addedThisPage = collected.size - beforeSize
@@ -1047,7 +1201,22 @@ object YimuNoteSyncService {
                             resolved[parsed.id] = parsed
                         }
                     } else {
-                        parseNoteSummary(payload)?.let { resolved[it.id] = it }
+                        val single = parseNoteSummary(payload)
+                        if (single != null) {
+                            resolved[single.id] = single
+                        } else {
+                            val rawText = payload.optString("rawText").trim()
+                            if (rawText.isNotBlank()) {
+                                if (chunk.size == 1) {
+                                    resolved[chunk[0].id] = chunk[0].copy(content = rawText)
+                                } else {
+                                    val parsedFromRaw = parseNoteSummariesFromRawText(rawText)
+                                    parsedFromRaw.forEach { p ->
+                                        if (p.content.isNotBlank()) resolved[p.id] = p
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1296,11 +1465,19 @@ object YimuNoteSyncService {
                             return@forEachIndexed
                         }
 
-                        val body = item.content.trim()
-                        if (item.title.isBlank() && body.isBlank()) {
+                        val rawBody = item.content.trim()
+                        if (item.title.isBlank() && rawBody.isBlank()) {
                             skipped += 1
                             return@forEachIndexed
                         }
+                        val body = SyncImageResolver.localizeRemoteImages(
+                            context = context,
+                            markdown = rawBody,
+                            httpClient = httpClient,
+                            extraHeaders = mapOf("Referer" to "https://yimunote.com/"),
+                            authHostHint = "yimunote.com",
+                            bearerToken = cfg.apiToken,
+                        )
                         val rHash = contentHash(item.title, body)
 
                         if (existing != null && existingLocalNote != null) {
@@ -1433,12 +1610,13 @@ object YimuNoteSyncService {
                             }
                         }
 
+                        val (pushMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
                         val tags = repository.getTagsForNote(localNote.id).map { it.path }
                         val remoteId = createOrUpdateRemoteNote(
                             session = session,
                             existingRemoteId = existing?.remoteId,
                             title = title,
-                            bodyMarkdown = md,
+                            bodyMarkdown = pushMd,
                             tags = tags,
                             spaceKey = spaceKey,
                         )
@@ -1499,13 +1677,17 @@ object YimuNoteSyncService {
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 一木笔记」中配置 MCP 令牌" }
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
             val md = bodyMarkdown.ifBlank { note.body }.trim()
+            val (pushMd, _, unresolvedLocal) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
+            if (unresolvedLocal > 0) {
+                error("该笔记包含 $unresolvedLocal 张本地图片，一木笔记无法直接加载本地图片路径。请先在「设置 → 内容管理 → 图床设置」配置并启用图床后再发送。")
+            }
             val spaceKey = normalizeSpaceKey(targetSpaceOrAll)
             withMcpSession(cfg.resolvedEndpoint(), cfg.apiToken) { session ->
                 createOrUpdateRemoteNote(
                     session = session,
                     existingRemoteId = null,
                     title = title,
-                    bodyMarkdown = md,
+                    bodyMarkdown = pushMd,
                     tags = tags,
                     spaceKey = spaceKey,
                 )

@@ -1802,4 +1802,56 @@ class V025FeaturesTest {
         assertTrue(roundMd.contains("- [x] 已完成事项"))
         assertTrue(roundMd.contains("- 普通列表"))
     }
+
+    @Test
+    fun v0418_yimuHuadaiImageAndPullFixes() {
+        // 1. 一木笔记 MCP rawText Markdown/文本列表解析
+        val rawYimuText = """
+            1. **架构复盘笔记** (noteId: ym_note_1001) #复盘
+               这是第一篇摘要内容
+            2. **产品路线图** (id: ym_note_1002) #规划
+               这是第二篇摘要内容
+        """.trimIndent()
+        val yimuParsed = com.davidzhu.wantnote.sync.YimuNoteSyncService.parseNoteSummariesFromRawText(rawYimuText)
+        assertEquals(2, yimuParsed.size)
+        assertEquals("ym_note_1001", yimuParsed[0].id)
+        assertTrue(yimuParsed[0].title.contains("架构复盘笔记"))
+        assertEquals("ym_note_1002", yimuParsed[1].id)
+
+        // 2. 话袋 Quill Delta 嵌套图片对象 + 结构化 images/attachments 字段解析
+        val huadaiDelta = """[{"insert":"正文段落\n"},{"insert":{"image":{"url":"https://cdn.ihuadai.cn/pic1.png"}}},{"insert":"\n"}]"""
+        val huadaiObj = org.json.JSONObject().apply {
+            put("unique_id", "hd_9001")
+            put("title", "话袋图文笔记")
+            put("content", huadaiDelta)
+            put(
+                "attachments",
+                org.json.JSONArray().put(
+                    org.json.JSONObject().put("oss_url", "https://cdn.ihuadai.cn/pic2.jpg"),
+                ),
+            )
+        }
+        val parsedHuadai = com.davidzhu.wantnote.sync.HuadaiSyncService.parseNoteItem(huadaiObj)
+        org.junit.Assert.assertNotNull(parsedHuadai)
+        assertTrue(parsedHuadai!!.content.contains("https://cdn.ihuadai.cn/pic1.png"))
+        assertTrue(parsedHuadai.content.contains("https://cdn.ihuadai.cn/pic2.jpg"))
+
+        // 3. 话袋上传载荷自动提取公网图片到 images / img_urls
+        val uploadPayload = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
+            title = "带图推送测试",
+            bodyMarkdown = "一段正文\n\n![图1](https://img.example.com/a.png)\n\n<img src=\"https://img.example.com/b.jpg\" />",
+            folderId = "0",
+        )
+        val imgArr = uploadPayload.optJSONArray("images")
+        org.junit.Assert.assertNotNull(imgArr)
+        assertEquals(2, imgArr!!.length())
+        assertEquals("https://img.example.com/a.png", imgArr.getString(0))
+        assertEquals("https://img.example.com/b.jpg", imgArr.getString(1))
+
+        // 4. SyncImageResolver 远程图片提取去重
+        val extracted = com.davidzhu.wantnote.sync.SyncImageResolver.extractRemoteImageUrls(
+            "![a](https://a.com/1.png) ![](media/local.jpg) ![b](https://a.com/1.png) <img src='https://b.com/2.webp'>",
+        )
+        assertEquals(listOf("https://a.com/1.png", "https://b.com/2.webp"), extracted)
+    }
 }

@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.8",
+            date = "2026-12-10",
+            items = listOf(
+                "修复发送到一木笔记与话袋时图片无法显示：新增生态互联通用图片桥接器，推送前自动将笔记中的本地图片通过已配置图床上传为公网 HTTPS 链接并规范化 Markdown/HTML 图片语法，同时为话袋附带 images/img_urls 字段；若含本地图片且未配置图床，发送时给出明确提示",
+                "修复一木笔记手动单向拉取未拉取到任何笔记：增强 MCP 响应解析，支持递归提取嵌套 JSON 数组与 Markdown/纯文本列表（rawText）中的笔记 ID 与全文，参数不兼容时自动降级重试，并信任服务端目录/标签过滤结果",
+                "修复话袋手动单向拉取图片缺失：扩展解析 Quill Delta 嵌套图片对象及 images/files/attachments/children 等全部结构化图片字段，并自动附带 Referer 与鉴权头将远端图片下载持久化到本地 MediaStorage",
+                "主页多选底部操作胶囊移除「发送到flomo」与「发送到Dinox」按钮，保持多选操作栏精简聚焦（单篇卡片长按菜单入口保留）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.7",
             date = "2026-12-10",
             items = listOf(
