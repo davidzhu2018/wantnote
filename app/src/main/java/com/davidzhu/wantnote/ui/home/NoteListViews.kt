@@ -740,8 +740,9 @@ private fun TimestampView(
             }
         }
         keys.forEach { key ->
-            val dayNotes = grouped.getValue(key)
-            val dayLabel = Dates.formatDay(dayNotes.first().note.updatedAt)
+            val dayNotes = grouped[key].orEmpty()
+            val firstDayNote = dayNotes.firstOrNull() ?: return@forEach
+            val dayLabel = Dates.formatDay(firstDayNote.note.updatedAt)
             item(key = "header-$key") {
                 Text(
                     text = dayLabel,

@@ -61,7 +61,7 @@ internal fun OrcaSyncSubPage(snackbar: SnackbarHostState) {
 
     var manualSpaceId by remember(cfg.cachedTags) { mutableStateOf(OrcaSyncService.ALL_NOTES_SENTINEL) }
     var manualSpaceName by remember(cfg.cachedTags) { mutableStateOf("全部页面（不限标签）") }
-    var manualBoxName by remember(boxes) { mutableStateOf(boxes.firstOrNull()?.name ?: "默认卡片盒") }
+    var manualBoxName by remember { mutableStateOf("虎鲸笔记") }
 
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
@@ -111,7 +111,7 @@ internal fun OrcaSyncSubPage(snackbar: SnackbarHostState) {
                 context = context,
                 repository = repository,
                 tagPath = manualSpaceId,
-                targetBoxName = manualBoxName,
+                targetBoxName = manualBoxName.trim().ifBlank { "虎鲸笔记" },
             ) { p, msg ->
                 progress = p
                 progressText = msg
@@ -297,12 +297,19 @@ internal fun OrcaSyncSubPage(snackbar: SnackbarHostState) {
                     selectedKey = manualBoxName,
                     onSelect = { id, _ -> manualBoxName = id },
                 )
+                WantTextField(
+                    value = manualBoxName,
+                    onValueChange = { manualBoxName = it },
+                    placeholder = "输入或自定义新卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 WantButton(
                     onClick = { runManualPull() },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即拉取到「$manualBoxName」")
+                    Text("立即拉取到「${manualBoxName.trim().ifBlank { "虎鲸笔记" }}」")
                 }
             }
 

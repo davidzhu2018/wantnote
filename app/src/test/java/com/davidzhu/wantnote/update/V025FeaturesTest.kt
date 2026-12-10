@@ -1949,9 +1949,60 @@ class V025FeaturesTest {
         val visible = com.davidzhu.wantnote.ui.settings.VISIBLE_BRIDGE_PLATFORMS
         assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.ONENOTE in visible)
         assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.GOOGLE_KEEP in visible)
-        assertFalse(com.davidzhu.wantnote.sync.BridgePlatform.KDOCS in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.KDOCS in visible)
         assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.TENCENT_DOCS in visible)
         assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.YIMU_NOTE in visible)
         assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.HUADAI in visible)
+    }
+
+    @Test
+    fun v0423_kdocsMcp_tencentDocsPull_huadaiPayload() {
+        // 1. 金山文档 MCP 配置解析与旧地址自动迁移
+        val kdocsJson = """
+            {
+              "mcpServers": {
+                "kdocs": {
+                  "url": "https://mcp-center.wps.cn/skill_hub/mcp",
+                  "headers": {
+                    "Authorization": "Bearer kdocs_tok_abc123"
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val (kdEp, kdTok) = com.davidzhu.wantnote.sync.KDocsSyncService.parseEndpointAndToken("", kdocsJson)
+        assertEquals("https://mcp-center.wps.cn/skill_hub/mcp", kdEp)
+        assertEquals("kdocs_tok_abc123", kdTok)
+        assertEquals(
+            "https://mcp-center.wps.cn/skill_hub/mcp",
+            com.davidzhu.wantnote.sync.KDocsConfig(apiOrigin = "https://developer.kdocs.cn").resolvedOrigin(),
+        )
+
+        // 2. 腾讯文档在线文档类型识别与 rawText 链接解析
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("wiki_file", "产品周报"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("0", "项目文档"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("智能文档", "设计方案"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("sheet", "数据表"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("wiki_file", "预算.xlsx"))
+        val rawPayload = org.json.JSONObject().put(
+            "rawText",
+            "- [会议纪要](https://docs.qq.com/doc/DQW123456)\n- [财务表格](https://docs.qq.com/sheet/DQX999999)",
+        )
+        val (_, parsedDocs) = com.davidzhu.wantnote.sync.TencentDocsSyncService.parseNodesFromPayload(rawPayload)
+        assertEquals(1, parsedDocs.size)
+        assertEquals("DQW123456", parsedDocs.first().id)
+
+        // 3. 话袋含图集推送载荷包含 images / img_urls / file_list / attachments
+        val galleryMd = "标题\n```gallery\nhttps://s3.example.com/a.jpg\nhttps://s3.example.com/b.png\n```"
+        val hdPayload = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
+            title = "图集测试",
+            bodyMarkdown = galleryMd,
+            folderId = "0",
+            createTimeSec = 1793145600L,
+        )
+        assertTrue(hdPayload.getString("content").contains("![图片](https://s3.example.com/a.jpg)"))
+        assertEquals(2, hdPayload.getJSONArray("images").length())
+        assertEquals(2, hdPayload.getJSONArray("file_list").length())
+        assertEquals(2, hdPayload.getJSONArray("attachments").length())
     }
 }

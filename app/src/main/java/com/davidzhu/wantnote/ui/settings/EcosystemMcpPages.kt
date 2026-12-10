@@ -427,6 +427,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.TENCENT_DOCS },
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "金山文档（在线文档）",
+                        subtitle = if (kdCfg.isConfigured()) {
+                            "已连接云端 MCP（仅在线文档）· 目录 ${kdCfg.cachedFolders.size} 个 · 同步规则 ${kdCfg.rules.size} 条"
+                        } else {
+                            "通过官方云端 MCP 连接金山文档在线文档，支持格式转换、双向同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.KDOCS },
+                    )
 
                 }
 

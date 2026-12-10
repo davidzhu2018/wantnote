@@ -66,7 +66,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
 
     var manualSpaceId by remember(spaceOptions) { mutableStateOf(spaceOptions.first().first) }
     var manualSpaceName by remember(spaceOptions) { mutableStateOf(spaceOptions.first().second) }
-    var manualBoxName by remember(boxNames) { mutableStateOf(boxNames.first()) }
+    var manualBoxName by remember { mutableStateOf("闪念笔记") }
 
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
@@ -93,7 +93,7 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
     }
 
     fun runManualPull() {
-        val targetBox = manualBoxName.ifBlank { "闪念笔记" }
+        val targetBox = manualBoxName.trim().ifBlank { "闪念笔记" }
         com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
             context = context,
             platformKey = "snapnote",
@@ -269,12 +269,19 @@ internal fun SnapNoteSyncSubPage(snackbar: SnackbarHostState) {
                     selectedKey = manualBoxName,
                     onSelect = { id, _ -> manualBoxName = id },
                 )
+                WantTextField(
+                    value = manualBoxName,
+                    onValueChange = { manualBoxName = it },
+                    placeholder = "输入或自定义新卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 WantButton(
                     onClick = { runManualPull() },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即拉取到「$manualBoxName」")
+                    Text("立即拉取到「${manualBoxName.trim().ifBlank { "闪念笔记" }}」")
                 }
             }
 

@@ -44,7 +44,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 0.41.7：生态互联 → 金山文档（仅在线文档）双向同步配置页面。
+ * 0.42.3：生态互联 → 金山文档（仅在线文档）官方 MCP 双向同步配置页面。
  */
 @Composable
 internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
@@ -55,15 +55,14 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
     val cfg by KDocsConfigStore.observe(context).collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
+    var endpointInput by remember(cfg.apiOrigin) { mutableStateOf(cfg.resolvedOrigin()) }
     var tokenInput by remember(cfg.accessToken) { mutableStateOf(cfg.accessToken) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var progressText by remember { mutableStateOf("") }
 
     var manualFolderId by remember { mutableStateOf(KDocsSyncService.ALL_DOCS_SENTINEL) }
-    var manualBoxName by remember(boxes) {
-        mutableStateOf(boxes.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "默认卡片盒")
-    }
+    var manualBoxName by remember { mutableStateOf("金山文档") }
 
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
@@ -79,14 +78,16 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
         if (busy) return
         busy = true
         progress = 0.25f
-        progressText = "正在验证金山文档 Access Token 并拉取目录…"
+        progressText = "正在连接金山文档云端 MCP 并扫描目录…"
         scope.launch {
-            val res = KDocsSyncService.verifyAndFetchFolders(context, tokenInput, cfg.resolvedOrigin())
+            val res = KDocsSyncService.verifyAndFetchFolders(context, tokenInput, endpointInput)
             busy = false
             res.fold(
                 onSuccess = { folders ->
-                    tokenInput = KDocsSyncService.cleanToken(tokenInput)
-                    snackbar.showSnackbar("金山文档连接成功，已同步 ${folders.size} 个目录（仅同步在线文档）")
+                    val (ep, tk) = KDocsSyncService.parseEndpointAndToken(endpointInput, tokenInput)
+                    endpointInput = ep
+                    tokenInput = tk
+                    snackbar.showSnackbar("金山文档 MCP 连接成功，已同步 ${folders.size} 个目录（仅同步在线文档）")
                 },
                 onFailure = { err ->
                     snackbar.showSnackbar("连接失败: ${err.message ?: "未知错误"}")
@@ -97,7 +98,7 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
 
     fun runManualPull() {
         val label = spaceOptions.firstOrNull { it.first == manualFolderId }?.second ?: "全部在线文档"
-        val targetBox = manualBoxName.ifBlank { "金山文档" }
+        val targetBox = manualBoxName.trim().ifBlank { "金山文档" }
         com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
             context = context,
             platformKey = "kdocs",
@@ -137,17 +138,17 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "金山文档（在线文档）开放平台配置",
+                text = "金山文档（在线文档）MCP 配置",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "仅同步金山文档中的「在线文档 / 文字文档」（otl / docx / doc / wps / md / txt），自动跳过表格、演示、PDF 与表单，并支持 .docx / HTML ↔ Markdown 自动格式转换。",
+                text = "采用金山文档官方云端 MCP（Streamable HTTP）连接，仅同步「在线文档 / 文字文档」（otl / docx / doc / wps / md / txt），自动跳过表格、演示、PDF 与表单，并支持 Markdown 双向转换。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "点击获取 Access Token（WPS 开放平台控制台）：${KDocsConfig.TOKEN_PORTAL_URL}",
+                text = "点击前往网页金山文档获取 Token（右上角更多 → 龙虾专属入口 → 复制 Token）：${KDocsConfig.TOKEN_PORTAL_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textDecoration = TextDecoration.Underline,
@@ -156,28 +157,27 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
                 },
             )
             Text(
-                text = "OAuth2 授权与 Token 获取文档：${KDocsConfig.AUTH_GUIDE_URL}",
+                text = "金山文档 MCP 官方接入指南：${KDocsConfig.MCP_GUIDE_URL}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textDecoration = TextDecoration.Underline,
                 modifier = Modifier.clickable {
-                    runCatching { uriHandler.openUri(KDocsConfig.AUTH_GUIDE_URL) }
+                    runCatching { uriHandler.openUri(KDocsConfig.MCP_GUIDE_URL) }
                 },
             )
-            Text(
-                text = "开放平台 API 总览：${KDocsConfig.DOCS_URL}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable {
-                    runCatching { uriHandler.openUri(KDocsConfig.DOCS_URL) }
-                },
+            WantTextField(
+                value = endpointInput,
+                onValueChange = { endpointInput = it },
+                label = "金山文档 MCP 地址",
+                placeholder = KDocsConfig.DEFAULT_MCP_ENDPOINT,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
             )
             WantTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
-                label = "金山文档 Access Token",
-                placeholder = "粘贴金山文档开放平台 OAuth2 access_token",
+                label = "金山文档 MCP Token（支持粘贴完整 JSON）",
+                placeholder = "粘贴 Token 或官方 mcpServers JSON 片段",
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
@@ -194,6 +194,7 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
                     WantTextButton(
                         onClick = {
                             KDocsConfigStore.clear(context)
+                            endpointInput = KDocsConfig.DEFAULT_MCP_ENDPOINT
                             tokenInput = ""
                             scope.launch { snackbar.showSnackbar("已清除金山文档配置") }
                         },
@@ -207,7 +208,7 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
                 val accountHint = if (cfg.accountLabel.isNotBlank()) "（${cfg.accountLabel}）" else ""
                 val syncTime = if (cfg.lastSyncAt > 0L) " · 上次同步 ${Dates.formatTime(cfg.lastSyncAt)}" else ""
                 Text(
-                    text = "已连接金山文档$accountHint · 目录 ${cfg.cachedFolders.size} 个 · 规则 ${cfg.rules.size} 条$syncTime",
+                    text = "已连接金山文档 MCP$accountHint · 目录 ${cfg.cachedFolders.size} 个 · 规则 ${cfg.rules.size} 条$syncTime",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -225,7 +226,7 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
             ) {
                 WantLinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    text = progressText.ifBlank { "正在连接金山文档…" },
+                    text = progressText.ifBlank { "正在连接金山文档 MCP…" },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -259,12 +260,19 @@ internal fun KDocsSyncSubPage(snackbar: SnackbarHostState) {
                     selectedKey = manualBoxName,
                     onSelect = { id, _ -> manualBoxName = id },
                 )
+                WantTextField(
+                    value = manualBoxName,
+                    onValueChange = { manualBoxName = it },
+                    placeholder = "输入或自定义新卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 WantButton(
                     onClick = { runManualPull() },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即拉取到「$manualBoxName」")
+                    Text("立即拉取到「${manualBoxName.trim().ifBlank { "金山文档" }}」")
                 }
             }
 

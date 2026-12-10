@@ -61,9 +61,7 @@ internal fun GoogleKeepSyncSubPage(snackbar: SnackbarHostState) {
     var progressText by remember { mutableStateOf("") }
 
     var manualSpaceId by remember { mutableStateOf(GoogleKeepSyncService.ALL_NOTES_SENTINEL) }
-    var manualBoxName by remember(boxes) {
-        mutableStateOf(boxes.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "默认卡片盒")
-    }
+    var manualBoxName by remember { mutableStateOf("Google Keep") }
 
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
@@ -97,7 +95,7 @@ internal fun GoogleKeepSyncSubPage(snackbar: SnackbarHostState) {
 
     fun runManualPull() {
         val label = spaceOptions.firstOrNull { it.first == manualSpaceId }?.second ?: "全部记事"
-        val targetBox = manualBoxName.ifBlank { "Google Keep" }
+        val targetBox = manualBoxName.trim().ifBlank { "Google Keep" }
         com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
             context = context,
             platformKey = "google_keep",
@@ -267,12 +265,19 @@ internal fun GoogleKeepSyncSubPage(snackbar: SnackbarHostState) {
                     selectedKey = manualBoxName,
                     onSelect = { id, _ -> manualBoxName = id },
                 )
+                WantTextField(
+                    value = manualBoxName,
+                    onValueChange = { manualBoxName = it },
+                    placeholder = "输入或自定义新卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 WantButton(
                     onClick = { runManualPull() },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即拉取到「$manualBoxName」")
+                    Text("立即拉取到「${manualBoxName.trim().ifBlank { "Google Keep" }}」")
                 }
             }
 

@@ -15,18 +15,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -36,15 +36,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 0.41.7：金山文档（仅在线文档 / 文字文档）开放平台双向同步服务。
+ * 0.42.3：金山文档（仅在线文档 / 文字文档）官方 MCP 双向同步服务。
  *
- * 官方 API 文档：https://developer.kdocs.cn/server/guide/api-overview.html
- * - API 根地址：`https://developer.kdocs.cn`
- * - 认证参数：`access_token` Query 参数（同时附带 `Authorization: Bearer <access_token>`）
- * - 用户信息：`GET /api/v1/openapi/user/basic`
- * - 个人文档列表：`GET /api/v1/openapi/personal/files` / `GET /api/v1/openapi/personal/files/flat`
- * - 严格品类过滤：仅同步在线文档/文字文档（`otl`/`doc`/`docx`/`wps`/`md`/`txt`/`rtf`），自动跳过表格/演示/PDF/表单/脑图
- * - 格式转换：拉取时自动将 `.docx`（OOXML `word/document.xml`）/ HTML / `.md` / `.txt` 转换为 Markdown；推送时将 Markdown 转为标准 `.docx`（保留标题、加粗、列表、段落）并上传为金山在线文档
+ * 官方接入文档：https://bbs.wps.cn/topic/85760
+ * - 默认 MCP 端点：`https://mcp-center.wps.cn/skill_hub/mcp`（Streamable HTTP / JSON-RPC 2.0）
+ * - 鉴权请求头：`Authorization: Bearer <Token>`（支持粘贴纯 Token 或完整 `mcpServers` JSON 配置片段）
+ * - 获取 Token 入口：登录网页金山文档（https://www.kdocs.cn），右上角更多 → 龙虾专属入口 → 复制 Token
+ * - 严格品类过滤：仅同步在线文档/文字文档（`otl`/`doc`/`docx`/`wps`/`md`/`txt`/`rtf`/在线文档），自动跳过表格/演示/PDF/表单/脑图/文件夹
  */
 data class KDocsFolderItem(
     val id: String,
@@ -56,11 +54,12 @@ data class KDocsFileItem(
     val name: String,
     val fileType: String,
     val parentId: String = "",
+    val url: String = "",
     val updatedAtMs: Long = 0L,
 )
 
 data class KDocsConfig(
-    val apiOrigin: String = DEFAULT_API_ORIGIN,
+    val apiOrigin: String = DEFAULT_MCP_ENDPOINT,
     val accessToken: String = "",
     val accountLabel: String = "",
     val cachedFolders: List<KDocsFolderItem> = emptyList(),
@@ -68,15 +67,23 @@ data class KDocsConfig(
     val mappings: List<ExternalNoteMapping> = emptyList(),
     val lastSyncAt: Long = 0L,
 ) {
-    fun resolvedOrigin(): String = apiOrigin.trim().trimEnd('/').ifBlank { DEFAULT_API_ORIGIN }
+    fun resolvedOrigin(): String {
+        val raw = apiOrigin.trim()
+        if (raw.isBlank() || raw.equals("https://developer.kdocs.cn", ignoreCase = true)) {
+            return DEFAULT_MCP_ENDPOINT
+        }
+        return raw
+    }
 
     fun isConfigured(): Boolean = accessToken.trim().isNotBlank()
 
     companion object {
-        const val DEFAULT_API_ORIGIN = "https://developer.kdocs.cn"
-        const val DOCS_URL = "https://developer.kdocs.cn/server/guide/api-overview.html"
-        const val TOKEN_PORTAL_URL = "https://open.wps.cn/"
-        const val AUTH_GUIDE_URL = "https://developer.kdocs.cn/common/authorization/web.html"
+        const val DEFAULT_MCP_ENDPOINT = "https://mcp-center.wps.cn/skill_hub/mcp"
+        const val DEFAULT_API_ORIGIN = DEFAULT_MCP_ENDPOINT
+        const val TOKEN_PORTAL_URL = "https://www.kdocs.cn"
+        const val MCP_GUIDE_URL = "https://bbs.wps.cn/topic/85760"
+        const val AUTH_GUIDE_URL = MCP_GUIDE_URL
+        const val DOCS_URL = MCP_GUIDE_URL
     }
 }
 
@@ -162,10 +169,18 @@ object KDocsConfigStore {
                     arr.optJSONObject(i)?.let { ExternalNoteMapping.fromJsonObj(it) }?.let { mappings += it }
                 }
             }
+            val savedEp = o.optString("apiOrigin", KDocsConfig.DEFAULT_MCP_ENDPOINT).trim()
+            val resolvedEp = if (
+                savedEp.isBlank() ||
+                savedEp.equals("https://developer.kdocs.cn", ignoreCase = true) ||
+                (!savedEp.startsWith("http://", ignoreCase = true) && !savedEp.startsWith("https://", ignoreCase = true))
+            ) {
+                KDocsConfig.DEFAULT_MCP_ENDPOINT
+            } else {
+                savedEp
+            }
             KDocsConfig(
-                apiOrigin = o.optString("apiOrigin", KDocsConfig.DEFAULT_API_ORIGIN)
-                    .trim()
-                    .ifBlank { KDocsConfig.DEFAULT_API_ORIGIN },
+                apiOrigin = resolvedEp,
                 accessToken = accessToken,
                 accountLabel = o.optString("accountLabel").trim(),
                 cachedFolders = folders.distinctBy { it.id },
@@ -227,14 +242,18 @@ object KDocsSyncService {
     const val ALL_DOCS_SENTINEL = "__ALL__"
     const val ROOT_FOLDER_SENTINEL = "ROOT"
     private val JSON_MT = "application/json; charset=utf-8".toMediaType()
-    private val DOCX_MT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document".toMediaType()
+    private val rpcIdGen = AtomicInteger(1)
 
     private val ALLOWED_DOC_EXTS = setOf("otl", "doc", "docx", "wps", "md", "markdown", "txt", "rtf")
-    private val ALLOWED_DOC_TYPES = setOf("otl", "doc", "docx", "wps", "writer", "word", "document", "text", "md", "txt")
+    private val ALLOWED_DOC_TYPES = setOf(
+        "otl", "doc", "docx", "wps", "writer", "word", "document", "text", "md", "markdown", "txt",
+        "smartdoc", "online_doc", "file", "文档", "智能文档", "在线文档", "文字",
+    )
     private val EXCLUDED_EXTS_AND_TYPES = setOf(
-        "et", "xls", "xlsx", "ksheet", "dbt", "csv", "sheet", "spreadsheet",
-        "dps", "ppt", "pptx", "slide", "presentation",
-        "pdf", "form", "pos", "pof", "xmind", "mind", "folder", "dir",
+        "et", "xls", "xlsx", "ksheet", "dbt", "csv", "sheet", "spreadsheet", "表格", "多维表",
+        "dps", "ppt", "pptx", "slide", "presentation", "演示", "幻灯片",
+        "pdf", "form", "pos", "pof", "xmind", "mind", "mindmap", "flowchart", "board", "whiteboard",
+        "folder", "dir", "directory", "文件夹", "目录",
         "png", "jpg", "jpeg", "gif", "webp", "mp4", "mp3", "zip", "rar",
     )
 
@@ -246,24 +265,83 @@ object KDocsSyncService {
             .build()
     }
 
+    internal data class KDocsMcpTool(
+        val name: String,
+        val description: String = "",
+        val paramKeys: Set<String> = emptySet(),
+        val intParamKeys: Set<String> = emptySet(),
+    )
+
+    private data class McpSession(
+        val tools: Map<String, KDocsMcpTool>,
+        val call: (String, JSONObject) -> JSONObject,
+    )
+
+    private fun buildJsonBody(payload: JSONObject): RequestBody =
+        payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MT)
+
     internal fun cleanToken(raw: String): String {
         var s = raw.trim().trim('"', '\'', '`').trim()
-        if (s.startsWith("Authorization:", ignoreCase = true)) s = s.substring(14).trim()
-        if (s.startsWith("Bearer ", ignoreCase = true)) s = s.substring(7).trim()
+        if (s.startsWith("Authorization:", ignoreCase = true)) {
+            s = s.substring(14).trim()
+        }
+        if (s.startsWith("Bearer ", ignoreCase = true)) {
+            s = s.substring(7).trim()
+        }
         return s.trim('"', '\'', '`').trim()
     }
 
     /**
-     * 严格过滤：仅允许金山文档中的「在线文档 / 文字文档」（otl / doc / docx / wps / md / txt），
-     * 排除表格（et/xlsx/ksheet/dbt）、演示（dps/pptx）、PDF、表单、脑图、文件夹及媒体文件。
+     * 解析用户输入的金山文档 MCP 端点与 Token（支持直接粘贴 Token 或完整 `mcpServers` JSON 配置片段）。
      */
-    internal fun isOnlineDocumentFile(fileType: String?, fileName: String?): Boolean {
-        val ft = fileType?.trim()?.lowercase().orEmpty()
-        val ext = fileName?.trim()?.lowercase()?.substringAfterLast('.', "")?.takeIf { fileName.contains('.') }.orEmpty()
-        if (ft in EXCLUDED_EXTS_AND_TYPES || ext in EXCLUDED_EXTS_AND_TYPES) return false
-        if (ext in ALLOWED_DOC_EXTS) return true
-        if (ft in ALLOWED_DOC_TYPES) return true
-        return false
+    internal fun parseEndpointAndToken(rawEndpoint: String, rawInput: String): Pair<String, String> {
+        val defaultEp = rawEndpoint.trim()
+            .takeIf { it.isNotBlank() && !it.equals("https://developer.kdocs.cn", ignoreCase = true) }
+            ?: KDocsConfig.DEFAULT_MCP_ENDPOINT
+        val trimmed = rawInput.trim()
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+
+        val braceStart = trimmed.indexOf('{')
+        val braceEnd = trimmed.lastIndexOf('}')
+        if (braceStart >= 0 && braceEnd > braceStart) {
+            val parsed = runCatching { JSONObject(trimmed.substring(braceStart, braceEnd + 1)) }.getOrNull()
+            if (parsed != null) {
+                val servers = parsed.optJSONObject("mcpServers")
+                val root = servers?.optJSONObject("kdocs")
+                    ?: servers?.optJSONObject("wps")
+                    ?: servers?.let { s ->
+                        val keys = s.keys()
+                        if (keys.hasNext()) s.optJSONObject(keys.next()) else null
+                    }
+                    ?: parsed
+                val url = root.optString("url").trim().ifBlank { defaultEp }
+                val headers = root.optJSONObject("headers")
+                var token = ""
+                if (headers != null) {
+                    val hk = headers.keys()
+                    while (hk.hasNext()) {
+                        val k = hk.next()
+                        if (k.equals("Authorization", ignoreCase = true)) {
+                            val v = headers.optString(k).trim()
+                            if (v.isNotBlank()) {
+                                token = v
+                                break
+                            }
+                        }
+                    }
+                }
+                if (token.isBlank()) {
+                    token = root.optString("token").trim()
+                        .ifBlank { root.optString("accessToken").trim() }
+                        .ifBlank { root.optString("apiToken").trim() }
+                }
+                val cleaned = cleanToken(token)
+                if (cleaned.isNotBlank()) {
+                    return url to cleaned
+                }
+            }
+        }
+        return defaultEp to cleanToken(trimmed)
     }
 
     internal fun normalizeSpaceKey(rawSpaceId: String?): String {
@@ -274,90 +352,104 @@ object KDocsSyncService {
                 raw.equals("ALL", ignoreCase = true) ||
                 raw.equals("DEFAULT", ignoreCase = true) ||
                 raw.equals("__DEFAULT__", ignoreCase = true) -> ALL_DOCS_SENTINEL
-            raw.equals(ROOT_FOLDER_SENTINEL, ignoreCase = true) -> ROOT_FOLDER_SENTINEL
             else -> raw
         }
     }
 
     fun availableSpaceOptions(cfg: KDocsConfig): List<Pair<String, String>> {
-        val list = mutableListOf(
+        val base = mutableListOf(
             ALL_DOCS_SENTINEL to "全部在线文档",
             ROOT_FOLDER_SENTINEL to "根目录在线文档",
         )
-        cfg.cachedFolders.forEach { f -> list += f.id to f.name }
-        return list.distinctBy { it.first }
-    }
-
-    private fun contentHash(title: String, body: String): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val bytes = md.digest("${title.trim()}\n---\n${body.trim()}".toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
-    private fun stripDocExtension(name: String): String =
-        name.replace(Regex("\\.(otl|docx?|wps|md|markdown|txt|rtf)$", RegexOption.IGNORE_CASE), "").trim()
-
-    private fun escapeXml(input: String): String = input
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
-
-    private fun unescapeXml(input: String): String = input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-
-    /**
-     * 将想记 Markdown 转换为标准 OOXML `.docx` 字节流（零额外依赖），供金山文档上传后原生渲染为在线文档。
-     */
-    internal fun markdownToDocxBytes(title: String, markdown: String): ByteArray {
-        val bodyXml = buildString {
-            val lines = markdown.replace("\r\n", "\n").lines()
-            var inCode = false
-            for (raw in lines) {
-                val trimmed = raw.trim()
-                if (trimmed.startsWith("```")) {
-                    inCode = !inCode
-                    continue
-                }
-                if (trimmed.isEmpty()) continue
-                val heading = Regex("^(#{1,6})\\s+(.+)$").matchEntire(trimmed)
-                if (!inCode && heading != null) {
-                    val lvl = heading.groupValues[1].length.coerceIn(1, 6)
-                    val txt = heading.groupValues[2].trim()
-                    append("<w:p><w:pPr><w:pStyle w:val=\"Heading$lvl\"/></w:pPr>")
-                    append("<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">")
-                    append(escapeXml(txt))
-                    append("</w:t></w:r></w:p>")
-                } else {
-                    val lineText = when {
-                        inCode -> raw
-                        trimmed.matches(Regex("^[-*+]\\s+\\[[xX]]\\s+.*")) ->
-                            "☑ " + trimmed.replaceFirst(Regex("^[-*+]\\s+\\[[xX]]\\s+"), "")
-                        trimmed.matches(Regex("^[-*+]\\s+\\[\\s]\\s+.*")) ->
-                            "☐ " + trimmed.replaceFirst(Regex("^[-*+]\\s+\\[\\s]\\s+"), "")
-                        trimmed.matches(Regex("^[-*+]\\s+.*")) ->
-                            "• " + trimmed.replaceFirst(Regex("^[-*+]\\s+"), "")
-                        else -> trimmed
-                    }
-                    append("<w:p>")
-                    appendInlineMarkdownRunsXml(this, lineText)
-                    append("</w:p>")
-                }
-            }
-            if (isEmpty()) {
-                append("<w:p><w:r><w:t xml:space=\"preserve\">${escapeXml(title.ifBlank { "想记笔记" })}</w:t></w:r></w:p>")
+        cfg.cachedFolders.forEach { f ->
+            if (f.id.isNotBlank() && f.name.isNotBlank()) {
+                base += f.id to "📁 ${f.name}"
             }
         }
+        return base
+    }
 
-        val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>$bodyXml<w:sectPr/></w:body>
-</w:document>"""
+    internal fun contentHash(title: String, body: String): String {
+        val raw = "${title.trim()}\n---\n${body.trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 严格过滤：仅允许金山文档中的在线文档/文字文档（otl/doc/docx/wps/md/txt/rtf），
+     * 排除表格(et/xlsx/ksheet/dbt)、演示(dps/pptx)、PDF、表单、思维导图、文件夹等。
+     */
+    internal fun isOnlineDocumentFile(fileType: String?, fileName: String?): Boolean {
+        val t = fileType?.trim()?.lowercase().orEmpty()
+        val trimmedName = fileName?.trim().orEmpty()
+        val ext = if (trimmedName.contains('.')) {
+            trimmedName.substringAfterLast('.', "").lowercase()
+        } else {
+            ""
+        }
+        if (t in EXCLUDED_EXTS_AND_TYPES || ext in EXCLUDED_EXTS_AND_TYPES) return false
+        if (t.contains("sheet") || t.contains("excel") || t.contains("slide") || t.contains("ppt") ||
+            t.contains("pdf") || t.contains("form") || t.contains("mind") || t.contains("folder") ||
+            t.contains("表格") || t.contains("演示") || t.contains("幻灯片") || t.contains("多维表")
+        ) {
+            return false
+        }
+        if (ext in ALLOWED_DOC_EXTS) return true
+        if (t in ALLOWED_DOC_TYPES) return true
+        if (t.contains("doc") || t.contains("otl") || t.contains("wps") || t.contains("writer") || t.contains("文档")) return true
+        if (t.isEmpty() && ext.isEmpty() && !fileName.isNullOrBlank()) return true
+        return false
+    }
+
+    // ==================== 保留 .docx 格式转换工具（供单测与导出兼容） ====================
+
+    internal fun markdownToDocxBytes(title: String, markdown: String): ByteArray {
+        val cleanTitle = title.trim().ifBlank { "想记笔记" }
+        val lines = markdown.replace("\r\n", "\n").split('\n')
+
+        fun escXml(s: String): String = s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+        val bodyXml = StringBuilder()
+        bodyXml.append("""<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t xml:space="preserve">${escXml(cleanTitle)}</w:t></w:r></w:p>""")
+        for (rawLine in lines) {
+            val trimmed = rawLine.trimEnd()
+            if (trimmed.isBlank()) {
+                bodyXml.append("<w:p/>")
+                continue
+            }
+            val (styleVal, textContent) = when {
+                trimmed.startsWith("### ") -> "Heading3" to trimmed.removePrefix("### ").trim()
+                trimmed.startsWith("## ") -> "Heading2" to trimmed.removePrefix("## ").trim()
+                trimmed.startsWith("# ") -> "Heading1" to trimmed.removePrefix("# ").trim()
+                trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") -> null to "☑ ${trimmed.drop(6).trim()}"
+                trimmed.startsWith("- [ ] ") -> null to "☐ ${trimmed.drop(6).trim()}"
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> null to "• ${trimmed.drop(2).trim()}"
+                else -> null to trimmed
+            }
+            bodyXml.append("<w:p>")
+            if (styleVal != null) {
+                bodyXml.append("""<w:pPr><w:pStyle w:val="$styleVal"/></w:pPr>""")
+            }
+            val boldRegex = Regex("""\*\*([^*\n]+)\*\*""")
+            var cursor = 0
+            for (m in boldRegex.findAll(textContent)) {
+                if (m.range.first > cursor) {
+                    val plain = textContent.substring(cursor, m.range.first)
+                    bodyXml.append("""<w:r><w:t xml:space="preserve">${escXml(plain)}</w:t></w:r>""")
+                }
+                bodyXml.append("""<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${escXml(m.groupValues[1])}</w:t></w:r>""")
+                cursor = m.range.last + 1
+            }
+            if (cursor < textContent.length) {
+                bodyXml.append("""<w:r><w:t xml:space="preserve">${escXml(textContent.substring(cursor))}</w:t></w:r>""")
+            }
+            bodyXml.append("</w:p>")
+        }
 
         val contentTypesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -365,232 +457,557 @@ object KDocsSyncService {
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>"""
-
         val relsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"""
+        val documentXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>$bodyXml<w:sectPr/></w:body>
+</w:document>"""
 
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
-            fun put(entryName: String, content: String) {
-                zos.putNextEntry(ZipEntry(entryName))
+            fun addEntry(name: String, content: String) {
+                zos.putNextEntry(ZipEntry(name))
                 zos.write(content.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
-            put("[Content_Types].xml", contentTypesXml)
-            put("_rels/.rels", relsXml)
-            put("word/document.xml", documentXml)
+            addEntry("[Content_Types].xml", contentTypesXml)
+            addEntry("_rels/.rels", relsXml)
+            addEntry("word/document.xml", documentXml)
         }
         return baos.toByteArray()
     }
 
-    private fun appendInlineMarkdownRunsXml(sb: StringBuilder, text: String) {
-        val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|`[^`]+`)")
-        var last = 0
-        for (m in tokenRegex.findAll(text)) {
-            if (m.range.first > last) {
-                sb.append("<w:r><w:t xml:space=\"preserve\">")
-                    .append(escapeXml(text.substring(last, m.range.first)))
-                    .append("</w:t></w:r>")
-            }
-            val tok = m.value
-            if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
-                sb.append("<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">")
-                    .append(escapeXml(tok.substring(2, tok.length - 2)))
-                    .append("</w:t></w:r>")
-            } else if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
-                sb.append("<w:r><w:t xml:space=\"preserve\">")
-                    .append(escapeXml(tok.substring(1, tok.length - 1)))
-                    .append("</w:t></w:r>")
-            }
-            last = m.range.last + 1
-        }
-        if (last < text.length) {
-            sb.append("<w:r><w:t xml:space=\"preserve\">")
-                .append(escapeXml(text.substring(last)))
-                .append("</w:t></w:r>")
-        }
-    }
-
-    /**
-     * 将 `.docx`（OOXML ZIP）字节流解析为 Markdown（保留标题级别、加粗、列表与段落）。
-     */
-    internal fun docxBytesToMarkdown(bytes: ByteArray): String {
-        var docXml: String? = null
+    internal fun docxBytesToMarkdown(docxBytes: ByteArray): String {
+        if (docxBytes.isEmpty()) return ""
+        var docXml = ""
         runCatching {
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
+            ZipInputStream(ByteArrayInputStream(docxBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
                     if (entry.name.equals("word/document.xml", ignoreCase = true)) {
                         docXml = zis.readBytes().toString(Charsets.UTF_8)
                         break
                     }
+                    entry = zis.nextEntry
                 }
             }
         }
-        val xml = docXml ?: return ""
-        val sb = StringBuilder()
-        val pRegex = Regex("<w:p(?:\\s[^>]*)?>([\\s\\S]*?)</w:p>")
-        val rRegex = Regex("<w:r(?:\\s[^>]*)?>([\\s\\S]*?)</w:r>")
-        val tRegex = Regex("<w:t(?:\\s[^>]*)?>([\\s\\S]*?)</w:t>")
-        val styleRegex = Regex("<w:pStyle[^>]*w:val=\"([^\"]+)\"")
-
-        for (pMatch in pRegex.findAll(xml)) {
-            val pContent = pMatch.groupValues[1]
-            val styleVal = styleRegex.find(pContent)?.groupValues?.get(1).orEmpty()
-            val headingPrefix = when {
-                styleVal.equals("Heading1", true) || styleVal == "1" -> "# "
-                styleVal.equals("Heading2", true) || styleVal == "2" -> "## "
-                styleVal.equals("Heading3", true) || styleVal == "3" -> "### "
-                styleVal.equals("Heading4", true) || styleVal == "4" -> "#### "
-                styleVal.equals("Heading5", true) || styleVal == "5" -> "##### "
-                styleVal.equals("Heading6", true) || styleVal == "6" -> "###### "
+        if (docXml.isBlank()) {
+            val asText = docxBytes.toString(Charsets.UTF_8).trim()
+            return if (asText.startsWith("<")) htmlToMarkdown(asText) else asText
+        }
+        val paraRegex = Regex("""<w:p\b[^>]*>([\s\S]*?)</w:p>""")
+        val styleRegex = Regex("""<w:pStyle\b[^>]*w:val="([^"]+)"""")
+        val runRegex = Regex("""<w:r\b[^>]*>([\s\S]*?)</w:r>""")
+        val textRegex = Regex("""<w:t\b[^>]*>([\s\S]*?)</w:t>""")
+        val boldTagRegex = Regex("""<w:b(?:/|\s|>) """.trim())
+        val lines = ArrayList<String>()
+        for (pm in paraRegex.findAll(docXml)) {
+            val inner = pm.groupValues[1]
+            val style = styleRegex.find(inner)?.groupValues?.get(1)?.lowercase().orEmpty()
+            val isHeading = style.contains("heading") || style in setOf("1", "2", "3", "4")
+            val runs = runRegex.findAll(inner).toList()
+            val text = if (runs.isNotEmpty()) {
+                runs.joinToString("") { rm ->
+                    val rInner = rm.groupValues[1]
+                    val t = textRegex.findAll(rInner).joinToString("") { unescapeXml(it.groupValues[1]) }
+                    val isBold = !isHeading && boldTagRegex.containsMatchIn(rInner) && !rInner.contains("""w:val="0"""")
+                    if (isBold && t.isNotBlank()) "**$t**" else t
+                }
+            } else {
+                textRegex.findAll(inner).joinToString("") { unescapeXml(it.groupValues[1]) }
+            }
+            val prefix = when {
+                style.contains("heading1") || style == "1" -> "# "
+                style.contains("heading2") || style == "2" -> "## "
+                style.contains("heading3") || style == "3" -> "### "
+                style.contains("heading4") || style == "4" -> "#### "
                 else -> ""
             }
-            val isList = pContent.contains("<w:numPr")
-            val lineBuf = StringBuilder()
-            for (rMatch in rRegex.findAll(pContent)) {
-                val rContent = rMatch.groupValues[1]
-                val isBold = rContent.contains("<w:b/>") || rContent.contains("<w:b ")
-                val isItalic = rContent.contains("<w:i/>") || rContent.contains("<w:i ")
-                val runText = tRegex.findAll(rContent)
-                    .joinToString("") { unescapeXml(it.groupValues[1]) }
-                if (runText.isNotEmpty()) {
-                    var formatted = runText
-                    if (headingPrefix.isEmpty()) {
-                        if (isBold && formatted.isNotBlank()) formatted = "**$formatted**"
-                        if (isItalic && formatted.isNotBlank()) formatted = "*$formatted*"
-                    }
-                    lineBuf.append(formatted)
-                }
+            val normalizedText = when {
+                prefix.isEmpty() && text.startsWith("☑ ") -> "- [x] " + text.removePrefix("☑ ")
+                prefix.isEmpty() && text.startsWith("☐ ") -> "- [ ] " + text.removePrefix("☐ ")
+                prefix.isEmpty() && text.startsWith("• ") -> "- " + text.removePrefix("• ")
+                else -> text
             }
-            val line = lineBuf.toString().trim()
-            if (line.isNotEmpty()) {
-                val normalized = when {
-                    line.startsWith("☑ ") -> "- [x] " + line.removePrefix("☑ ")
-                    line.startsWith("☐ ") -> "- [ ] " + line.removePrefix("☐ ")
-                    line.startsWith("• ") -> "- " + line.removePrefix("• ")
-                    isList && headingPrefix.isEmpty() -> "- $line"
-                    else -> "$headingPrefix$line"
-                }
-                sb.append(normalized).append("\n\n")
+            lines += if (normalizedText.isBlank()) "" else "$prefix$normalizedText"
+        }
+        return lines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    private fun unescapeXml(s: String): String = s
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+
+    internal fun htmlToMarkdown(html: String): String {
+        var md = html.replace("\r\n", "\n")
+        md = Regex("""(?is)<(script|style|head)[^>]*>.*?</\1>""").replace(md, "")
+        md = Regex("""(?is)<h1[^>]*>(.*?)</h1>""").replace(md) { "\n# ${stripTags(it.groupValues[1]).trim()}\n" }
+        md = Regex("""(?is)<h2[^>]*>(.*?)</h2>""").replace(md) { "\n## ${stripTags(it.groupValues[1]).trim()}\n" }
+        md = Regex("""(?is)<h3[^>]*>(.*?)</h3>""").replace(md) { "\n### ${stripTags(it.groupValues[1]).trim()}\n" }
+        md = Regex("""(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""").replace(md) {
+            val src = it.groupValues[1].trim()
+            if (src.isNotBlank()) "\n\n![图片]($src)\n\n" else ""
+        }
+        md = Regex("""(?is)<li[^>]*>(.*?)</li>""").replace(md) { "\n- ${stripTags(it.groupValues[1]).trim()}" }
+        md = Regex("""(?i)<br\s*/?>""").replace(md, "\n")
+        md = Regex("""(?i)</(p|div|section|tr|blockquote)>""").replace(md, "\n\n")
+        md = stripTags(md)
+        return unescapeXml(md).replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    private fun stripTags(raw: String): String = Regex("""<[^>]+>""").replace(raw, "")
+
+    // ==================== Streamable HTTP MCP 客户端 ====================
+
+    private fun parseRpcResponse(rawBody: String): JSONObject {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return JSONObject()
+        if (trimmed.startsWith("{")) return JSONObject(trimmed)
+        // 兼容 text/event-stream (SSE)
+        val dataLines = trimmed.lineSequence()
+            .filter { it.startsWith("data:") }
+            .map { it.removePrefix("data:").trim() }
+            .filter { it.isNotEmpty() && it != "[DONE]" }
+            .toList()
+        for (line in dataLines.asReversed()) {
+            if (line.startsWith("{")) {
+                runCatching { return JSONObject(line) }
             }
         }
-        return sb.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+        return JSONObject().put("rawText", trimmed)
     }
 
-    private fun appendAccessToken(url: String, token: String): String {
-        val sep = if (url.contains('?')) '&' else '?'
-        return "$url${sep}access_token=${URLEncoder.encode(token, "UTF-8")}"
-    }
-
-    private fun checkKDocsResponse(root: JSONObject, httpCode: Int) {
-        if (httpCode == 401) error("金山文档 Access Token 无效或已过期（HTTP 401）")
-        if (httpCode !in 200..299) {
-            val msg = root.optString("msg").ifBlank { root.optString("message") }.trim()
-            error(if (msg.isNotBlank()) "金山文档接口错误（HTTP $httpCode）：$msg" else "金山文档请求失败（HTTP $httpCode）")
+    private fun postRpc(
+        endpoint: String,
+        authHeader: String,
+        sessionId: String?,
+        payload: JSONObject,
+    ): Pair<String?, JSONObject> {
+        val rb = Request.Builder()
+            .url(endpoint)
+            .addHeader("Authorization", authHeader)
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "application/json, text/event-stream")
+            .post(buildJsonBody(payload))
+        if (!sessionId.isNullOrBlank()) {
+            rb.addHeader("Mcp-Session-Id", sessionId)
         }
-        val code = root.optInt("code", 0)
-        if (code != 0 && code != 200) {
-            val msg = root.optString("msg").ifBlank { root.optString("message") }.trim()
-            error("金山文档返回错误（code=$code）：${msg.ifBlank { "请求被拒绝" }}")
-        }
-    }
-
-    private fun getJson(url: String, token: String): JSONObject {
-        val fullUrl = appendAccessToken(url, token)
-        val req = Request.Builder()
-            .url(fullUrl)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
+        httpClient.newCall(rb.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val root = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse {
-                error("金山文档返回非 JSON 响应（HTTP ${resp.code}）")
+            val newSid = resp.header("Mcp-Session-Id")
+                ?: resp.header("mcp-session-id")
+                ?: sessionId
+            if (resp.code == 401 || resp.code == 403) {
+                error("金山文档 MCP 鉴权失败（HTTP ${resp.code}），请检查龙虾专属入口复制的 Token 是否正确或已过期")
             }
-            checkKDocsResponse(root, resp.code)
-            return root
+            if (!resp.isSuccessful) {
+                error("金山文档 MCP 请求失败（HTTP ${resp.code}）：${raw.take(200)}")
+            }
+            val parsed = parseRpcResponse(raw)
+            parsed.optJSONObject("error")?.let { err ->
+                val code = err.optInt("code", -1)
+                val msg = err.optString("message").ifBlank { err.toString() }
+                error("金山文档 MCP 错误（$code）：$msg")
+            }
+            return newSid to parsed
         }
     }
 
-    private fun parseFilesResponse(root: JSONObject): Pair<List<KDocsFolderItem>, List<KDocsFileItem>> {
-        val dataObj = root.optJSONObject("data")
-        val arr = dataObj?.optJSONArray("files")
-            ?: dataObj?.optJSONArray("items")
-            ?: dataObj?.optJSONArray("list")
-            ?: root.optJSONArray("files")
-            ?: root.optJSONArray("data")
-            ?: JSONArray()
+    private fun extractToolPayload(rpcResp: JSONObject): JSONObject {
+        val result = rpcResp.optJSONObject("result") ?: rpcResp
+        val isError = result.optBoolean("isError", false)
+        val contentArr = result.optJSONArray("content")
+        if (contentArr != null && contentArr.length() > 0) {
+            val sb = StringBuilder()
+            for (i in 0 until contentArr.length()) {
+                val item = contentArr.optJSONObject(i) ?: continue
+                val text = item.optString("text")
+                if (text.isNotBlank()) {
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(text)
+                }
+            }
+            val joined = sb.toString().trim()
+            if (isError) {
+                error("金山文档 MCP 工具调用失败：${joined.take(220)}")
+            }
+            if (joined.startsWith("{")) {
+                val parsed = runCatching { JSONObject(joined) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            if (joined.startsWith("[")) {
+                val parsedArr = runCatching { JSONArray(joined) }.getOrNull()
+                if (parsedArr != null) return JSONObject().put("items", parsedArr)
+            }
+            if (joined.isNotEmpty()) {
+                return JSONObject().put("rawText", joined)
+            }
+        }
+        return result
+    }
+
+    private suspend fun <T> withMcpSession(
+        endpoint: String,
+        rawToken: String,
+        block: suspend (McpSession) -> T,
+    ): T {
+        val cleanUrl = endpoint.trim()
+            .takeIf { it.isNotBlank() && !it.equals("https://developer.kdocs.cn", ignoreCase = true) }
+            ?: KDocsConfig.DEFAULT_MCP_ENDPOINT
+        val cleanTok = cleanToken(rawToken)
+        require(cleanTok.isNotBlank()) { "请先填写金山文档 MCP Token（登录 kdocs.cn → 右上角更多 → 龙虾专属入口 → 复制 Token）" }
+
+        val initPayload = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", rpcIdGen.getAndIncrement())
+            put("method", "initialize")
+            put("params", JSONObject().apply {
+                put("protocolVersion", "2025-03-26")
+                put("capabilities", JSONObject())
+                put("clientInfo", JSONObject().apply {
+                    put("name", "WantNote")
+                    put("version", "0.42.3")
+                })
+            })
+        }
+
+        // 官方配置为 Authorization: Bearer <Token>，若失败自动尝试裸 Token 兜底
+        var activeAuth = "Bearer $cleanTok"
+        var sid: String?
+        val firstInit = runCatching { postRpc(cleanUrl, activeAuth, null, initPayload) }
+        if (firstInit.isSuccess) {
+            sid = firstInit.getOrThrow().first
+        } else {
+            val secondInit = runCatching { postRpc(cleanUrl, cleanTok, null, initPayload) }
+            if (secondInit.isSuccess) {
+                activeAuth = cleanTok
+                sid = secondInit.getOrThrow().first
+            } else {
+                throw firstInit.exceptionOrNull()!!
+            }
+        }
+
+        runCatching {
+            val notif = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("method", "notifications/initialized")
+                put("params", JSONObject())
+            }
+            postRpc(cleanUrl, activeAuth, sid, notif)
+        }
+
+        val listPayload = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", rpcIdGen.getAndIncrement())
+            put("method", "tools/list")
+            put("params", JSONObject())
+        }
+        val (sid2, listResp) = postRpc(cleanUrl, activeAuth, sid, listPayload)
+        sid = sid2
+
+        val toolsMap = LinkedHashMap<String, KDocsMcpTool>()
+        val toolsArr = listResp.optJSONObject("result")?.optJSONArray("tools")
+            ?: listResp.optJSONArray("tools")
+        if (toolsArr != null) {
+            for (i in 0 until toolsArr.length()) {
+                val t = toolsArr.optJSONObject(i) ?: continue
+                val name = t.optString("name").trim()
+                if (name.isBlank()) continue
+                val props = t.optJSONObject("inputSchema")?.optJSONObject("properties")
+                val pKeys = LinkedHashSet<String>()
+                val intKeys = LinkedHashSet<String>()
+                if (props != null) {
+                    val it = props.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        pKeys += k
+                        val pType = props.optJSONObject(k)?.optString("type").orEmpty().lowercase()
+                        if (pType == "integer" || pType == "number") intKeys += k
+                    }
+                }
+                toolsMap[name] = KDocsMcpTool(
+                    name = name,
+                    description = t.optString("description").trim(),
+                    paramKeys = pKeys,
+                    intParamKeys = intKeys,
+                )
+            }
+        }
+
+        val caller: (String, JSONObject) -> JSONObject = { toolName, args ->
+            val callPayload = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("id", rpcIdGen.getAndIncrement())
+                put("method", "tools/call")
+                put("params", JSONObject().apply {
+                    put("name", toolName)
+                    put("arguments", args)
+                })
+            }
+            val (_, resp) = postRpc(cleanUrl, activeAuth, sid, callPayload)
+            extractToolPayload(resp)
+        }
+        return block(McpSession(toolsMap, caller))
+    }
+
+    private fun pickTool(
+        tools: Map<String, KDocsMcpTool>,
+        exactPriority: List<String>,
+        fuzzyPredicate: (KDocsMcpTool) -> Boolean = { false },
+    ): KDocsMcpTool? {
+        for (name in exactPriority) {
+            tools[name]?.let { return it }
+            tools.values.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
+        }
+        return tools.values.firstOrNull(fuzzyPredicate)
+    }
+
+    private fun extractArrayFromPayload(payload: JSONObject, vararg keys: String): JSONArray? {
+        fun search(obj: JSONObject, depth: Int): JSONArray? {
+            for (k in keys) {
+                obj.optJSONArray(k)?.let { return it }
+            }
+            if (depth <= 0) return null
+            val containerKeys = listOf("data", "result", "payload", "response", "content")
+            for (ck in containerKeys) {
+                obj.optJSONArray(ck)?.let { return it }
+                obj.optJSONObject(ck)?.let { nested ->
+                    search(nested, depth - 1)?.let { return it }
+                }
+            }
+            val itKeys = obj.keys()
+            while (itKeys.hasNext()) {
+                val key = itKeys.next()
+                if (key in containerKeys || key == "rawText") continue
+                val childArr = obj.optJSONArray(key)
+                if (childArr != null && childArr.length() > 0 && childArr.optJSONObject(0) != null) {
+                    return childArr
+                }
+                val childObj = obj.optJSONObject(key)
+                if (childObj != null) {
+                    search(childObj, depth - 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(payload, 3)
+    }
+
+    private fun parseTimestampMs(raw: Any?): Long {
+        if (raw == null || raw == JSONObject.NULL) return 0L
+        if (raw is Number) {
+            val v = raw.toLong()
+            return if (v in 1L..9_999_999_999L) v * 1000L else v
+        }
+        val s = raw.toString().trim()
+        s.toLongOrNull()?.let { v ->
+            return if (v in 1L..9_999_999_999L) v * 1000L else v
+        }
+        return runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrDefault(0L)
+    }
+
+    internal fun parseNodesFromPayload(
+        payload: JSONObject,
+        fallbackFolderId: String = "",
+        treatUnknownAsFolder: Boolean = false,
+    ): Pair<List<KDocsFolderItem>, List<KDocsFileItem>> {
         val folders = ArrayList<KDocsFolderItem>()
         val files = ArrayList<KDocsFileItem>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val token = o.optString("file_token")
-                .ifBlank { o.optString("id") }
-                .ifBlank { o.optString("file_id") }
-                .trim()
-            val name = o.optString("name")
-                .ifBlank { o.optString("fname") }
-                .ifBlank { o.optString("title") }
-                .trim()
-            val type = o.optString("type")
-                .ifBlank { o.optString("ftype") }
-                .ifBlank { o.optString("file_type") }
-                .trim()
-            if (token.isBlank()) continue
-            if (type.equals("folder", ignoreCase = true) || type.equals("dir", ignoreCase = true)) {
-                if (name.isNotBlank()) folders += KDocsFolderItem(id = token, name = name)
-            } else if (isOnlineDocumentFile(type, name)) {
-                val mtime = o.optLong("mtime", 0L).takeIf { it > 0L }
-                    ?: o.optLong("modify_time", 0L).takeIf { it > 0L }
-                    ?: o.optLong("ctime", 0L)
-                val tsMs = if (mtime in 1..9_999_999_999L) mtime * 1000L else mtime
-                files += KDocsFileItem(
-                    fileToken = token,
-                    name = name.ifBlank { "金山在线文档" },
-                    fileType = type.ifBlank { "otl" },
-                    parentId = o.optString("parent_id").trim(),
-                    updatedAtMs = tsMs,
-                )
+        val arr = extractArrayFromPayload(
+            payload,
+            "files", "items", "list", "nodes", "folders", "drives", "docs", "records", "results", "children",
+        )
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("file_id")
+                    .ifBlank { o.optString("fileId") }
+                    .ifBlank { o.optString("file_token") }
+                    .ifBlank { o.optString("fileToken") }
+                    .ifBlank { o.optString("link_id") }
+                    .ifBlank { o.optString("node_id") }
+                    .ifBlank { o.optString("folder_id") }
+                    .ifBlank { o.optString("doc_id") }
+                    .ifBlank { o.optString("id") }
+                    .trim()
+                if (id.isBlank()) continue
+                val name = o.optString("name")
+                    .ifBlank { o.optString("file_name") }
+                    .ifBlank { o.optString("fileName") }
+                    .ifBlank { o.optString("folder_name") }
+                    .ifBlank { o.optString("title") }
+                    .trim()
+                val rawType = o.optString("file_type")
+                    .ifBlank { o.optString("fileType") }
+                    .ifBlank { o.optString("doc_type") }
+                    .ifBlank { o.optString("type") }
+                    .trim()
+                    .lowercase()
+                val isFolder = rawType in setOf("folder", "dir", "directory", "drive", "space", "文件夹", "目录") ||
+                    rawType.contains("folder") ||
+                    o.optBoolean("is_folder", false) ||
+                    o.optBoolean("is_dir", false) ||
+                    o.optBoolean("isFolder", false) ||
+                    (rawType.isBlank() && treatUnknownAsFolder)
+                if (isFolder) {
+                    if (name.isNotBlank()) folders += KDocsFolderItem(id = id, name = name)
+                } else if (isOnlineDocumentFile(rawType, name)) {
+                    files += KDocsFileItem(
+                        fileToken = id,
+                        name = name.ifBlank { "金山在线文档" },
+                        fileType = rawType.ifBlank { "otl" },
+                        parentId = o.optString("parent_id").ifBlank { o.optString("folder_id") }.trim().ifBlank { fallbackFolderId },
+                        url = o.optString("url").ifBlank { o.optString("web_url") }.ifBlank { o.optString("link_url") }.trim(),
+                        updatedAtMs = parseTimestampMs(
+                            o.opt("mtime") ?: o.opt("update_time") ?: o.opt("updated_at") ?: o.opt("modify_time") ?: o.opt("ctime"),
+                        ),
+                    )
+                }
+            }
+        }
+        if (folders.isEmpty() && files.isEmpty()) {
+            val rawText = payload.optString("rawText").trim()
+            if (rawText.isNotBlank()) {
+                val (rf, rd) = parseNodesFromRawText(rawText, fallbackFolderId)
+                folders += rf
+                files += rd
             }
         }
         return folders.distinctBy { it.id } to files.distinctBy { it.fileToken }
     }
 
+    internal fun parseNodesFromRawText(
+        rawText: String,
+        fallbackFolderId: String = "",
+    ): Pair<List<KDocsFolderItem>, List<KDocsFileItem>> {
+        if (rawText.isBlank()) return emptyList<KDocsFolderItem>() to emptyList()
+        val folders = LinkedHashMap<String, KDocsFolderItem>()
+        val files = LinkedHashMap<String, KDocsFileItem>()
+        val trimmed = rawText.trim()
+
+        val braceIdx = trimmed.indexOf('{')
+        val bracketIdx = trimmed.indexOf('[')
+        val jsonCandidate = when {
+            braceIdx >= 0 && (bracketIdx < 0 || braceIdx < bracketIdx) -> {
+                val end = trimmed.lastIndexOf('}')
+                if (end > braceIdx) trimmed.substring(braceIdx, end + 1) else null
+            }
+            bracketIdx >= 0 -> {
+                val end = trimmed.lastIndexOf(']')
+                if (end > bracketIdx) trimmed.substring(bracketIdx, end + 1) else null
+            }
+            else -> null
+        }
+        if (!jsonCandidate.isNullOrBlank()) {
+            val wrapped = when {
+                jsonCandidate.startsWith("{") -> runCatching { JSONObject(jsonCandidate) }.getOrNull()
+                jsonCandidate.startsWith("[") -> runCatching { JSONObject().put("items", JSONArray(jsonCandidate)) }.getOrNull()
+                else -> null
+            }
+            if (wrapped != null && wrapped.optString("rawText").isBlank()) {
+                val (f, d) = parseNodesFromPayload(wrapped, fallbackFolderId = fallbackFolderId)
+                if (f.isNotEmpty() || d.isNotEmpty()) return f to d
+            }
+        }
+
+        // 解析 Markdown / 纯文本中的金山文档链接或 ID 行
+        val kdocsUrlRegex = Regex("""https?://(?:www\.)?kdocs\.cn/l/([A-Za-z0-9_-]+)""")
+        val idRegex = Regex("""(?:file_id|file_token|link_id|doc_id|folder_id|id)\s*[:=：]\s*["'`]?([A-Za-z0-9_\-./]+)["'`]?""", RegexOption.IGNORE_CASE)
+        for (line in trimmed.lines()) {
+            val l = line.trim()
+            if (l.isEmpty()) continue
+            val isFolderLine = l.contains("folder", ignoreCase = true) || l.contains("文件夹") || l.contains("目录")
+            val urlMatch = kdocsUrlRegex.find(l)
+            val id = urlMatch?.groupValues?.get(1) ?: idRegex.find(l)?.groupValues?.get(1)?.trim().orEmpty()
+            if (id.isBlank()) continue
+            val cleanTitle = l.removePrefix("-").removePrefix("*").trim()
+                .replace(Regex("""\[([^\]\n]+)]\(https?://[^)]+\)"""), "$1")
+                .replace(kdocsUrlRegex, "")
+                .substringBefore('(').substringBefore('（').trim()
+                .ifBlank { if (isFolderLine) id else "金山在线文档" }
+            if (isFolderLine) {
+                folders[id] = KDocsFolderItem(id = id, name = cleanTitle)
+            } else if (isOnlineDocumentFile("", cleanTitle)) {
+                files[id] = KDocsFileItem(
+                    fileToken = id,
+                    name = cleanTitle,
+                    fileType = "otl",
+                    parentId = fallbackFolderId,
+                    url = urlMatch?.value.orEmpty(),
+                )
+            }
+        }
+        return folders.values.toList() to files.values.toList()
+    }
+
+    private fun buildPageArgs(tool: KDocsMcpTool, pageIdx: Int, folderId: String = ""): JSONObject {
+        val args = JSONObject()
+        if (folderId.isNotBlank()) {
+            when {
+                "parent_id" in tool.paramKeys -> args.put("parent_id", folderId)
+                "folder_id" in tool.paramKeys -> args.put("folder_id", folderId)
+                "dir_id" in tool.paramKeys -> args.put("dir_id", folderId)
+                "file_id" in tool.paramKeys -> args.put("file_id", folderId)
+            }
+        }
+        when {
+            "page_num" in tool.paramKeys -> args.put("page_num", pageIdx + 1)
+            "page" in tool.paramKeys -> args.put("page", pageIdx + 1)
+            "offset" in tool.paramKeys -> args.put("offset", pageIdx * 20)
+        }
+        if ("page_size" in tool.paramKeys) args.put("page_size", 20)
+        if ("limit" in tool.paramKeys) args.put("limit", 20)
+        if ("size" in tool.paramKeys) args.put("size", 20)
+        return args
+    }
+
+    // ==================== 业务接口 ====================
+
     suspend fun verifyAndFetchFolders(
         context: Context,
-        rawToken: String,
-        origin: String = KDocsConfig.DEFAULT_API_ORIGIN,
+        rawTokenInput: String,
+        origin: String = KDocsConfig.DEFAULT_MCP_ENDPOINT,
     ): Result<List<KDocsFolderItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = cleanToken(rawToken)
-            require(token.isNotBlank()) { "请先填写金山文档开放平台 Access Token" }
-            val resolvedOrigin = origin.trim().trimEnd('/').ifBlank { KDocsConfig.DEFAULT_API_ORIGIN }
+            val (endpoint, token) = parseEndpointAndToken(origin, rawTokenInput)
+            require(token.isNotBlank()) { "请填写金山文档 MCP Token（登录 kdocs.cn → 右上角更多 → 龙虾专属入口 → 复制 Token）" }
 
-            val userLabel = runCatching {
-                val u = getJson("$resolvedOrigin/api/v1/openapi/user/basic", token)
-                val d = u.optJSONObject("data") ?: u
-                d.optString("nickname").trim()
-                    .ifBlank { d.optString("name").trim() }
-                    .ifBlank { d.optString("account").trim() }
-            }.getOrDefault("")
-
-            val filesRoot = getJson(
-                "$resolvedOrigin/api/v1/openapi/personal/files?count=50&offset=0&order=desc&order_by=mtime",
-                token,
-            )
-            val (folders, _) = parseFilesResponse(filesRoot)
+            val (toolCount, folders) = withMcpSession(endpoint, token) { session ->
+                val collected = LinkedHashMap<String, KDocsFolderItem>()
+                val candidateTools = session.tools.values.filter { t ->
+                    val n = t.name.lowercase()
+                    val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
+                        n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write")
+                    !mutating && (n.contains("list") || n.contains("folder") || n.contains("dir") || n.contains("file") || n.contains("drive") || n.contains("space"))
+                }
+                for (tool in candidateTools.take(6)) {
+                    val isFolderDedicated = tool.name.lowercase().let { it.contains("folder") || it.contains("dir") || it.contains("drive") }
+                    val args = buildPageArgs(tool, 0)
+                    val payload = runCatching { session.call(tool.name, args) }
+                        .recoverCatching { if (args.length() > 0) session.call(tool.name, JSONObject()) else throw it }
+                        .getOrNull() ?: continue
+                    val (pageFolders, _) = parseNodesFromPayload(payload, treatUnknownAsFolder = isFolderDedicated)
+                    pageFolders.forEach { collected[it.id] = it }
+                }
+                session.tools.size to collected.values.toList()
+            }
 
             val prev = KDocsConfigStore.load(context)
             KDocsConfigStore.save(
                 context,
                 prev.copy(
-                    apiOrigin = resolvedOrigin,
+                    apiOrigin = endpoint,
                     accessToken = token,
-                    accountLabel = userLabel,
+                    accountLabel = "MCP 已连接（${toolCount} 个工具）",
                     cachedFolders = folders,
                 ),
             )
@@ -599,131 +1016,216 @@ object KDocsSyncService {
     }
 
     private fun listRemoteOnlineDocs(
-        origin: String,
-        token: String,
+        session: McpSession,
         spaceKey: String,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): List<KDocsFileItem> {
         val norm = normalizeSpaceKey(spaceKey)
         val collected = LinkedHashMap<String, KDocsFileItem>()
-        var offset = 0
-        var page = 0
-        while (page < 15) {
-            page += 1
-            onProgress(
-                (0.06f + 0.14f * (page / 15f)).coerceAtMost(0.20f),
-                "正在扫描金山在线文档（第 $page 页，已过滤出 ${collected.size} 篇）…",
-            )
-            val url = when (norm) {
-                ALL_DOCS_SENTINEL -> "$origin/api/v1/openapi/personal/files/flat?count=50&offset=$offset&order=desc&order_by=mtime"
-                ROOT_FOLDER_SENTINEL -> "$origin/api/v1/openapi/personal/files?count=50&offset=$offset&order=desc&order_by=mtime"
-                else -> "$origin/api/v1/openapi/personal/files?parent_id=${URLEncoder.encode(norm, "UTF-8")}&count=50&offset=$offset&order=desc&order_by=mtime"
+
+        val listTools = session.tools.values.filter { t ->
+            val n = t.name.lowercase()
+            val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
+                n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write")
+            !mutating && (n.contains("list") || n.contains("file") || n.contains("doc") || n.contains("recent"))
+        }.sortedByDescending { t ->
+            val n = t.name.lowercase()
+            when {
+                n.contains("list_file") || n.contains("file_list") || n.contains("get_file") -> 10
+                n.contains("recent") -> 8
+                n.contains("list") -> 6
+                else -> 2
             }
-            val root = runCatching { getJson(url, token) }.getOrElse {
+        }
+
+        // 1. 通过列表类工具扫描目录树
+        val primaryListTool = listTools.firstOrNull { !it.name.lowercase().contains("search") }
+        if (primaryListTool != null) {
+            val queue = ArrayDeque<String>()
+            val visited = HashSet<String>()
+            if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL) {
+                queue.add("")
+            } else {
+                queue.add(norm)
+            }
+            var rounds = 0
+            while (queue.isNotEmpty() && rounds < 20) {
+                val curFolder = queue.removeFirst()
+                if (!visited.add(curFolder)) continue
+                rounds += 1
+                val args = buildPageArgs(primaryListTool, 0, folderId = curFolder)
+                val payload = runCatching { session.call(primaryListTool.name, args) }
+                    .recoverCatching { if (args.length() > 0 && curFolder.isBlank()) session.call(primaryListTool.name, JSONObject()) else throw it }
+                    .getOrNull() ?: continue
+                val (subFolders, pageFiles) = parseNodesFromPayload(payload, fallbackFolderId = curFolder)
+                pageFiles.forEach { collected[it.fileToken] = it }
                 if (norm == ALL_DOCS_SENTINEL) {
-                    getJson("$origin/api/v1/openapi/personal/files?count=50&offset=$offset&order=desc&order_by=mtime", token)
-                } else {
-                    throw it
+                    subFolders.forEach { sf -> if (sf.id !in visited) queue.add(sf.id) }
                 }
+                onProgress(
+                    (0.08f + 0.12f * (rounds.toFloat() / 8f).coerceAtMost(1f)).coerceAtMost(0.20f),
+                    "正在扫描金山在线文档（已发现 ${collected.size} 篇）…",
+                )
             }
-            val (_, docs) = parseFilesResponse(root)
-            val before = collected.size
-            docs.forEach { collected[it.fileToken] = it }
-            val dataObj = root.optJSONObject("data")
-            val rawCount = dataObj?.optJSONArray("files")?.length()
-                ?: dataObj?.optJSONArray("items")?.length()
-                ?: 0
-            if (rawCount < 50 || collected.size == before) break
-            offset += 50
+        }
+
+        // 2. 若列表工具未发现文档，回退搜索或最近文档工具
+        if (collected.isEmpty()) {
+            val searchTools = session.tools.values.filter { t ->
+                val n = t.name.lowercase()
+                n.contains("search") || n.contains("recent") || n.contains("query")
+            }
+            for (st in searchTools.take(4)) {
+                val queries = if (st.name.lowercase().contains("search")) listOf("", " ", "的") else listOf("")
+                for (q in queries) {
+                    val args = JSONObject()
+                    when {
+                        "keyword" in st.paramKeys -> args.put("keyword", q)
+                        "query" in st.paramKeys -> args.put("query", q)
+                        "pattern" in st.paramKeys -> args.put("pattern", q)
+                        "q" in st.paramKeys -> args.put("q", q)
+                        "name" in st.paramKeys -> args.put("name", q)
+                    }
+                    if ("limit" in st.paramKeys) args.put("limit", 30)
+                    if ("page_size" in st.paramKeys) args.put("page_size", 30)
+                    val payload = runCatching { session.call(st.name, args) }
+                        .recoverCatching { session.call(st.name, JSONObject()) }
+                        .getOrNull() ?: continue
+                    val (_, found) = parseNodesFromPayload(payload)
+                    found.forEach { f ->
+                        if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL || f.parentId.isBlank() || f.parentId == norm) {
+                            collected[f.fileToken] = f
+                        }
+                    }
+                    if (collected.isNotEmpty()) break
+                }
+                if (collected.isNotEmpty()) break
+            }
         }
         return collected.values.toList()
     }
 
-    private fun fetchOnlineDocMarkdown(origin: String, token: String, file: KDocsFileItem): String {
-        val encToken = URLEncoder.encode(file.fileToken, "UTF-8")
-        // 1. 获取文件下载地址并下载正文
-        val dlUrl = runCatching {
-            val resp = getJson("$origin/api/v1/openapi/personal/files/$encToken/download", token)
-            val d = resp.optJSONObject("data") ?: resp
-            d.optString("url")
-                .ifBlank { d.optString("download_url") }
-                .trim()
-        }.getOrDefault("")
+    private fun readRemoteDocMarkdown(session: McpSession, file: KDocsFileItem): String {
+        val readTool = pickTool(
+            session.tools,
+            listOf(
+                "get_doc_content", "read_doc", "read_document", "get_file_content",
+                "read_file", "get_content", "kdocs_read", "wps_read_doc",
+            ),
+        ) { t ->
+            val n = t.name.lowercase()
+            (n.contains("read") || n.contains("get_content") || n.contains("content") || n.contains("export")) &&
+                !n.contains("write") && !n.contains("create") && !n.contains("update")
+        } ?: return ""
 
-        if (dlUrl.startsWith("http://") || dlUrl.startsWith("https://")) {
-            val bytes = runCatching {
-                val req = Request.Builder().url(dlUrl).get().build()
-                httpClient.newCall(req).execute().use { r ->
-                    if (r.isSuccessful) r.body?.bytes() else null
-                }
-            }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) {
-                // 检查是否为 ZIP/OOXML (.docx)
-                if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
-                    val md = docxBytesToMarkdown(bytes)
-                    if (md.isNotBlank()) return md
-                }
-                val text = bytes.toString(Charsets.UTF_8).trim()
-                if (text.isNotBlank()) {
-                    return if (text.contains("<html", ignoreCase = true) || text.contains("<p>", ignoreCase = true)) {
-                        OneNoteSyncService.oneNoteHtmlToMarkdown(text)
-                    } else {
-                        text
-                    }
-                }
-            }
+        val args = JSONObject()
+        when {
+            "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
+            "link_url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("link_url", file.url)
+            "file_id" in readTool.paramKeys -> args.put("file_id", file.fileToken)
+            "fileId" in readTool.paramKeys -> args.put("fileId", file.fileToken)
+            "file_token" in readTool.paramKeys -> args.put("file_token", file.fileToken)
+            "link_id" in readTool.paramKeys -> args.put("link_id", file.fileToken)
+            "doc_id" in readTool.paramKeys -> args.put("doc_id", file.fileToken)
+            "id" in readTool.paramKeys -> args.put("id", file.fileToken)
+            else -> args.put("file_id", file.fileToken)
         }
-        return ""
+        val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: return ""
+        val data = payload.optJSONObject("data") ?: payload
+        val raw = data.optString("markdown")
+            .ifBlank { data.optString("content") }
+            .ifBlank { data.optString("text") }
+            .ifBlank { data.optString("body") }
+            .ifBlank { payload.optString("rawText") }
+            .trim()
+        return if (raw.startsWith("<") && raw.contains("</")) htmlToMarkdown(raw) else raw
     }
 
-    private fun uploadOnlineDoc(
-        origin: String,
-        token: String,
+    private fun createOrUpdateRemoteDoc(
+        session: McpSession,
+        existingFileId: String?,
         title: String,
         bodyMarkdown: String,
-        tags: List<String>,
         spaceKey: String,
     ): String {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
-        val safeFileName = cleanTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60) + ".docx"
-        val finalMd = buildString {
-            append(bodyMarkdown.trim().ifBlank { cleanTitle })
-            val cleanTags = tags.map { it.trim().trimStart('#').trim() }.filter { it.isNotBlank() }.distinct()
-            val missingTags = cleanTags.filter { t -> !bodyMarkdown.contains("#$t", ignoreCase = true) }
-            if (missingTags.isNotEmpty()) {
-                append("\n\n").append(missingTags.joinToString(" ") { "#$it" })
-            }
-        }
-        val docxBytes = markdownToDocxBytes(cleanTitle, finalMd)
-        val normSpace = normalizeSpaceKey(spaceKey)
+        val cleanMd = bodyMarkdown.trim().ifBlank { cleanTitle }
 
-        val mpBuilder = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("file", safeFileName, docxBytes.toRequestBody(DOCX_MT))
-            .addFormDataPart("name", safeFileName)
-        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
-            mpBuilder.addFormDataPart("parent_id", normSpace)
-        }
-        val uploadUrl = appendAccessToken("$origin/api/v1/openapi/personal/files/upload", token)
-        val req = Request.Builder()
-            .url(uploadUrl)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .post(mpBuilder.build())
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            val root = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrElse {
-                error("金山文档上传返回非 JSON 响应（HTTP ${resp.code}）")
+        if (!existingFileId.isNullOrBlank()) {
+            val editTool = pickTool(
+                session.tools,
+                listOf("update_doc", "edit_doc", "write_doc", "update_file_content", "append_doc"),
+            ) { t ->
+                val n = t.name.lowercase()
+                (n.contains("update") || n.contains("edit") || n.contains("write") || n.contains("append")) &&
+                    (n.contains("doc") || n.contains("file") || n.contains("content"))
             }
-            checkKDocsResponse(root, resp.code)
-            val d = root.optJSONObject("data") ?: root
-            return d.optString("file_token")
-                .ifBlank { d.optString("id") }
-                .ifBlank { d.optString("file_id") }
-                .trim()
-                .ifBlank { "kdocs_${System.currentTimeMillis()}" }
+            if (editTool != null) {
+                val args = JSONObject()
+                when {
+                    "file_id" in editTool.paramKeys -> args.put("file_id", existingFileId)
+                    "fileId" in editTool.paramKeys -> args.put("fileId", existingFileId)
+                    "file_token" in editTool.paramKeys -> args.put("file_token", existingFileId)
+                    "doc_id" in editTool.paramKeys -> args.put("doc_id", existingFileId)
+                    else -> args.put("file_id", existingFileId)
+                }
+                when {
+                    "markdown" in editTool.paramKeys -> args.put("markdown", cleanMd)
+                    "content" in editTool.paramKeys -> args.put("content", cleanMd)
+                    "text" in editTool.paramKeys -> args.put("text", cleanMd)
+                    else -> args.put("content", cleanMd)
+                }
+                if (runCatching { session.call(editTool.name, args) }.isSuccess) {
+                    return existingFileId
+                }
+            }
         }
+
+        val createTool = pickTool(
+            session.tools,
+            listOf(
+                "create_doc", "create_document", "create_otl", "create_file",
+                "create_doc_by_markdown", "kdocs_create_doc", "new_doc",
+            ),
+        ) { t ->
+            val n = t.name.lowercase()
+            (n.contains("create") || n.contains("new")) &&
+                (n.contains("doc") || n.contains("file") || n.contains("otl") || n.contains("markdown") || n.contains("note"))
+        } ?: error("金山文档 MCP 未发现创建在线文档工具（已发现工具：${session.tools.keys.take(12).joinToString(", ")}）")
+
+        val args = JSONObject()
+        val pKeys = createTool.paramKeys
+        when {
+            "title" in pKeys -> args.put("title", cleanTitle)
+            "name" in pKeys -> args.put("name", cleanTitle)
+            "file_name" in pKeys -> args.put("file_name", cleanTitle)
+            else -> args.put("title", cleanTitle)
+        }
+        when {
+            "markdown" in pKeys -> args.put("markdown", cleanMd)
+            "content" in pKeys -> args.put("content", cleanMd)
+            "text" in pKeys -> args.put("text", cleanMd)
+            "body" in pKeys -> args.put("body", cleanMd)
+            else -> args.put("content", cleanMd)
+        }
+        val normSpace = normalizeSpaceKey(spaceKey)
+        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
+            when {
+                "parent_id" in pKeys -> args.put("parent_id", normSpace)
+                "folder_id" in pKeys -> args.put("folder_id", normSpace)
+                "dir_id" in pKeys -> args.put("dir_id", normSpace)
+            }
+        }
+
+        val resp = session.call(createTool.name, args)
+        val dataObj = resp.optJSONObject("data") ?: resp
+        val returnedId = dataObj.optString("file_id")
+            .ifBlank { dataObj.optString("file_token") }
+            .ifBlank { dataObj.optString("link_id") }
+            .ifBlank { dataObj.optString("doc_id") }
+            .ifBlank { dataObj.optString("id") }
+            .trim()
+        return returnedId.ifBlank { existingFileId?.takeIf { it.isNotBlank() } ?: "kdocs_${System.currentTimeMillis()}" }
     }
 
     suspend fun manualPull(
@@ -753,9 +1255,9 @@ object KDocsSyncService {
     ): Result<ExternalSyncReport> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = KDocsConfigStore.load(context)
-            require(cfg.isConfigured()) { "请先在金山文档页面配置并验证 Access Token" }
+            require(cfg.isConfigured()) { "请先在金山文档页面配置并验证 MCP Token" }
 
-            val origin = cfg.resolvedOrigin()
+            val endpoint = cfg.resolvedOrigin()
             val spaceKey = normalizeSpaceKey(rule.remoteSpaceId)
             val targetBoxName = rule.localBoxName.trim().ifBlank { "金山文档" }
             val box = repository.getBoxByName(targetBoxName)
@@ -780,189 +1282,201 @@ object KDocsSyncService {
             var pushedUpdated = 0
             var skipped = 0
 
-            // 阶段 A：拉取（金山在线文档 → 想记）
-            if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
-                onProgress(0.05f, "正在拉取金山在线文档「${rule.remoteSpaceName.ifBlank { "全部在线文档" }}」…")
-                val remoteDocs = listRemoteOnlineDocs(origin, cfg.accessToken, spaceKey, onProgress)
-                remoteDocs.forEachIndexed { idx, doc ->
-                    val title = stripDocExtension(doc.name).ifBlank { doc.name }
-                    val ratio = 0.22f + 0.38f * ((idx + 1).toFloat() / remoteDocs.size.coerceAtLeast(1))
-                    onProgress(ratio, "正在转换金山在线文档 (${idx + 1}/${remoteDocs.size})：${title.take(18)}")
-
-                    val existing = byRemote[doc.fileToken]
-                    val existingLocalNote = existing?.let { localById[it.localNoteId] }
-                    if (existing != null && existingLocalNote != null &&
-                        doc.updatedAtMs > 0L && doc.updatedAtMs <= existing.lastSyncedRemoteUpdatedMs
-                    ) {
-                        remoteCandidates += SyncDeduplicator.RemoteDocCandidate(doc.fileToken, title, "")
-                        skipped += 1
-                        return@forEachIndexed
+            withMcpSession(endpoint, cfg.accessToken) { session ->
+                // 阶段 A：拉取（金山文档在线文档 → 想记）
+                if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
+                    onProgress(0.06f, "正在拉取金山文档「${rule.remoteSpaceName.ifBlank { "全部在线文档" }}」…")
+                    val remoteDocs = listRemoteOnlineDocs(session, spaceKey, onProgress)
+                    remoteDocs.forEach { d ->
+                        remoteCandidates += SyncDeduplicator.RemoteDocCandidate(d.fileToken, d.name, "")
                     }
+                    remoteCandidatesLoaded = true
 
-                    val body = fetchOnlineDocMarkdown(origin, cfg.accessToken, doc).trim()
-                    remoteCandidates += SyncDeduplicator.RemoteDocCandidate(doc.fileToken, title, body)
-                    if (title.isBlank() && body.isBlank()) {
-                        skipped += 1
-                        return@forEachIndexed
-                    }
-                    val rHash = contentHash(title, body)
+                    remoteDocs.forEachIndexed { idx, item ->
+                        val ratio = 0.22f + 0.38f * ((idx + 1).toFloat() / remoteDocs.size.coerceAtLeast(1))
+                        onProgress(ratio, "正在导入金山在线文档 (${idx + 1}/${remoteDocs.size})：${item.name.take(18)}")
 
-                    if (existing != null && existingLocalNote != null) {
-                        val localMd = repository.loadContent(existingLocalNote)
-                        val lHash = contentHash(SearchText.displayTitle(existingLocalNote), localMd)
-                        val remoteChanged = rHash != existing.contentHash
-                        val localChanged = lHash != existing.contentHash &&
-                            existingLocalNote.updatedAt > existing.lastSyncedLocalUpdatedMs
-                        if (remoteChanged && (!localChanged || doc.updatedAtMs >= existingLocalNote.updatedAt)) {
-                            val updated = repository.saveMarkdown(existingLocalNote.id, title, body)
-                            val newMap = existing.copy(
-                                lastSyncedRemoteUpdatedMs = doc.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                                lastSyncedLocalUpdatedMs = updated?.updatedAt ?: System.currentTimeMillis(),
+                        val existing = byRemote[item.fileToken]
+                        val existingLocalNote = existing?.let { localById[it.localNoteId] }
+                        if (existing != null && existingLocalNote != null &&
+                            item.updatedAtMs > 0L && item.updatedAtMs <= existing.lastSyncedRemoteUpdatedMs
+                        ) {
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+
+                        val rawMd = readRemoteDocMarkdown(session, item).trim()
+                        val title = item.name.substringBeforeLast('.', item.name).trim().ifBlank { "金山在线文档" }
+                        if (title.isBlank() && rawMd.isBlank()) {
+                            skipped += 1
+                            return@forEachIndexed
+                        }
+                        val body = SyncImageResolver.localizeRemoteImages(
+                            context = context,
+                            markdown = rawMd.ifBlank { title },
+                            httpClient = httpClient,
+                            extraHeaders = mapOf("Referer" to "https://www.kdocs.cn/"),
+                            authHostHint = "wps.cn",
+                            bearerToken = cleanToken(cfg.accessToken),
+                        )
+                        val rHash = contentHash(title, body)
+
+                        if (existing != null && existingLocalNote != null) {
+                            val localMd = repository.loadContent(existingLocalNote)
+                            val lHash = contentHash(SearchText.displayTitle(existingLocalNote), localMd)
+                            val remoteChanged = rHash != existing.contentHash
+                            val localChanged = lHash != existing.contentHash &&
+                                existingLocalNote.updatedAt > existing.lastSyncedLocalUpdatedMs
+                            if (remoteChanged && (!localChanged || item.updatedAtMs >= existingLocalNote.updatedAt)) {
+                                val updated = repository.saveMarkdown(existingLocalNote.id, title, body)
+                                val newMap = existing.copy(
+                                    lastSyncedRemoteUpdatedMs = item.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                    lastSyncedLocalUpdatedMs = updated?.updatedAt ?: System.currentTimeMillis(),
+                                    contentHash = rHash,
+                                )
+                                byRemote[item.fileToken] = newMap
+                                byLocal[existingLocalNote.id] = newMap
+                                if (updated != null) localById[existingLocalNote.id] = updated
+                                pulledUpdated += 1
+                            } else {
+                                skipped += 1
+                            }
+                            return@forEachIndexed
+                        }
+
+                        val dup = localIndex.findDuplicate(
+                            title = title,
+                            body = body,
+                            preferredBoxId = box.id,
+                            excludeNoteIds = byLocal.keys,
+                        )
+                        if (dup != null) {
+                            val newMap = ExternalNoteMapping(
+                                localNoteId = dup.id,
+                                remoteId = item.fileToken,
+                                remoteSpaceId = spaceKey,
+                                lastSyncedRemoteUpdatedMs = item.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                lastSyncedLocalUpdatedMs = dup.updatedAt,
                                 contentHash = rHash,
                             )
-                            byRemote[doc.fileToken] = newMap
-                            byLocal[existingLocalNote.id] = newMap
-                            if (updated != null) localById[existingLocalNote.id] = updated
-                            pulledUpdated += 1
-                        } else {
+                            byRemote[item.fileToken] = newMap
+                            byLocal[dup.id] = newMap
                             skipped += 1
+                            return@forEachIndexed
                         }
-                        return@forEachIndexed
-                    }
 
-                    val dup = localIndex.findDuplicate(
-                        title = title,
-                        body = body,
-                        preferredBoxId = box.id,
-                        excludeNoteIds = byLocal.keys,
-                    )
-                    if (dup != null) {
+                        val created = repository.createBlank()
+                        repository.assignNoteToBox(created.id, box.id)
+                        val saved = repository.saveMarkdown(created.id, title, body) ?: created
+                        if (rule.tagFilter.isNotBlank()) {
+                            runCatching { repository.addTagToNote(saved.id, rule.tagFilter) }
+                        }
                         val newMap = ExternalNoteMapping(
-                            localNoteId = dup.id,
-                            remoteId = doc.fileToken,
+                            localNoteId = saved.id,
+                            remoteId = item.fileToken,
                             remoteSpaceId = spaceKey,
-                            lastSyncedRemoteUpdatedMs = doc.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                            lastSyncedLocalUpdatedMs = dup.updatedAt,
+                            lastSyncedRemoteUpdatedMs = item.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            lastSyncedLocalUpdatedMs = saved.updatedAt,
                             contentHash = rHash,
                         )
-                        byRemote[doc.fileToken] = newMap
-                        byLocal[dup.id] = newMap
-                        skipped += 1
-                        return@forEachIndexed
-                    }
-
-                    val created = repository.createBlank()
-                    repository.assignNoteToBox(created.id, box.id)
-                    val saved = repository.saveMarkdown(created.id, title, body) ?: created
-                    if (rule.tagFilter.isNotBlank()) {
-                        runCatching { repository.addTagToNote(saved.id, rule.tagFilter) }
-                    }
-                    val newMap = ExternalNoteMapping(
-                        localNoteId = saved.id,
-                        remoteId = doc.fileToken,
-                        remoteSpaceId = spaceKey,
-                        lastSyncedRemoteUpdatedMs = doc.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                        lastSyncedLocalUpdatedMs = saved.updatedAt,
-                        contentHash = rHash,
-                    )
-                    byRemote[doc.fileToken] = newMap
-                    byLocal[saved.id] = newMap
-                    localById[saved.id] = saved
-                    localIndex.register(saved, body)
-                    pulledNew += 1
-                }
-                remoteCandidatesLoaded = true
-            }
-
-            // 阶段 B：推送（想记 → 金山在线文档）
-            if (rule.direction == ExternalSyncDirection.PUSH || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
-                if (!remoteCandidatesLoaded) {
-                    runCatching { listRemoteOnlineDocs(origin, cfg.accessToken, spaceKey) }
-                        .getOrDefault(emptyList())
-                        .forEach { d ->
-                            remoteCandidates += SyncDeduplicator.RemoteDocCandidate(d.fileToken, stripDocExtension(d.name), "")
-                        }
-                    remoteCandidatesLoaded = true
-                }
-
-                val refreshedBoxNotes = repository.getAllNotes()
-                    .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
-                    .filter { it.boxId == box.id }
-                val filteredLocals = if (rule.tagFilter.isBlank()) {
-                    refreshedBoxNotes
-                } else {
-                    refreshedBoxNotes.filter { n ->
-                        repository.getTagsForNote(n.id).any { it.path.equals(rule.tagFilter, ignoreCase = true) }
+                        byRemote[item.fileToken] = newMap
+                        byLocal[saved.id] = newMap
+                        localById[saved.id] = saved
+                        localIndex.register(saved, body)
+                        pulledNew += 1
+                        delay(60L)
                     }
                 }
-                onProgress(0.64f, "正在将卡片盒「${box.name}」推送至金山在线文档（共 ${filteredLocals.size} 条）…")
 
-                val seenLocalPushFps = HashSet<String>()
-                filteredLocals.forEachIndexed { idx, localNote ->
-                    val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(localNote).ifBlank { localNote.body }.trim())
-                    val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
-                    if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
-                    if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
-                        skipped += 1
-                        return@forEachIndexed
+                // 阶段 B：推送（想记 → 金山文档在线文档）
+                if (rule.direction == ExternalSyncDirection.PUSH || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
+                    if (!remoteCandidatesLoaded) {
+                        runCatching { listRemoteOnlineDocs(session, spaceKey) }
+                            .getOrDefault(emptyList())
+                            .forEach { d ->
+                                remoteCandidates += SyncDeduplicator.RemoteDocCandidate(d.fileToken, d.name, "")
+                            }
+                        remoteCandidatesLoaded = true
                     }
-                    val lHash = contentHash(title, md)
-                    val existing = byLocal[localNote.id]
-                    if (existing != null) {
-                        if (lHash == existing.contentHash || localNote.updatedAt <= existing.lastSyncedLocalUpdatedMs) {
-                            skipped += 1
-                            return@forEachIndexed
-                        }
+
+                    val refreshedBoxNotes = repository.getAllNotes()
+                        .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                        .filter { it.boxId == box.id }
+                    val filteredLocals = if (rule.tagFilter.isBlank()) {
+                        refreshedBoxNotes
                     } else {
-                        val remoteDup = SyncDeduplicator.findRemoteDuplicate(
-                            title = title,
-                            body = md,
-                            candidates = remoteCandidates,
-                            excludeRemoteIds = byRemote.keys,
-                        )
-                        if (remoteDup != null) {
-                            val now = System.currentTimeMillis()
-                            val bound = ExternalNoteMapping(
-                                localNoteId = localNote.id,
-                                remoteId = remoteDup.remoteId,
-                                remoteSpaceId = spaceKey,
-                                lastSyncedRemoteUpdatedMs = now,
-                                lastSyncedLocalUpdatedMs = localNote.updatedAt,
-                                contentHash = lHash,
-                            )
-                            byRemote[remoteDup.remoteId] = bound
-                            byLocal[localNote.id] = bound
+                        refreshedBoxNotes.filter { n ->
+                            repository.getTagsForNote(n.id).any { it.path.equals(rule.tagFilter, ignoreCase = true) }
+                        }
+                    }
+                    onProgress(0.64f, "正在将卡片盒「${box.name}」推送至金山文档（共 ${filteredLocals.size} 条）…")
+
+                    val seenLocalPushFps = HashSet<String>()
+                    filteredLocals.forEachIndexed { idx, localNote ->
+                        val md = repository.loadContent(localNote).ifBlank { localNote.body }.trim()
+                        val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
+                        if (md.isBlank() && localNote.title.isBlank()) return@forEachIndexed
+                        if (!seenLocalPushFps.add(SyncDeduplicator.fingerprint(title, md))) {
                             skipped += 1
                             return@forEachIndexed
                         }
+                        val lHash = contentHash(title, md)
+                        val existing = byLocal[localNote.id]
+                        if (existing != null) {
+                            if (lHash == existing.contentHash || localNote.updatedAt <= existing.lastSyncedLocalUpdatedMs) {
+                                skipped += 1
+                                return@forEachIndexed
+                            }
+                        } else {
+                            val remoteDup = SyncDeduplicator.findRemoteDuplicate(
+                                title = title,
+                                body = md,
+                                candidates = remoteCandidates,
+                                excludeRemoteIds = byRemote.keys,
+                            )
+                            if (remoteDup != null) {
+                                val now = System.currentTimeMillis()
+                                val bound = ExternalNoteMapping(
+                                    localNoteId = localNote.id,
+                                    remoteId = remoteDup.remoteId,
+                                    remoteSpaceId = spaceKey,
+                                    lastSyncedRemoteUpdatedMs = now,
+                                    lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                                    contentHash = lHash,
+                                )
+                                byRemote[remoteDup.remoteId] = bound
+                                byLocal[localNote.id] = bound
+                                skipped += 1
+                                return@forEachIndexed
+                            }
+                        }
+
+                        val (pushMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
+                        val remoteId = createOrUpdateRemoteDoc(
+                            session = session,
+                            existingFileId = existing?.remoteId,
+                            title = title,
+                            bodyMarkdown = pushMd,
+                            spaceKey = spaceKey,
+                        )
+                        val now = System.currentTimeMillis()
+                        val newMap = ExternalNoteMapping(
+                            localNoteId = localNote.id,
+                            remoteId = remoteId,
+                            remoteSpaceId = spaceKey,
+                            lastSyncedRemoteUpdatedMs = now,
+                            lastSyncedLocalUpdatedMs = localNote.updatedAt,
+                            contentHash = lHash,
+                        )
+                        byRemote[remoteId] = newMap
+                        byLocal[localNote.id] = newMap
+                        remoteCandidates += SyncDeduplicator.RemoteDocCandidate(remoteId, title, md)
+                        if (existing != null) pushedUpdated += 1 else pushedNew += 1
+                        delay(80L)
+
+                        val ratio = 0.66f + 0.32f * ((idx + 1).toFloat() / filteredLocals.size.coerceAtLeast(1))
+                        onProgress(ratio, "正在推送至金山文档 (${idx + 1}/${filteredLocals.size})")
                     }
-
-                    val tags = repository.getTagsForNote(localNote.id).map { it.path }
-                    val remoteId = uploadOnlineDoc(
-                        origin = origin,
-                        token = cfg.accessToken,
-                        title = title,
-                        bodyMarkdown = md,
-                        tags = tags,
-                        spaceKey = spaceKey,
-                    )
-                    val now = System.currentTimeMillis()
-                    val newMap = ExternalNoteMapping(
-                        localNoteId = localNote.id,
-                        remoteId = remoteId,
-                        remoteSpaceId = spaceKey,
-                        lastSyncedRemoteUpdatedMs = now,
-                        lastSyncedLocalUpdatedMs = localNote.updatedAt,
-                        contentHash = lHash,
-                    )
-                    byRemote[remoteId] = newMap
-                    byLocal[localNote.id] = newMap
-                    remoteCandidates += SyncDeduplicator.RemoteDocCandidate(remoteId, title, md)
-                    if (existing != null) pushedUpdated += 1 else pushedNew += 1
-                    delay(120L)
-
-                    val ratio = 0.66f + 0.32f * ((idx + 1).toFloat() / filteredLocals.size.coerceAtLeast(1))
-                    onProgress(ratio, "正在推送至金山在线文档 (${idx + 1}/${filteredLocals.size})")
                 }
             }
 
@@ -999,17 +1513,26 @@ object KDocsSyncService {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = KDocsConfigStore.load(context)
-            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 金山文档」中配置 Access Token" }
+            require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → 金山文档」中配置 MCP Token" }
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
-            val md = bodyMarkdown.ifBlank { note.body }.trim()
-            uploadOnlineDoc(
-                origin = cfg.resolvedOrigin(),
-                token = cfg.accessToken,
-                title = title,
-                bodyMarkdown = md,
-                tags = tags,
-                spaceKey = targetFolderId,
-            )
+            val baseMd = bodyMarkdown.ifBlank { note.body }.trim()
+            val missingTags = tags.map { it.trim().trimStart('#') }.filter { it.isNotBlank() && !baseMd.contains("#$it") }
+            val md = if (missingTags.isNotEmpty()) {
+                val tagLine = missingTags.joinToString(" ") { "#$it" }
+                if (baseMd.isBlank()) tagLine else "$baseMd\n\n$tagLine"
+            } else {
+                baseMd
+            }
+            val (pushMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
+            withMcpSession(cfg.resolvedOrigin(), cfg.accessToken) { session ->
+                createOrUpdateRemoteDoc(
+                    session = session,
+                    existingFileId = null,
+                    title = title,
+                    bodyMarkdown = pushMd,
+                    spaceKey = targetFolderId,
+                )
+            }
         }
     }
 }

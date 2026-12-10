@@ -62,9 +62,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
     var progressText by remember { mutableStateOf("") }
 
     var manualFolderId by remember { mutableStateOf(TencentDocsSyncService.ALL_DOCS_SENTINEL) }
-    var manualBoxName by remember(boxes) {
-        mutableStateOf(boxes.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "默认卡片盒")
-    }
+    var manualBoxName by remember { mutableStateOf("腾讯文档") }
 
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ExternalSyncRule?>(null) }
@@ -104,7 +102,7 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
 
     fun runManualPull() {
         val label = spaceOptions.firstOrNull { it.first == manualFolderId }?.second ?: "全部在线文档"
-        val targetBox = manualBoxName.ifBlank { "腾讯文档" }
+        val targetBox = manualBoxName.trim().ifBlank { "腾讯文档" }
         com.davidzhu.wantnote.sync.EcosystemTaskManager.submitReportTask(
             context = context,
             platformKey = "tencent_docs",
@@ -265,12 +263,19 @@ internal fun TencentDocsSyncSubPage(snackbar: SnackbarHostState) {
                     selectedKey = manualBoxName,
                     onSelect = { id, _ -> manualBoxName = id },
                 )
+                WantTextField(
+                    value = manualBoxName,
+                    onValueChange = { manualBoxName = it },
+                    placeholder = "输入或自定义新卡片盒名称（不存在将自动创建）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 WantButton(
                     onClick = { runManualPull() },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即拉取到「$manualBoxName」")
+                    Text("立即拉取到「${manualBoxName.trim().ifBlank { "腾讯文档" }}」")
                 }
             }
 

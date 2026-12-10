@@ -1319,7 +1319,10 @@ fun HomeScreen(
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
                                 menuNote = null
-                                deleteTarget = target
+                                scope.launch {
+                                    kotlinx.coroutines.delay(40L)
+                                    deleteTarget = target
+                                }
                             }
                         }
 
@@ -1638,6 +1641,15 @@ fun HomeScreen(
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.TENCENT_DOCS to target
                                 }
                             }
+                            HomeMenuAction("发送到金山文档", enabled = !busy) {
+                                menuNote = null
+                                val kdCfg = com.davidzhu.wantnote.sync.KDocsConfigStore.load(context)
+                                if (!kdCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 金山文档」中填写 MCP Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.KDOCS to target
+                                }
+                            }
                             HomeMenuAction("发送到有道云笔记", enabled = !busy) {
                                 menuNote = null
                                 val ydCfg = com.davidzhu.wantnote.sync.YoudaoConfigStore.load(context)
@@ -1858,10 +1870,13 @@ fun HomeScreen(
                         showBatchDeleteDialog = false
                         if (targetIds.isNotEmpty()) {
                             exitMultiSelect()
-                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
-                                repository = repository,
-                                noteIds = targetIds,
-                            )
+                            scope.launch {
+                                kotlinx.coroutines.delay(60L)
+                                com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
+                                    repository = repository,
+                                    noteIds = targetIds,
+                                )
+                            }
                         }
                     },
                 ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -1929,11 +1944,15 @@ fun HomeScreen(
                         val id = target.note.id
                         val title = SearchText.displayTitle(target.note)
                         deleteTarget = null
-                        com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
-                            repository = repository,
-                            noteId = id,
-                            noteTitle = title,
-                        )
+                        menuNote = null
+                        scope.launch {
+                            kotlinx.coroutines.delay(60L)
+                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
+                                repository = repository,
+                                noteId = id,
+                                noteTitle = title,
+                            )
+                        }
                     },
                 ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
             },

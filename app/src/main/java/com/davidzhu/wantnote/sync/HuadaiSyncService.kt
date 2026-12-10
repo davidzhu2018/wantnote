@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -237,6 +238,18 @@ object HuadaiSyncService {
     @Volatile
     private var cachedHuadaiCdnHost: String? = null
 
+    @Volatile
+    private var signEndpointsUnsupported: Boolean = false
+
+    @Volatile
+    private var detailEndpointsUnsupported: Boolean = false
+
+    @Volatile
+    private var uploadEndpointUnsupported: Boolean = false
+
+    @Volatile
+    private var workingUploadEndpoint: String? = null
+
     private val HUADAI_CANDIDATE_HOSTS = listOf(
         "https://static.ihuadai.cn",
         "https://cdn.ihuadai.cn",
@@ -247,23 +260,42 @@ object HuadaiSyncService {
         "https://media.ihuadai.cn",
         "https://res.ihuadai.cn",
         "https://asset.ihuadai.cn",
+        "https://storage.ihuadai.cn",
+        "https://cos.ihuadai.cn",
+        "https://s3.ihuadai.cn",
+        "https://resource.ihuadai.cn",
+        "https://download.ihuadai.cn",
         "https://cdn.imiaoban.com",
         "https://static.imiaoban.com",
         "https://oss.imiaoban.com",
         "https://file.imiaoban.com",
         "https://img.imiaoban.com",
+        "https://storage.imiaoban.com",
+        "https://media.imiaoban.com",
         "https://huadai.imiaoban.com",
         "https://huadai-oss.imiaoban.com",
         "https://huadai-pro.oss-cn-shanghai.aliyuncs.com",
         "https://ihuadai-pro.oss-cn-shanghai.aliyuncs.com",
         "https://huadai.oss-cn-shanghai.aliyuncs.com",
         "https://ihuadai.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-storage.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-media.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-file.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-static.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-oss.oss-cn-shanghai.aliyuncs.com",
         "https://imiaoban.oss-cn-shanghai.aliyuncs.com",
+        "https://imiaoban-pro.oss-cn-shanghai.aliyuncs.com",
         "https://miaohua.oss-cn-shanghai.aliyuncs.com",
+        "https://miaohua-pro.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai-pro.cos.ap-shanghai.myqcloud.com",
+        "https://ihuadai-pro.cos.ap-shanghai.myqcloud.com",
+        "https://huadai.cos.ap-shanghai.myqcloud.com",
+        "https://imiaoban.cos.ap-shanghai.myqcloud.com",
         "https://ihuadai.oss-cn-hangzhou.aliyuncs.com",
         "https://huadai.oss-cn-hangzhou.aliyuncs.com",
         "https://huadai-pro.oss-cn-hangzhou.aliyuncs.com",
         "https://ihuadai.oss-cn-beijing.aliyuncs.com",
+        "https://api.ihuadai.cn",
         "https://openapi.ihuadai.cn",
     )
 
@@ -1026,32 +1058,71 @@ object HuadaiSyncService {
         return ""
     }
 
+    private fun fetchNoteDetailImageUrls(
+        origin: String,
+        apiKey: String,
+        uniqueId: String,
+    ): List<String> {
+        if (detailEndpointsUnsupported || uniqueId.isBlank()) return emptyList()
+        val encId = java.net.URLEncoder.encode(uniqueId, "UTF-8")
+        val endpoints = listOf(
+            "/block/$encId",
+            "/blocks/$encId",
+            "/notes/$encId",
+            "/note/$encId",
+            "/block/detail?unique_id=$encId",
+        )
+        var anySuccess = false
+        for (ep in endpoints) {
+            val resp = runCatching { getJson(origin, apiKey, ep) }.getOrNull() ?: continue
+            anySuccess = true
+            val dataObj = resp.optJSONObject("data") ?: resp
+            val inner = dataObj.optJSONObject("block") ?: dataObj.optJSONObject("note") ?: dataObj
+            val urls = extractStructuredImageUrls(dataObj, inner)
+            if (urls.isNotEmpty()) return urls
+        }
+        if (!anySuccess) {
+            detailEndpointsUnsupported = true
+        }
+        return emptyList()
+    }
+
     private fun resolveHuadaiFileUrlViaApi(
         origin: String,
         apiKey: String,
         fileId: String,
         path: String,
     ): String? {
+        if (signEndpointsUnsupported) return null
         val endpoints = ArrayList<String>()
         if (fileId.isNotBlank()) {
             val encId = java.net.URLEncoder.encode(fileId, "UTF-8")
             endpoints += "/file/$encId"
             endpoints += "/files/$encId"
             endpoints += "/file/url?file_id=$encId"
+            endpoints += "/file/download?file_id=$encId"
         }
         if (path.isNotBlank()) {
             val encPath = java.net.URLEncoder.encode(path, "UTF-8")
             endpoints += "/file/url?path=$encPath"
+            endpoints += "/file/sign?path=$encPath"
+            endpoints += "/oss/sign?path=$encPath"
+            endpoints += "/file/presign?path=$encPath"
             if (fileId.isNotBlank()) {
                 val encId = java.net.URLEncoder.encode(fileId, "UTF-8")
                 endpoints += "/block/file?file_id=$encId&path=$encPath"
             }
         }
+        var anyHttpSuccess = false
         for (ep in endpoints) {
             val resp = runCatching { getJson(origin, apiKey, ep) }.getOrNull() ?: continue
+            anyHttpSuccess = true
             val dataObj = resp.optJSONObject("data") ?: resp
             extractUrlFromAny(dataObj)?.let { return it }
             extractUrlFromAny(resp.opt("data"))?.let { return it }
+        }
+        if (!anyHttpSuccess) {
+            signEndpointsUnsupported = true
         }
         return null
     }
@@ -1061,6 +1132,7 @@ object HuadaiSyncService {
         origin: String,
         apiKey: String,
         markdown: String,
+        uniqueId: String = "",
     ): String {
         if (!markdown.contains(HUADAI_FILE_SCHEME)) return markdown
         val cleanKey = cleanApiKey(apiKey)
@@ -1068,14 +1140,28 @@ object HuadaiSyncService {
             "Referer" to "https://ihuadai.cn/",
             "Origin" to "https://ihuadai.cn",
         )
+        // 0.42.3：若列表接口未返回签名 URL，先尝试单条笔记详情接口获取签名图片链接
+        val detailUrls = if (uniqueId.isNotBlank()) {
+            fetchNoteDetailImageUrls(origin, apiKey, uniqueId)
+        } else {
+            emptyList()
+        }
         return HUADAI_MARKER_REGEX.replace(markdown) { m ->
             val alt = m.groupValues[1].ifBlank { "图片" }
             val markerUrl = m.groupValues[2]
             val path = parseQueryParam(markerUrl, "path").trimStart('/')
             val fileId = parseQueryParam(markerUrl, "file_id")
             val name = parseQueryParam(markerUrl, "name")
+            val pathTail = path.substringAfterLast('/')
 
             val candidates = ArrayList<String>()
+            if (detailUrls.isNotEmpty()) {
+                detailUrls.firstOrNull { u ->
+                    (name.isNotBlank() && u.contains(name, ignoreCase = true)) ||
+                        (pathTail.isNotBlank() && u.contains(pathTail, ignoreCase = true)) ||
+                        (fileId.isNotBlank() && u.contains(fileId, ignoreCase = true))
+                }?.let { candidates += it }
+            }
             resolveHuadaiFileUrlViaApi(origin, apiKey, fileId, path)?.let { candidates += it }
             if (path.isNotBlank()) {
                 cachedHuadaiCdnHost?.let { host ->
@@ -1104,10 +1190,86 @@ object HuadaiSyncService {
                 }
                 "![$alt]($localPath)"
             } else {
-                val label = name.ifBlank { fileId.ifBlank { path.substringAfterLast('/') } }.ifBlank { "未命名图片" }
+                val label = name.ifBlank { fileId.ifBlank { pathTail } }.ifBlank { "未命名图片" }
                 "> [话袋图片：$label]"
             }
         }
+    }
+
+    internal data class HuadaiUploadedFile(
+        val fileId: String,
+        val path: String,
+        val url: String,
+        val name: String,
+    )
+
+    private fun probeUploadImageToHuadai(
+        origin: String,
+        apiKey: String,
+        imageUrl: String,
+    ): HuadaiUploadedFile? {
+        if (uploadEndpointUnsupported || !SyncImageResolver.isRemoteUrl(imageUrl)) return null
+        val cleanKey = cleanApiKey(apiKey)
+        if (cleanKey.isBlank()) return null
+        val downloaded = runCatching {
+            val req = Request.Builder().url(imageUrl).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return@use null
+                val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()?.ifBlank { "image/jpeg" } ?: "image/jpeg"
+                bytes to ct
+            }
+        }.getOrNull() ?: return null
+
+        val (bytes, contentType) = downloaded
+        val ext = when {
+            contentType.contains("png", ignoreCase = true) -> "png"
+            contentType.contains("webp", ignoreCase = true) -> "webp"
+            contentType.contains("gif", ignoreCase = true) -> "gif"
+            else -> "jpg"
+        }
+        val fileName = "wantnote_${System.currentTimeMillis()}.$ext"
+        val candidateEndpoints = workingUploadEndpoint?.let { listOf(it) }
+            ?: listOf("/file/upload", "/files/upload", "/block/upload-file", "/upload")
+
+        var anyHttp2xx = false
+        for (ep in candidateEndpoints) {
+            val url = "${origin.trimEnd('/')}/open/api/v1$ep"
+            val body = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, bytes.toRequestBody(contentType.toMediaType()))
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer $cleanKey")
+                .addHeader("Accept", "application/json")
+                .post(body)
+                .build()
+            val parsed = runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    anyHttp2xx = true
+                    val raw = resp.body?.string().orEmpty()
+                    val root = JSONObject(raw)
+                    val code = root.optInt("code", 200)
+                    if (code != 200 && code != 0) return@use null
+                    val data = root.optJSONObject("data") ?: root
+                    val fid = data.optString("file_id").ifBlank { data.optString("fileId") }.ifBlank { data.optString("id") }.trim()
+                    val fpath = data.optString("path").ifBlank { data.optString("oss_path") }.trim()
+                    val furl = extractUrlFromAny(data).orEmpty()
+                    if (fid.isNotBlank() || fpath.isNotBlank() || furl.isNotBlank()) {
+                        workingUploadEndpoint = ep
+                        HuadaiUploadedFile(fid, fpath, furl.ifBlank { imageUrl }, fileName)
+                    } else null
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        if (!anyHttp2xx && workingUploadEndpoint == null) {
+            uploadEndpointUnsupported = true
+        }
+        return null
     }
 
     internal fun buildUploadBlockPayload(
@@ -1115,11 +1277,12 @@ object HuadaiSyncService {
         bodyMarkdown: String,
         folderId: String?,
         createTimeSec: Long = System.currentTimeMillis() / 1000L,
+        uploadedFiles: List<HuadaiUploadedFile> = emptyList(),
     ): JSONObject {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
         val cleanBody = SyncImageResolver.expandGalleryBlocksToMarkdown(bodyMarkdown).trim().ifBlank { cleanTitle }
         val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
-        // 0.42.2：话袋 Open API upload-block (type=1) 直接以纯文本/Markdown 存储 content（发送 Quill JSON 会被原样展示为源码）
+        // 0.42.3：话袋 Open API upload-block (type=1) 直接以 Markdown 存储 content，并附带图片/附件元数据数组
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
@@ -1128,9 +1291,30 @@ object HuadaiSyncService {
             put("is_collect", 0)
             put("is_todo", 0)
             put("status", 1)
-            if (imageUrls.isNotEmpty()) {
-                put("images", JSONArray(imageUrls))
-                put("img_urls", JSONArray(imageUrls))
+            if (imageUrls.isNotEmpty() || uploadedFiles.isNotEmpty()) {
+                val effectiveUrls = if (uploadedFiles.isNotEmpty()) uploadedFiles.map { it.url } else imageUrls
+                put("images", JSONArray(effectiveUrls))
+                put("img_urls", JSONArray(effectiveUrls))
+                val fileArr = JSONArray()
+                if (uploadedFiles.isNotEmpty()) {
+                    uploadedFiles.forEach { uf ->
+                        fileArr.put(
+                            JSONObject().apply {
+                                put("type", "image")
+                                put("name", uf.name)
+                                if (uf.fileId.isNotBlank()) put("file_id", uf.fileId)
+                                if (uf.path.isNotBlank()) put("path", uf.path)
+                                if (uf.url.isNotBlank()) put("url", uf.url)
+                            },
+                        )
+                    }
+                } else {
+                    effectiveUrls.forEach { u ->
+                        fileArr.put(JSONObject().put("type", "image").put("url", u))
+                    }
+                }
+                put("file_list", fileArr)
+                put("attachments", fileArr)
             }
             val fidNum = folderId?.trim()?.toLongOrNull()
             if (fidNum != null && fidNum >= 0L) {
@@ -1176,12 +1360,20 @@ object HuadaiSyncService {
             return existingUniqueId
         }
 
+        val expandedBody = SyncImageResolver.expandGalleryBlocksToMarkdown(finalBody)
+        val remoteImgs = SyncImageResolver.extractRemoteImageUrls(expandedBody)
+        val uploadedFiles = if (remoteImgs.isNotEmpty() && !uploadEndpointUnsupported) {
+            remoteImgs.mapNotNull { u -> probeUploadImageToHuadai(origin, apiKey, u) }
+        } else {
+            emptyList()
+        }
         val normSpace = normalizeSpaceKey(spaceKey)
         val targetFolderId = if (normSpace == ALL_FOLDERS_SENTINEL) UNFILED_FOLDER_ID else normSpace
         val uploadPayload = buildUploadBlockPayload(
             title = cleanTitle,
-            bodyMarkdown = finalBody,
+            bodyMarkdown = expandedBody,
             folderId = targetFolderId,
+            uploadedFiles = uploadedFiles,
         )
         val resp = postJson(origin, apiKey, "/block/upload-block", uploadPayload)
         val dataObj = resp.optJSONObject("data") ?: resp
@@ -1279,6 +1471,7 @@ object HuadaiSyncService {
                         origin = origin,
                         apiKey = cfg.apiKey,
                         markdown = rawBody,
+                        uniqueId = item.uniqueId,
                     )
                     val body = SyncImageResolver.localizeRemoteImages(
                         context = context,

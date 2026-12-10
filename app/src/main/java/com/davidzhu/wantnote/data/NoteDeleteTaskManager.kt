@@ -1,21 +1,24 @@
 package com.davidzhu.wantnote.data
 
-import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 0.41.4：全局后台笔记删除任务状态，供 WantNoteApp 顶部全局悬浮进度 Toast 实时展示。
+ * 0.41.4 / 0.42.3：全局后台笔记删除任务状态，供 WantNoteApp 顶部全局悬浮进度条实时展示。
  */
 data class NoteDeleteTaskState(
     val isRunning: Boolean = false,
+    val showBanner: Boolean = false,
     val current: Int = 0,
     val total: Int = 0,
     val stageLabel: String = "",
@@ -24,11 +27,13 @@ data class NoteDeleteTaskState(
 )
 
 /**
- * 0.41.4：笔记删除全局后台任务队列（同时覆盖单条删除与主页多选批量删除）。
+ * 0.41.4 / 0.42.3：笔记删除全局后台任务队列（同时覆盖单条删除与主页多选批量删除）。
  *
  * - 使用应用级后台协程作用域（[SupervisorJob] + [Dispatchers.IO]），脱离页面生命周期，
- *   提交后即可自由切页或继续操作，彻底消除主页多选删除结束时的状态竞争与闪退。
- * - 所有删除请求经单通道串行执行，避免并发写库冲突，并通过 [state] 驱动全局顶部悬浮进度条与完成 Toast。
+ *   提交后即可自由切页或继续操作。
+ * - 所有状态变更统一通过 [MutableStateFlow.update] 原子更新，避免主线程/IO 线程读写竞争。
+ * - 单条删除默认延迟 250ms 再展示悬浮条（常规单条删除在数毫秒内完成，直接弹完成 Toast，
+ *   彻底避免弹窗关闭瞬间与顶栏 `AnimatedVisibility` + 进度动画并发触发导致闪退）。
  */
 object NoteDeleteTaskManager {
 
@@ -55,7 +60,21 @@ object NoteDeleteTaskManager {
             workerStarted = true
             scope.launch {
                 for (job in queue) {
-                    runJob(job)
+                    try {
+                        runJob(job)
+                    } catch (_: Throwable) {
+                        _state.update {
+                            NoteDeleteTaskState(
+                                isRunning = false,
+                                showBanner = false,
+                                current = 0,
+                                total = 0,
+                                stageLabel = "",
+                                lastResultId = resultSeq.incrementAndGet(),
+                                lastResultMessage = "删除失败，请重试",
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -81,13 +100,16 @@ object NoteDeleteTaskManager {
         if (ids.isEmpty()) return
         ensureWorkerStarted()
         val label = customLabel ?: if (ids.size == 1) "正在删除笔记…" else "正在批量删除 ${ids.size} 篇笔记…"
-        if (!_state.value.isRunning) {
-            _state.value = _state.value.copy(
-                isRunning = true,
-                current = 0,
-                total = ids.size,
-                stageLabel = label,
-            )
+        if (ids.size > 1) {
+            _state.update { cur ->
+                if (cur.isRunning) cur else cur.copy(
+                    isRunning = true,
+                    showBanner = true,
+                    current = 0,
+                    total = ids.size,
+                    stageLabel = label,
+                )
+            }
         }
         queue.trySend(DeleteJob(repository = repository, noteIds = ids, label = label))
     }
@@ -95,29 +117,49 @@ object NoteDeleteTaskManager {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun runJob(job: DeleteJob) {
         val total = job.noteIds.size
-        _state.value = _state.value.copy(
-            isRunning = true,
-            current = 0,
-            total = total,
-            stageLabel = job.label,
-        )
-        val (deletedCount, failedCount) = runCatching {
+        val immediateBanner = total > 1
+        _state.update { cur ->
+            cur.copy(
+                isRunning = true,
+                showBanner = immediateBanner,
+                current = 0,
+                total = total,
+                stageLabel = job.label,
+            )
+        }
+        val delayedBannerJob: Job? = if (!immediateBanner) {
+            scope.launch {
+                delay(280L)
+                _state.update { cur ->
+                    if (cur.isRunning) cur.copy(showBanner = true) else cur
+                }
+            }
+        } else {
+            null
+        }
+
+        val (deletedCount, failedCount) = try {
             if (total == 1) {
                 val ok = job.repository.deleteNote(job.noteIds.first())
-                _state.value = _state.value.copy(current = 1, total = 1)
+                _state.update { cur -> cur.copy(current = 1, total = 1) }
                 if (ok) (1 to 0) else (0 to 0)
             } else {
                 job.repository.deleteNotes(job.noteIds) { done, all ->
-                    _state.value = _state.value.copy(
-                        isRunning = true,
-                        current = done,
-                        total = all,
-                        stageLabel = if (done >= all) "正在清理附件缓存…" else "正在删除笔记（$done/$all）…",
-                    )
+                    _state.update { cur ->
+                        cur.copy(
+                            isRunning = true,
+                            showBanner = true,
+                            current = done,
+                            total = all,
+                            stageLabel = if (done >= all) "正在清理附件缓存…" else "正在删除笔记（$done/$all）…",
+                        )
+                    }
                 }
             }
-        }.getOrElse {
+        } catch (_: Throwable) {
             0 to total
+        } finally {
+            delayedBannerJob?.cancel()
         }
 
         val msg = when {
@@ -128,13 +170,16 @@ object NoteDeleteTaskManager {
             else -> "已删除 $deletedCount 篇笔记，另有 $failedCount 篇删除失败"
         }
         val hasMoreQueued = !queue.isEmpty
-        _state.value = NoteDeleteTaskState(
-            isRunning = hasMoreQueued,
-            current = if (hasMoreQueued) 0 else total,
-            total = if (hasMoreQueued) 0 else total,
-            stageLabel = if (hasMoreQueued) "准备下一批删除任务…" else "",
-            lastResultId = resultSeq.incrementAndGet(),
-            lastResultMessage = msg,
-        )
+        _state.update {
+            NoteDeleteTaskState(
+                isRunning = hasMoreQueued,
+                showBanner = hasMoreQueued,
+                current = if (hasMoreQueued) 0 else total,
+                total = if (hasMoreQueued) 0 else total,
+                stageLabel = if (hasMoreQueued) "准备下一批删除任务…" else "",
+                lastResultId = resultSeq.incrementAndGet(),
+                lastResultMessage = msg,
+            )
+        }
     }
 }

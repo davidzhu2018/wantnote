@@ -630,7 +630,7 @@ fun WantNoteApp(
                 )
             }
             AnimatedVisibility(
-                visible = deleteTaskState.isRunning,
+                visible = deleteTaskState.isRunning && deleteTaskState.showBanner,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
             ) {
@@ -872,13 +872,25 @@ private fun NoteDeleteGlobalProgressBanner(state: NoteDeleteTaskState) {
                 )
             }
         }
-        if (state.total > 1) {
-            WantLinearProgressIndicator(
-                progress = { (state.current.toFloat() / safeTotal.toFloat()).coerceIn(0.04f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        val fraction = if (state.total > 1) {
+            (state.current.toFloat() / safeTotal.toFloat()).coerceIn(0.06f, 1f)
         } else {
-            WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            0.55f
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.error),
+            )
         }
     }
 }

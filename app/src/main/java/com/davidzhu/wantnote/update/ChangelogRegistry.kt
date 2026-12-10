@@ -32,6 +32,17 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.3",
+            date = "2026-12-10",
+            items = listOf(
+                "紧急修复单笔记删除与多选删除闪退：删除任务状态升级为原子更新并加装异常保护，优化删除确认弹窗与全局进度条动画时序，同时加固时间戳视图分组索引读取",
+                "重新启用金山文档并升级为官方云端 MCP（Streamable HTTP）连接，同步恢复生态互联、桥接平台池与「发送到金山文档」入口，内置网页获取 Token 与官方接入指南超链接",
+                "修复腾讯文档手动拉取获取不到笔记：放宽在线文档节点类型识别（兼容 wiki_file / 数值型 / 中文文档类型），修复 rawText 文本/链接文件解析，补充根目录回退与 search_space_file 的 pattern 参数探测",
+                "全平台「手动拉取到想记」统一新增自定义卡片盒输入框：所有支持单向拉取的生态平台在想记卡片盒下拉框下方均支持直接输入任意新名称并自动创建卡片盒",
+                "持续增强话袋图文同步：拉取端新增单条笔记详情接口探测、签名接口负缓存与 COS/OSS 节点扩展；推送端新增文件上传接口探测并补齐 file_list / attachments 图片元数据",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.2",
             date = "2026-12-10",
             items = listOf(

@@ -62,8 +62,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal val VISIBLE_BRIDGE_PLATFORMS: List<BridgePlatform> = BridgePlatform.entries.filterNot {
     it == BridgePlatform.ORCA ||
         it == BridgePlatform.ONENOTE ||
-        it == BridgePlatform.GOOGLE_KEEP ||
-        it == BridgePlatform.KDOCS
+        it == BridgePlatform.GOOGLE_KEEP
 }
 
 @Composable
