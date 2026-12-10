@@ -223,9 +223,10 @@ object SnapNoteSyncService {
     private val JSON_MT = "application/json".toMediaType()
 
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     /**
@@ -631,20 +632,33 @@ object SnapNoteSyncService {
             .addHeader("Accept", "application/json")
             .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_MT))
             .build()
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (resp.code == 401 || resp.code == 403) {
-                error("闪念笔记 Token 无效或该能力未开启（HTTP ${resp.code}）")
+        var lastErr: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                return@withContext http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.code == 401 || resp.code == 403) {
+                        error("闪念笔记 Token 无效或该能力未开启（HTTP ${resp.code}）")
+                    }
+                    if (!resp.isSuccessful) {
+                        error("闪念笔记调用 $name 失败（HTTP ${resp.code}）：${raw.take(180)}")
+                    }
+                    val obj = runCatching { JSONObject(raw) }.getOrElse {
+                        error("闪念笔记返回非 JSON 响应：${raw.take(140)}")
+                    }
+                    checkResponseError(obj)
+                    obj
+                }
+            } catch (e: java.io.IOException) {
+                lastErr = e
+                if (attempt == 0) {
+                    delay(500L)
+                } else {
+                    throw IllegalStateException("闪念笔记请求超时或连接中断（$name）：${e.message ?: "请确认电脑端闪念笔记服务运行正常且处于同一局域网"}", e)
+                }
             }
-            if (!resp.isSuccessful) {
-                error("闪念笔记调用 $name 失败（HTTP ${resp.code}）：${raw.take(180)}")
-            }
-            val obj = runCatching { JSONObject(raw) }.getOrElse {
-                error("闪念笔记返回非 JSON 响应：${raw.take(140)}")
-            }
-            checkResponseError(obj)
-            obj
         }
+        throw lastErr ?: IllegalStateException("闪念笔记调用 $name 失败")
     }
 
     /**
@@ -729,13 +743,16 @@ object SnapNoteSyncService {
         baseUrl: String,
         token: String,
         spaceKey: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): List<String> {
         val norm = normalizeSpaceKey(spaceKey)
         val uuids = LinkedHashSet<String>()
-        for (page in 1..20) {
+        val pageSize = 30
+        for (page in 1..30) {
+            onProgress(0.08f + 0.04f * (page.coerceAtMost(10) / 10f), "正在检索闪念笔记列表（第 $page 页）…")
             val args = JSONObject().apply {
                 put("page", page)
-                put("num", 50)
+                put("num", pageSize)
                 put("sort_field", "updated_at")
                 put("sort_order", "desc")
                 put("response_mode", "compact")
@@ -751,15 +768,19 @@ object SnapNoteSyncService {
             }
             val resp = callCapability(baseUrl, token, "snapnote.memo_search", args)
             val data = extractPayloadData(resp)
-            val items = data.optJSONArray("items") ?: JSONArray()
+            val items = data.optJSONArray("items") ?: data.optJSONArray("notes") ?: JSONArray()
+            val beforeCount = uuids.size
             for (i in 0 until items.length()) {
                 val itObj = items.optJSONObject(i) ?: continue
-                val id = itObj.optString("uuid").ifBlank { itObj.optString("note_uuid") }.trim()
+                val id = itObj.optString("uuid")
+                    .ifBlank { itObj.optString("note_uuid") }
+                    .ifBlank { itObj.optString("id") }
+                    .trim()
                 if (id.isNotEmpty()) uuids += id
             }
-            val hasMore = data.optBoolean("has_more", false)
-            if (!hasMore || items.length() == 0) break
-            delay(50L)
+            val hasMore = data.optBoolean("has_more", items.length() >= pageSize)
+            if (!hasMore || items.length() == 0 || uuids.size == beforeCount) break
+            delay(40L)
         }
         return uuids.toList()
     }
@@ -768,11 +789,15 @@ object SnapNoteSyncService {
         baseUrl: String,
         token: String,
         spaceKey: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): List<SnapNoteMemoItem> {
-        val uuids = searchMemoUuids(baseUrl, token, spaceKey)
+        val uuids = searchMemoUuids(baseUrl, token, spaceKey, onProgress)
         if (uuids.isEmpty()) return emptyList()
         val out = ArrayList<SnapNoteMemoItem>()
-        for (chunk in uuids.chunked(20)) {
+        val chunks = uuids.chunked(8)
+        chunks.forEachIndexed { chunkIdx, chunk ->
+            val ratio = 0.12f + 0.08f * ((chunkIdx + 1).toFloat() / chunks.size.coerceAtLeast(1))
+            onProgress(ratio, "正在读取闪念笔记详情 (${out.size}/${uuids.size})…")
             val batchRes = runCatching {
                 val resp = callCapability(
                     baseUrl,
@@ -780,7 +805,10 @@ object SnapNoteSyncService {
                     "snapnote.memo_get_many",
                     JSONObject()
                         .put("note_uuids", JSONArray().apply { chunk.forEach { put(it) } })
-                        .put("response_mode", "readable"),
+                        .put("response_mode", "readable")
+                        .put("include_properties", false)
+                        .put("include_relations", false)
+                        .put("include_ocr", false),
                 )
                 val data = extractPayloadData(resp)
                 val arr = data.optJSONArray("items") ?: data.optJSONArray("notes") ?: JSONArray()
@@ -800,16 +828,21 @@ object SnapNoteSyncService {
                             baseUrl,
                             token,
                             "snapnote.memo_get",
-                            JSONObject().put("note_uuid", uid).put("response_mode", "readable"),
+                            JSONObject()
+                                .put("note_uuid", uid)
+                                .put("response_mode", "readable")
+                                .put("include_properties", false)
+                                .put("include_relations", false)
+                                .put("include_ocr", false),
                         )
                         val data = extractPayloadData(singleResp)
                         val itemObj = data.optJSONObject("item") ?: data
                         parseMemoItem(itemObj)
                     }.getOrNull()?.let { out += it }
-                    delay(30L)
+                    delay(20L)
                 }
             }
-            delay(40L)
+            delay(30L)
         }
         return out
     }
@@ -876,7 +909,7 @@ object SnapNoteSyncService {
             // 阶段 A：拉取（闪念笔记 → 想记）
             if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
                 onProgress(0.12f, "正在拉取闪念笔记「${rule.remoteSpaceName.ifBlank { "全部笔记" }}」…")
-                val remoteItems = fetchRemoteMemos(baseUrl, cfg.apiToken, spaceKey)
+                val remoteItems = fetchRemoteMemos(baseUrl, cfg.apiToken, spaceKey, onProgress)
                 remoteItems.forEach { n ->
                     remoteCandidates += SyncDeduplicator.RemoteDocCandidate(n.uuid, n.title, n.content)
                 }

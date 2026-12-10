@@ -48,6 +48,7 @@ data class WpsNoteSummary(
     val title: String,
     val updatedAtMs: Long = 0L,
     val tags: List<String> = emptyList(),
+    val intro: String = "",
 )
 
 data class WpsNoteConfig(
@@ -342,7 +343,11 @@ object WpsNoteSyncService {
             throw IllegalStateException(msg)
         }
         result.optJSONObject("structuredContent")?.let { return it }
-        val text = extractTextFromContent(result)
+        var text = extractTextFromContent(result).trimStart('﻿').trim()
+        if (text.startsWith("```")) {
+            text = text.removePrefix("```json").removePrefix("```JSON").removePrefix("```")
+                .removeSuffix("```").trim()
+        }
         if (text.startsWith("{")) {
             runCatching { JSONObject(text) }.getOrNull()?.let { return it }
         }
@@ -440,7 +445,7 @@ object WpsNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.40.7")
+                    put("version", "0.40.8")
                 })
             })
         }
@@ -604,34 +609,51 @@ object WpsNoteSyncService {
         return text
     }
 
-    private fun extractNoteArray(data: JSONObject): JSONArray {
+    internal fun extractNoteArray(data: JSONObject): JSONArray {
         return data.optJSONArray("notes")
             ?: data.optJSONArray("items")
             ?: data.optJSONArray("list")
-            ?: data.optJSONObject("data")?.optJSONArray("notes")
-            ?: data.optJSONObject("data")?.optJSONArray("items")
+            ?: data.optJSONArray("records")
+            ?: data.optJSONObject("data")?.let { d ->
+                d.optJSONArray("notes") ?: d.optJSONArray("items") ?: d.optJSONArray("list")
+            }
             ?: JSONArray()
     }
 
-    private fun parseNoteSummary(o: JSONObject): WpsNoteSummary? {
+    internal fun parseNoteSummary(o: JSONObject): WpsNoteSummary? {
+        val trashRaw = o.opt("trash_status")
+        val isTrashed = when (trashRaw) {
+            is Boolean -> trashRaw
+            is Number -> trashRaw.toInt() > 0
+            is String -> trashRaw.trim().lowercase() in setOf("1", "true", "trashed", "deleted")
+            else -> false
+        }
+        if (isTrashed) return null
         val id = o.optString("note_id").trim()
             .ifBlank { o.optString("id").trim() }
+            .ifBlank { o.optString("file_id").trim() }
         if (id.isBlank()) return null
+        val intro = o.optString("intro").trim()
+            .ifBlank { o.optString("snippet").trim() }
+            .ifBlank { o.optString("summary").trim() }
         val title = o.optString("title").trim()
+            .ifBlank { o.optString("file_name").trim() }
             .ifBlank { o.optString("name").trim() }
+            .ifBlank { intro.lineSequence().firstOrNull { it.isNotBlank() }?.take(40).orEmpty() }
             .ifBlank { "WPS笔记" }
         val updatedAtMs = parseTimestampMs(
-            o.opt("updated_at") ?: o.opt("update_time") ?: o.opt("modified_at"),
+            o.opt("update_time") ?: o.opt("updated_at") ?: o.opt("modified_at") ?: o.opt("create_time"),
         )
         val tags = ArrayList<String>()
         o.optJSONArray("tags")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val tObj = arr.optJSONObject(i)
-                val tName = tObj?.optString("name")?.trim() ?: arr.optString(i).trim()
+                val tName = tObj?.optString("path")?.trim()?.ifBlank { tObj.optString("name").trim() }
+                    ?: arr.optString(i).trim()
                 if (tName.isNotBlank()) tags += tName.trimStart('#')
             }
         }
-        return WpsNoteSummary(id = id, title = title, updatedAtMs = updatedAtMs, tags = tags)
+        return WpsNoteSummary(id = id, title = title, updatedAtMs = updatedAtMs, tags = tags, intro = intro)
     }
 
     private fun parseTimestampMs(raw: Any?): Long {
@@ -666,13 +688,13 @@ object WpsNoteSyncService {
             val tags = LinkedHashMap<String, WpsTagItem>()
             withMcpSession(resolvedEp, resolvedKey) { session ->
                 val tagTool = when {
-                    "list_tags" in session.availableTools -> "list_tags"
                     "find_tags" in session.availableTools -> "find_tags"
+                    "list_tags" in session.availableTools -> "list_tags"
                     session.availableTools.isEmpty() -> "find_tags"
                     else -> null
                 }
-                if (tagTool != null) {
-                    val data = session.call(tagTool, JSONObject())
+                if (tagTool == "find_tags") {
+                    val data = session.call("find_tags", JSONObject())
                     val arr = data.optJSONArray("tags")
                         ?: data.optJSONArray("items")
                         ?: data.optJSONObject("data")?.optJSONArray("tags")
@@ -688,6 +710,36 @@ object WpsNoteSyncService {
                         if (cleanName.isNotBlank()) {
                             tags[cleanName] = WpsTagItem(id = id.ifBlank { cleanName }, name = cleanName)
                         }
+                    }
+                } else if (tagTool == "list_tags") {
+                    var cursor: String? = null
+                    for (round in 0 until 10) {
+                        val args = JSONObject().apply {
+                            put("limit", 100)
+                            if (!cursor.isNullOrBlank()) put("cursor", cursor)
+                        }
+                        val data = session.call("list_tags", args)
+                        val arr = data.optJSONArray("tags")
+                            ?: data.optJSONArray("items")
+                            ?: data.optJSONObject("data")?.optJSONArray("tags")
+                            ?: JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i)
+                            val id = item?.optString("tag_id")?.trim()?.ifBlank { item.optString("id").trim() }
+                                ?: item?.optString("name")?.trim()
+                                ?: arr.optString(i).trim()
+                            val name = item?.optString("path")?.trim()?.ifBlank { item.optString("name").trim() }
+                                ?: arr.optString(i).trim()
+                            val cleanName = name.trimStart('#')
+                            if (cleanName.isNotBlank()) {
+                                tags[cleanName] = WpsTagItem(id = id.ifBlank { cleanName }, name = cleanName)
+                            }
+                        }
+                        val nextToken = data.optString("next_token").trim()
+                            .ifBlank { data.optString("next_cursor").trim() }
+                        val hasMore = data.optBoolean("has_more", false)
+                        if (!hasMore || nextToken.isBlank() || nextToken == cursor) break
+                        cursor = nextToken
                     }
                 } else if ("list_notes" in session.availableTools) {
                     session.call("list_notes", JSONObject().apply { put("limit", 20) })
@@ -707,28 +759,73 @@ object WpsNoteSyncService {
         }
     }
 
+    internal fun resolveTagIdForQuery(spaceKey: String, cachedTags: List<WpsTagItem>): String {
+        val clean = spaceKey.trim().trimStart('#').trim()
+        return cachedTags.firstOrNull {
+            it.name.equals(clean, ignoreCase = true) || it.id == clean
+        }?.id?.takeIf { it.isNotBlank() } ?: clean
+    }
+
     private fun fetchNotesForSpace(
         session: McpSessionContext,
         spaceKey: String,
+        cachedTags: List<WpsTagItem> = emptyList(),
     ): List<WpsNoteSummary> {
         val result = LinkedHashMap<String, WpsNoteSummary>()
-        if (spaceKey != ALL_NOTES_SENTINEL && "get_notes_by_tag" in session.availableTools) {
-            val tData = runCatching {
-                session.call("get_notes_by_tag", JSONObject().apply {
-                    put("path", spaceKey)
-                    put("limit", 100)
-                })
-            }.getOrNull()
-            if (tData != null) {
-                val arr = extractNoteArray(tData)
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let(::parseNoteSummary)?.let { result[it.id] = it }
+        if (spaceKey != ALL_NOTES_SENTINEL) {
+            if ("get_notes_by_tag" in session.availableTools || session.availableTools.isEmpty()) {
+                val primaryTagId = resolveTagIdForQuery(spaceKey, cachedTags)
+                val candidates = listOf(primaryTagId, spaceKey).distinct()
+                for (tagParam in candidates) {
+                    var cursor: String? = null
+                    var rounds = 0
+                    var callSucceeded = false
+                    while (rounds < 10) {
+                        val tData = runCatching {
+                            session.call("get_notes_by_tag", JSONObject().apply {
+                                put("tag_id", tagParam)
+                                put("limit", 100)
+                                if (!cursor.isNullOrBlank()) put("cursor", cursor)
+                            })
+                        }.getOrNull() ?: break
+                        callSucceeded = true
+                        val arr = extractNoteArray(tData)
+                        val beforeSize = result.size
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let(::parseNoteSummary)?.let { result[it.id] = it }
+                        }
+                        val nextCursor = tData.optString("next_cursor").trim()
+                            .ifBlank { tData.optString("cursor").trim() }
+                        val hasMore = tData.optBoolean("has_more", false)
+                        if (!hasMore || nextCursor.isBlank() || nextCursor == cursor || result.size == beforeSize) break
+                        cursor = nextCursor
+                        rounds += 1
+                    }
+                    if (result.isNotEmpty() || callSucceeded) break
                 }
                 if (result.isNotEmpty()) return result.values.toList()
             }
+            // 若 get_notes_by_tag 不可用，尝试按标签关键词搜索（list_notes 不返回 tags 字段）
+            if ("search_notes" in session.availableTools) {
+                val sData = runCatching {
+                    session.call("search_notes", JSONObject().apply {
+                        put("keywords", JSONArray().put(spaceKey))
+                        put("search_type", "tag")
+                        put("limit", 50)
+                    })
+                }.getOrNull()
+                if (sData != null) {
+                    val arr = extractNoteArray(sData)
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let(::parseNoteSummary)?.let { result[it.id] = it }
+                    }
+                    if (result.isNotEmpty()) return result.values.toList()
+                }
+            }
+            return result.values.toList()
         }
 
-        // list_notes 使用云端 MCP 2.0 cursor 分页拉取
+        // 全部笔记：list_notes 使用云端 MCP 2.0 cursor 分页拉取
         var cursor: String? = null
         var rounds = 0
         while (rounds < 10) {
@@ -738,19 +835,28 @@ object WpsNoteSyncService {
                 put("order_direction", "DESC")
                 if (!cursor.isNullOrBlank()) put("cursor", cursor)
             }
-            val data = session.call("list_notes", args)
-            val arr = extractNoteArray(data)
+            var data = session.call("list_notes", args)
+            var arr = extractNoteArray(data)
+            if (rounds == 0 && arr.length() == 0) {
+                // 兼容服务端默认参数：不传排序字段重试一次
+                val fallbackData = runCatching {
+                    session.call("list_notes", JSONObject().put("limit", 50))
+                }.getOrNull()
+                if (fallbackData != null) {
+                    data = fallbackData
+                    arr = extractNoteArray(fallbackData)
+                }
+            }
             if (arr.length() == 0) break
+            val beforeSize = result.size
             for (i in 0 until arr.length()) {
                 val summary = arr.optJSONObject(i)?.let(::parseNoteSummary) ?: continue
-                if (spaceKey == ALL_NOTES_SENTINEL || summary.tags.any { it.equals(spaceKey, ignoreCase = true) }) {
-                    result[summary.id] = summary
-                }
+                result[summary.id] = summary
             }
             val nextCursor = data.optString("next_cursor").trim()
                 .ifBlank { data.optString("cursor").trim() }
             val hasMore = data.optBoolean("has_more", nextCursor.isNotBlank())
-            if (!hasMore || nextCursor.isBlank() || nextCursor == cursor) break
+            if (!hasMore || nextCursor.isBlank() || nextCursor == cursor || result.size == beforeSize) break
             cursor = nextCursor
             rounds += 1
         }
@@ -768,6 +874,7 @@ object WpsNoteSyncService {
             }
             val data = session.call("read_note", args)
             val contentXml = data.optString("content").trim()
+                .ifBlank { data.optString("markdown").trim() }
                 .ifBlank { data.optString("xml").trim() }
                 .ifBlank { data.optString("rawText").trim() }
             if (contentXml.isNotBlank()) {
@@ -788,8 +895,11 @@ object WpsNoteSyncService {
                     if (bSb.isNotEmpty()) parts += bSb.toString()
                 }
             }
-            val hasMore = data.optBoolean("has_more", false)
-            val nextOffset = data.opt("next_offset")
+            val pagObj = data.optJSONObject("pagination")
+            val hasMore = pagObj?.optBoolean("has_more", false)
+                ?: data.optBoolean("has_more", false)
+                || data.optBoolean("truncated", false)
+            val nextOffset = pagObj?.opt("next_offset") ?: data.opt("next_offset")
             if (!hasMore || nextOffset == null || nextOffset == JSONObject.NULL) break
             offset = nextOffset
             rounds += 1
@@ -920,10 +1030,12 @@ object WpsNoteSyncService {
             withMcpSession(cfg.resolvedEndpoint(), cfg.apiKey) { session ->
                 if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
                     onProgress(0.1f, "正在拉取 WPS笔记列表…")
-                    val remoteNotes = fetchNotesForSpace(session, spaceKey)
+                    val remoteNotes = fetchNotesForSpace(session, spaceKey, cfg.cachedTags)
                     remoteNotes.forEachIndexed { idx, summary ->
                         onProgress(0.15f + 0.35f * ((idx + 1).toFloat() / remoteNotes.size.coerceAtLeast(1)), "正在读取：${summary.title}")
-                        val body = readFullNoteMarkdown(session, summary.id).ifBlank { summary.title }
+                        val body = runCatching { readFullNoteMarkdown(session, summary.id) }.getOrDefault("")
+                            .ifBlank { summary.intro }
+                            .ifBlank { summary.title }
                         val rHash = contentHash(summary.title, body)
                         val existingMap = byRemote[summary.id]
 

@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.8",
+            date = "2026-12-09",
+            items = listOf(
+                "生态互联 Workflowy 配置页新增可点击的 API Key 申请超链接（https://workflowy.com/login/?next=/api-key/），点击直接跳转浏览器打开",
+                "修复闪念笔记手动单向拉取报超时错误：提升请求超时至 120s 并加入瞬时超时自动重试，缩小单批拉取粒度并关闭冗余属性/OCR 载荷，同时展示分页检索与详情拉取实时进度",
+                "修复 WPS笔记手动单向拉取提示新增 0 的问题：修正 get_notes_by_tag 必填参数名为 tag_id（优先使用缓存 tag_id 并支持分页续拉），适配 read_note pagination 分页与 intro 正文兜底，并兼容带 Markdown 代码围栏的 MCP JSON 返回",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.7",
             date = "2026-12-09",
             items = listOf(

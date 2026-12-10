@@ -1203,4 +1203,32 @@ class V025FeaturesTest {
         val stringTags = com.davidzhu.wantnote.sync.SnapNoteSyncService.parseTagTree(stringArrTree)
         assertEquals(listOf("灵感", "读书"), stringTags.map { it.fullPath })
     }
+
+    @Test
+    fun v0408_wpsNoteParsingTagIdResolutionAndFencedJson() {
+        // 1. resolveTagIdForQuery 优先匹配缓存的 tag_id
+        val cachedTags = listOf(
+            com.davidzhu.wantnote.sync.WpsTagItem(id = "tag_12345", name = "工作/周报"),
+        )
+        assertEquals("tag_12345", com.davidzhu.wantnote.sync.WpsNoteSyncService.resolveTagIdForQuery("工作/周报", cachedTags))
+        assertEquals("未缓存标签", com.davidzhu.wantnote.sync.WpsNoteSyncService.resolveTagIdForQuery("#未缓存标签", cachedTags))
+
+        // 2. extractToolPayload 兼容 Markdown ```json 围栏包裹的 JSON
+        val fencedRpc = org.json.JSONObject(
+            """{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"```json\n{\"notes\":[{\"note_id\":\"n1\",\"file_name\":\"测试笔记\",\"intro\":\"摘要正文\",\"trash_status\":0}]}\n```"}]}}""",
+        )
+        val payload = com.davidzhu.wantnote.sync.WpsNoteSyncService.extractToolPayload(fencedRpc)
+        val notesArr = com.davidzhu.wantnote.sync.WpsNoteSyncService.extractNoteArray(payload)
+        assertEquals(1, notesArr.length())
+        val summary = com.davidzhu.wantnote.sync.WpsNoteSyncService.parseNoteSummary(notesArr.getJSONObject(0))!!
+        assertEquals("n1", summary.id)
+        assertEquals("测试笔记", summary.title)
+        assertEquals("摘要正文", summary.intro)
+
+        // 3. 回收站笔记自动跳过
+        val trashed = com.davidzhu.wantnote.sync.WpsNoteSyncService.parseNoteSummary(
+            org.json.JSONObject("""{"note_id":"n2","title":"已删","trash_status":1}"""),
+        )
+        assertNull(trashed)
+    }
 }

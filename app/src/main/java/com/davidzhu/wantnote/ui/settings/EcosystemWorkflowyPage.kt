@@ -1,7 +1,10 @@
 package com.davidzhu.wantnote.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.davidzhu.wantnote.data.Dates
@@ -106,9 +110,23 @@ internal fun WorkflowySyncSubPage(snackbar: SnackbarHostState) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "支持将想记笔记单向推送到 Workflowy（想记 → Workflowy），并支持接入「桥接互联」与卡片长按「发送到」。请在 Workflowy 设置中生成 API Key。",
+                text = "支持将想记笔记单向推送到 Workflowy（想记 → Workflowy），并支持接入「桥接互联」与卡片长按「发送到」。请在 Workflowy 官网生成 API Key：",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "https://workflowy.com/login/?next=/api-key/",
+                style = MaterialTheme.typography.bodySmall.copy(textDecoration = TextDecoration.Underline),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://workflowy.com/login/?next=/api-key/")),
+                        )
+                    }.onFailure {
+                        scope.launch { snackbar.showSnackbar("无法打开浏览器，请手动访问 https://workflowy.com/login/?next=/api-key/") }
+                    }
+                },
             )
             WantTextField(
                 value = apiKeyInput,
