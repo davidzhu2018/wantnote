@@ -155,7 +155,7 @@ fun HomeScreen(
             is HomeFilter.ByTag -> repository.observeByTagWithDetails(f.tagId, pageLimit)
         }
         flow.collect { latest ->
-            items = latest
+            items = latest.distinctBy { it.note.id }
             isLoadingMore = false
         }
     }

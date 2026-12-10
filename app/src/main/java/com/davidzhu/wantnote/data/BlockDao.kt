@@ -31,4 +31,7 @@ interface BlockDao {
 
     @Query("DELETE FROM note_blocks")
     suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM note_blocks WHERE mediaPath = :needle OR text LIKE '%' || :needle || '%'")
+    suspend fun countReferencingMedia(needle: String): Int
 }

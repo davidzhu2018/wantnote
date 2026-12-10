@@ -56,6 +56,7 @@ data class KDocsFileItem(
     val parentId: String = "",
     val url: String = "",
     val updatedAtMs: Long = 0L,
+    val driveId: String = "",
 )
 
 data class KDocsConfig(
@@ -879,6 +880,7 @@ object KDocsSyncService {
                         updatedAtMs = parseTimestampMs(
                             o.opt("mtime") ?: o.opt("update_time") ?: o.opt("updated_at") ?: o.opt("modify_time") ?: o.opt("ctime"),
                         ),
+                        driveId = o.optString("drive_id").ifBlank { o.optString("driveId") }.ifBlank { o.optString("group_id") }.trim(),
                     )
                 }
             }
@@ -1168,7 +1170,152 @@ object KDocsSyncService {
         return collected.values.toList()
     }
 
-    private fun readRemoteDocMarkdown(session: McpSession, file: KDocsFileItem): String {
+    private fun extractFirstUrlFromKDocsPayload(payload: JSONObject): String {
+        fun walk(node: Any?): String {
+            when (node) {
+                is JSONObject -> {
+                    for (k in listOf("download_url", "downloadUrl", "export_url", "exportUrl", "file_url", "fileUrl", "url")) {
+                        val v = if (node.isNull(k)) "" else node.optString(k).trim()
+                        if (v.startsWith("http://", ignoreCase = true) || v.startsWith("https://", ignoreCase = true)) {
+                            return v
+                        }
+                    }
+                    val it = node.keys()
+                    while (it.hasNext()) {
+                        val found = walk(node.opt(it.next()))
+                        if (found.isNotBlank()) return found
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        val found = walk(node.opt(i))
+                        if (found.isNotBlank()) return found
+                    }
+                }
+            }
+            return ""
+        }
+        val direct = walk(payload)
+        if (direct.isNotBlank()) return direct
+        val rawText = payload.optString("rawText")
+        if (rawText.isNotBlank()) {
+            val m = Regex("""https?://[^\s"'<>]+""").find(rawText)
+            if (m != null) return m.value.trimEnd(',', '.', ';', ')', ']')
+        }
+        return ""
+    }
+
+    private fun downloadKDocsBinary(url: String, bearerToken: String): ByteArray? {
+        fun tryGet(withAuth: Boolean): ByteArray? = runCatching {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .header("Referer", "https://www.kdocs.cn/")
+                .get()
+            if (withAuth && bearerToken.isNotBlank()) rb.header("Authorization", "Bearer $bearerToken")
+            httpClient.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                resp.body?.bytes()?.takeIf { it.isNotEmpty() && it.size <= 30 * 1024 * 1024 }
+            }
+        }.getOrNull()
+        return tryGet(false) ?: tryGet(true)
+    }
+
+    /**
+     * 0.42.6：尝试通过 `download_file` / `wps.export` / `get_file_info` 下载 `.docx` 并解析内嵌图片到本地，
+     * 解决金山文档 MCP `read_file(format="markdown")` 仅返回文字、丢失文档内嵌图片的问题。
+     */
+    private fun tryFetchRichDocWithImages(
+        context: Context,
+        session: McpSession,
+        file: KDocsFileItem,
+        bearerToken: String,
+    ): String {
+        var driveId = file.driveId
+        var downloadUrl = ""
+
+        // 1) 若缺少 drive_id，先尝试 get_file_info 获取 drive_id 或直链
+        if (driveId.isBlank()) {
+            val infoTool = pickTool(session.tools, listOf("get_file_info", "file_info", "get_file_meta"))
+            if (infoTool != null) {
+                val infoArgs = JSONObject()
+                when {
+                    "file_id" in infoTool.paramKeys -> infoArgs.put("file_id", file.fileToken)
+                    "fileId" in infoTool.paramKeys -> infoArgs.put("fileId", file.fileToken)
+                    "link_id" in infoTool.paramKeys -> infoArgs.put("link_id", file.fileToken)
+                    else -> infoArgs.put("file_id", file.fileToken)
+                }
+                val infoResp = runCatching { session.call(infoTool.name, infoArgs) }.getOrNull()
+                if (infoResp != null) {
+                    val data = infoResp.optJSONObject("data") ?: infoResp
+                    driveId = data.optString("drive_id").ifBlank { data.optString("driveId") }
+                        .ifBlank { data.optString("group_id") }.trim()
+                    val infoUrl = extractFirstUrlFromKDocsPayload(infoResp)
+                    if (infoUrl.isNotBlank() && !infoUrl.contains("/l/") && !infoUrl.contains("kdocs.cn/l/")) {
+                        downloadUrl = infoUrl
+                    }
+                }
+            }
+        }
+
+        // 2) 调用 download_file / wps.export / export_file 获取 .docx 下载链接
+        if (downloadUrl.isBlank()) {
+            val exportTools = listOfNotNull(
+                pickTool(session.tools, listOf("download_file", "get_download_url")),
+                pickTool(session.tools, listOf("wps.export", "export_file", "export_doc", "wps.export_docx")),
+            ).distinctBy { it.name }
+            for (tool in exportTools) {
+                val args = JSONObject()
+                val pKeys = tool.paramKeys
+                when {
+                    "file_id" in pKeys -> args.put("file_id", file.fileToken)
+                    "fileId" in pKeys -> args.put("fileId", file.fileToken)
+                    "doc_id" in pKeys -> args.put("doc_id", file.fileToken)
+                    "link_id" in pKeys -> args.put("link_id", file.fileToken)
+                    "url" in pKeys && file.url.isNotBlank() -> args.put("url", file.url)
+                    else -> args.put("file_id", file.fileToken)
+                }
+                if (driveId.isNotBlank()) {
+                    when {
+                        "drive_id" in pKeys -> args.put("drive_id", driveId)
+                        "driveId" in pKeys -> args.put("driveId", driveId)
+                        "group_id" in pKeys -> args.put("group_id", driveId)
+                    }
+                }
+                when {
+                    "format" in pKeys -> args.put("format", "docx")
+                    "export_type" in pKeys -> args.put("export_type", "docx")
+                    "file_type" in pKeys -> args.put("file_type", "docx")
+                    "type" in pKeys -> args.put("type", "docx")
+                }
+                val resp = runCatching { session.call(tool.name, args) }.getOrNull() ?: continue
+                val candidateUrl = extractFirstUrlFromKDocsPayload(resp)
+                if (candidateUrl.isNotBlank()) {
+                    downloadUrl = candidateUrl
+                    break
+                }
+            }
+        }
+
+        if (downloadUrl.isNotBlank()) {
+            val bytes = downloadKDocsBinary(downloadUrl, bearerToken)
+            if (bytes != null && DocxImageMarkdownCodec.isZipBytes(bytes)) {
+                val media = com.davidzhu.wantnote.data.MediaStorage(context)
+                val parsed = DocxImageMarkdownCodec.parseDocxToMarkdown(bytes) { imgBytes, ext ->
+                    runCatching { media.saveBytes(imgBytes, ext) }.getOrNull()
+                }
+                if (parsed.isNotBlank()) return parsed
+            }
+        }
+        return ""
+    }
+
+    private fun readRemoteDocMarkdown(
+        context: Context,
+        session: McpSession,
+        file: KDocsFileItem,
+        bearerToken: String,
+    ): String {
         val readTool = pickTool(
             session.tools,
             listOf(
@@ -1179,31 +1326,59 @@ object KDocsSyncService {
             val n = t.name.lowercase()
             (n.contains("read_file") || n.contains("read_doc") || n.contains("get_content") || n.contains("get_file_content")) &&
                 !n.contains("write") && !n.contains("create") && !n.contains("update")
-        } ?: return ""
-
-        val args = JSONObject()
-        when {
-            "file_id" in readTool.paramKeys -> args.put("file_id", file.fileToken)
-            "fileId" in readTool.paramKeys -> args.put("fileId", file.fileToken)
-            "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
-            "link_url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("link_url", file.url)
-            "file_token" in readTool.paramKeys -> args.put("file_token", file.fileToken)
-            "link_id" in readTool.paramKeys -> args.put("link_id", file.fileToken)
-            "doc_id" in readTool.paramKeys -> args.put("doc_id", file.fileToken)
-            "id" in readTool.paramKeys -> args.put("id", file.fileToken)
-            else -> args.put("file_id", file.fileToken)
         }
-        if ("format" in readTool.paramKeys) args.put("format", "markdown")
-        val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: return ""
-        val data = payload.optJSONObject("data") ?: payload
-        val raw = data.optString("markdown")
-            .ifBlank { data.optString("content") }
-            .ifBlank { data.optString("text") }
-            .ifBlank { data.optString("body") }
-            .ifBlank { payload.optString("rawText") }
-            .trim()
-        val converted = if (raw.startsWith("<") && raw.contains("</")) htmlToMarkdown(raw) else raw
-        return unescapeKDocsMarkdown(converted)
+
+        fun invokeRead(formatValue: String?): String {
+            if (readTool == null) return ""
+            val args = JSONObject()
+            when {
+                "file_id" in readTool.paramKeys -> args.put("file_id", file.fileToken)
+                "fileId" in readTool.paramKeys -> args.put("fileId", file.fileToken)
+                "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
+                "link_url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("link_url", file.url)
+                "file_token" in readTool.paramKeys -> args.put("file_token", file.fileToken)
+                "link_id" in readTool.paramKeys -> args.put("link_id", file.fileToken)
+                "doc_id" in readTool.paramKeys -> args.put("doc_id", file.fileToken)
+                "id" in readTool.paramKeys -> args.put("id", file.fileToken)
+                else -> args.put("file_id", file.fileToken)
+            }
+            if (formatValue != null && "format" in readTool.paramKeys) {
+                args.put("format", formatValue)
+            }
+            val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: return ""
+            val data = payload.optJSONObject("data") ?: payload
+            val raw = data.optString("markdown")
+                .ifBlank { data.optString("html") }
+                .ifBlank { data.optString("content") }
+                .ifBlank { data.optString("text") }
+                .ifBlank { data.optString("body") }
+                .ifBlank { payload.optString("rawText") }
+                .trim()
+            val converted = if (raw.startsWith("<") && raw.contains("</")) htmlToMarkdown(raw) else raw
+            return unescapeKDocsMarkdown(converted)
+        }
+
+        val mdResult = invokeRead("markdown")
+        val imgRegex = Regex("""!\[[^\]\n]*]\([^)]+\)|<img\b""", RegexOption.IGNORE_CASE)
+        if (mdResult.isNotBlank() && imgRegex.containsMatchIn(mdResult)) {
+            return mdResult
+        }
+
+        // 0.42.6：read_file(markdown) 未包含图片时，优先尝试 download_file / wps.export 导出 .docx 提取内嵌图片
+        val richDocxMd = runCatching { tryFetchRichDocWithImages(context, session, file, bearerToken) }.getOrDefault("").trim()
+        if (richDocxMd.isNotBlank() && (imgRegex.containsMatchIn(richDocxMd) || mdResult.isBlank())) {
+            return richDocxMd
+        }
+
+        // 次选尝试 read_file(format="html")，部分金山文档仅在 html 模式下返回 <img src="...">
+        if (readTool != null && "format" in readTool.paramKeys) {
+            val htmlMd = invokeRead("html")
+            if (htmlMd.isNotBlank() && (imgRegex.containsMatchIn(htmlMd) || mdResult.isBlank())) {
+                return htmlMd
+            }
+        }
+
+        return mdResult
     }
 
     /**
@@ -1422,7 +1597,7 @@ object KDocsSyncService {
                             return@forEachIndexed
                         }
 
-                        val rawMd = readRemoteDocMarkdown(session, item).trim()
+                        val rawMd = readRemoteDocMarkdown(context, session, item, cleanToken(cfg.accessToken)).trim()
                         val title = item.name.substringBeforeLast('.', item.name).trim().ifBlank { "金山在线文档" }
                         if (title.isBlank() && rawMd.isBlank()) {
                             skipped += 1

@@ -318,4 +318,7 @@ interface NoteDao {
 
     @Query("DELETE FROM notes")
     suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM notes WHERE body LIKE '%' || :needle || '%' OR backgroundPattern = :needle")
+    suspend fun countReferencingMedia(needle: String): Int
 }

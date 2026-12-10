@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.6",
+            date = "2026-12-10",
+            items = listOf(
+                "修复腾讯文档与金山文档拉取到想记只有文字没有图片：新增通用 OOXML (.docx) 图文编解码器，腾讯文档拉取优先通过 manage.export_file 导出 .docx 提取内嵌图片并持久化到本地，金山文档在 read_file 无图时自动通过 download_file / wps.export 导出 .docx 或 html 模式还原图片",
+                "升级含图（普通图片/图集）笔记推送到腾讯文档与话袋：腾讯文档新建含图笔记优先通过官方 manage.pre_import → COS PUT → manage.async_import 通道直接导入内嵌图片 .docx（并升级 upload_image 支持 Base64 二进制上传与 create_smartcanvas_by_mdx）；话袋扩展图片上传端点探测并补齐 html / markdown / content_type / pic_urls 等图片元数据",
+                "彻底修复删除某些含图笔记后闪退（但删除已成功）：重构孤儿附件清理为精准 SQL COUNT(*) 查询（消除删除含图笔记时全表加载导致 CursorWindow/OOM 闪退），单条删除取消顶部全局悬浮条动画竞态，同步加固列表去重、底纹组件与 Bitmap 尺寸防崩溃保护",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.5",
             date = "2026-12-10",
             items = listOf(

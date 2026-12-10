@@ -872,7 +872,12 @@ private fun MomentsView(
         value = if (profileAvatarPath.isBlank()) {
             null
         } else {
-            withContext(Dispatchers.IO) { media.loadPreview(profileAvatarPath, maxSide = 256) }
+            try {
+                withContext(Dispatchers.IO) { media.loadPreview(profileAvatarPath, maxSide = 256) }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                null
+            }
         }
     }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f

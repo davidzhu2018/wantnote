@@ -195,9 +195,14 @@ fun BoxPatternBackground(
 
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, clean) {
-        value = withContext(Dispatchers.IO) { media.loadPreview(clean, maxSide = 1080) }
+        value = try {
+            withContext(Dispatchers.IO) { media.loadPreview(clean, maxSide = 1080) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
-    val bmp = bitmap
+    val bmp = bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     if (bmp != null) {
         Canvas(
             modifier = modifier

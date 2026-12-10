@@ -66,6 +66,9 @@ interface NoteLinkDao {
 
     @Query("DELETE FROM note_links")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM note_links WHERE sourceNoteId = :noteId OR targetNoteId = :noteId")
+    suspend fun deleteAllForNote(noteId: String)
 }
 
 /** A link together with the non-deleted note it points at. */

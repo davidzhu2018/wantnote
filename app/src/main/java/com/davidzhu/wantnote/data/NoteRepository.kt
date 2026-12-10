@@ -343,7 +343,7 @@ class NoteRepository(
         val deletedAt = System.currentTimeMillis()
         db.withTransaction {
             for (t in targets) {
-                links.deleteOutgoing(t.id)
+                links.deleteAllForNote(t.id)
                 db.tagDao().clearNoteTags(t.id)
                 blocks.deleteByNoteId(t.id)
                 notes.delete(t.id)
@@ -430,7 +430,7 @@ class NoteRepository(
                 runCatching {
                     db.withTransaction {
                         for (t in chunkTargets.values) {
-                            links.deleteOutgoing(t.id)
+                            links.deleteAllForNote(t.id)
                             db.tagDao().clearNoteTags(t.id)
                             blocks.deleteByNoteId(t.id)
                             notes.delete(t.id)
@@ -456,7 +456,7 @@ class NoteRepository(
                     val singleOk = runCatching {
                         db.withTransaction {
                             for (t in targets) {
-                                links.deleteOutgoing(t.id)
+                                links.deleteAllForNote(t.id)
                                 db.tagDao().clearNoteTags(t.id)
                                 blocks.deleteByNoteId(t.id)
                                 notes.delete(t.id)
@@ -506,20 +506,28 @@ class NoteRepository(
         return matched
     }
 
+    /**
+     * 0.42.6：轻量化孤儿附件清理——不再调用 notes.getAll() / blocks.getAll() 全表加载大库（防止大库删除含图笔记时
+     * 触发 CursorWindow 溢出或 OOM 闪退），改为仅对本次候选附件执行精准 SQL COUNT(*) 引用检查。
+     */
     private suspend fun cleanupUnreferencedMedia(candidates: Set<String>) {
         val storage = mediaStorage ?: return
+        if (candidates.isEmpty()) return
         val activeSettings = runCatching { settingsRepository?.get() }.getOrNull() ?: AppSettings.DEFAULT
-        val stillReferenced = MediaReferenceScanner.collectAll(
-            notes = notes.getAll(),
-            blocks = blocks.getAll(),
-            boxes = boxes.getAll(),
+        val nonNoteReferenced = MediaReferenceScanner.collectAll(
+            notes = emptyList(),
+            blocks = emptyList(),
+            boxes = runCatching { boxes.getAll() }.getOrDefault(emptyList()),
             settings = activeSettings,
-            fileExists = { rel -> storage.safeFileFor(rel)?.exists() == true },
+            fileExists = { rel -> runCatching { storage.safeFileFor(rel)?.exists() == true }.getOrDefault(false) },
         )
         candidates.forEach { rel ->
-            if (rel !in stillReferenced) {
-                runCatching { storage.safeFileFor(rel)?.takeIf { it.isFile }?.delete() }
-            }
+            if (rel in nonNoteReferenced) return@forEach
+            val inNotes = runCatching { notes.countReferencingMedia(rel) }.getOrDefault(1)
+            if (inNotes > 0) return@forEach
+            val inBlocks = runCatching { blocks.countReferencingMedia(rel) }.getOrDefault(1)
+            if (inBlocks > 0) return@forEach
+            runCatching { storage.safeFileFor(rel)?.takeIf { it.isFile }?.delete() }
         }
     }
 

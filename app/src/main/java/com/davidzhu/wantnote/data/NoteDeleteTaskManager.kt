@@ -127,16 +127,8 @@ object NoteDeleteTaskManager {
                 stageLabel = job.label,
             )
         }
-        val delayedBannerJob: Job? = if (!immediateBanner) {
-            scope.launch {
-                delay(280L)
-                _state.update { cur ->
-                    if (cur.isRunning) cur.copy(showBanner = true) else cur
-                }
-            }
-        } else {
-            null
-        }
+        // 0.42.6：单条删除全程不展示全局顶部悬浮条（仅弹完成 Toast），彻底消除单条删除时 AnimatedVisibility 瞬态竞态
+        val delayedBannerJob: Job? = null
 
         val (deletedCount, failedCount) = try {
             if (total == 1) {

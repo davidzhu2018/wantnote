@@ -1233,9 +1233,12 @@ object HuadaiSyncService {
         val candidateEndpoints = workingUploadEndpoint?.let { listOf(it) }
             ?: listOf(
                 "/block/upload-image",
+                "/upload/image",
                 "/upload-image",
                 "/file/upload-image",
                 "/image/upload",
+                "/resource/upload",
+                "/oss/upload",
                 "/file/upload",
                 "/files/upload",
                 "/block/upload-file",
@@ -1299,11 +1302,30 @@ object HuadaiSyncService {
             "\n\n![$alt]($url)\n\n"
         }.replace(Regex("\n{3,}"), "\n\n").trim().ifBlank { cleanTitle }
         val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
-        // 0.42.4：话袋 Open API upload-block (type=1) 保持标准独立段落 Markdown 图片并补齐全部常见图片/附件字段
+        val htmlBody = buildString {
+            cleanBody.split("\n\n").forEach { para ->
+                val t = para.trim()
+                if (t.isEmpty()) return@forEach
+                val m = mdImgRegex.matchEntire(t)
+                if (m != null) {
+                    val u = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+                    append("<p><img src=\"").append(u).append("\" /></p>")
+                } else {
+                    val esc = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+                    append("<p>").append(esc).append("</p>")
+                }
+            }
+        }
+        // 0.42.6：话袋 Open API upload-block (type=1) 保持标准独立段落 Markdown 图片，并补齐 html/markdown/content_type 及全量图片附件字段
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
             put("content", cleanBody)
+            put("markdown", cleanBody)
+            put("html", htmlBody)
+            put("content_type", "markdown")
+            put("format", "markdown")
+            put("is_markdown", 1)
             put("create_time", createTimeSec)
             put("is_collect", 0)
             put("is_todo", 0)
@@ -1313,6 +1335,8 @@ object HuadaiSyncService {
                 put("images", JSONArray(effectiveUrls))
                 put("img_urls", JSONArray(effectiveUrls))
                 put("image_urls", JSONArray(effectiveUrls))
+                put("pic_urls", JSONArray(effectiveUrls))
+                put("image_list", JSONArray(effectiveUrls))
                 put("pics", JSONArray(effectiveUrls))
                 val fileArr = JSONArray()
                 if (uploadedFiles.isNotEmpty()) {

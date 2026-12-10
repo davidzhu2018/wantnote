@@ -226,7 +226,7 @@ class MediaStorage(private val context: Context) {
             val safeMax = maxSide.coerceAtLeast(64)
             val sample = Integer.highestOneBit((longest / safeMax).coerceAtLeast(1))
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(file.absolutePath, opts)?.takeIf { !it.isRecycled }
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         } catch (_: Throwable) {
             null
         }
@@ -276,7 +276,7 @@ class MediaStorage(private val context: Context) {
     fun loadPreview(path: String, maxSide: Int = 1080): Bitmap? {
         if (isRemote(path)) {
             val url = path.trim()
-            previewCache.get(url)?.let { return it }
+            previewCache.get(url)?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { return it }
             remoteFailures[url]?.let { failedAt ->
                 if (System.currentTimeMillis() - failedAt < remoteFailureBackoffMs) return null
                 remoteFailures.remove(url)

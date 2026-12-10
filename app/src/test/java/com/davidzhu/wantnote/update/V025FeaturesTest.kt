@@ -2077,4 +2077,40 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.WorkflowyConfig().defaultTargetId,
         )
     }
+
+    @Test
+    fun v0426_docxImageRoundTrip_and_huadaiHtmlPayload() {
+        // 1. DocxImageMarkdownCodec 双向图文往返测试（普通图片 + gallery 图集）
+        val fakePng = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+            0, 0, 0, 100, 0, 0, 0, 80,
+        )
+        val srcMd = "# 标题\n\n第一段\n\n```gallery\nhttps://example.com/a.png\nhttps://example.com/b.png\n```\n\n![配图](https://example.com/c.png)"
+        val docxBytes = com.davidzhu.wantnote.sync.DocxImageMarkdownCodec.buildDocxWithImages("标题", srcMd) { _ ->
+            fakePng to "png"
+        }
+        assertTrue(com.davidzhu.wantnote.sync.DocxImageMarkdownCodec.isZipBytes(docxBytes))
+        var savedIdx = 0
+        val parsedMd = com.davidzhu.wantnote.sync.DocxImageMarkdownCodec.parseDocxToMarkdown(docxBytes) { bytes, ext ->
+            assertEquals("png", ext)
+            assertTrue(bytes.isNotEmpty())
+            savedIdx += 1
+            "media/docx_img_$savedIdx.$ext"
+        }
+        assertEquals(3, savedIdx)
+        assertTrue(parsedMd.contains("# 标题"))
+        assertTrue(parsedMd.contains("![](media/docx_img_1.png)"))
+        assertTrue(parsedMd.contains("![](media/docx_img_3.png)"))
+
+        // 2. 话袋 buildUploadBlockPayload 包含 html / markdown / pic_urls
+        val hdPayload = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
+            title = "图集测试",
+            bodyMarkdown = "正文\n\n```gallery\nhttps://s3.example.com/1.jpg\n```",
+            folderId = "0",
+        )
+        assertTrue(hdPayload.optString("html").contains("<img src=\"https://s3.example.com/1.jpg\""))
+        assertEquals("markdown", hdPayload.optString("content_type"))
+        assertEquals(1, hdPayload.optJSONArray("pic_urls")?.length())
+    }
 }

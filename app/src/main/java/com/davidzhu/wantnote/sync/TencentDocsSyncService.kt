@@ -1265,9 +1265,179 @@ object TencentDocsSyncService {
         return collected.values.toList()
     }
 
-    private fun readRemoteDocMarkdown(session: McpSession, file: TencentDocsFileItem): String {
+    private fun extractFirstStringRecursive(obj: Any?, vararg keys: String): String {
+        if (obj == null) return ""
+        when (obj) {
+            is JSONObject -> {
+                for (k in keys) {
+                    val v = if (obj.isNull(k)) "" else obj.optString(k).trim()
+                    if (v.isNotBlank()) return v
+                }
+                val it = obj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val child = obj.opt(k)
+                    if (child is JSONObject || child is JSONArray) {
+                        val found = extractFirstStringRecursive(child, *keys)
+                        if (found.isNotBlank()) return found
+                    }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until obj.length()) {
+                    val found = extractFirstStringRecursive(obj.opt(i), *keys)
+                    if (found.isNotBlank()) return found
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun extractFirstUrlFromPayload(payload: JSONObject): String {
+        val direct = extractFirstStringRecursive(
+            payload,
+            "download_url", "downloadUrl", "export_url", "exportUrl",
+            "upload_url", "uploadUrl", "put_url", "putUrl", "presigned_url", "presignedUrl",
+            "file_url", "fileUrl", "cos_url", "cosUrl", "image_url", "imageUrl", "img_url", "url",
+        )
+        if (direct.startsWith("http://", ignoreCase = true) || direct.startsWith("https://", ignoreCase = true)) {
+            return direct
+        }
+        val rawText = payload.optString("rawText")
+        if (rawText.isNotBlank()) {
+            val m = Regex("""https?://[^\s"'<>]+""").find(rawText)
+            if (m != null) return m.value.trimEnd(',', '.', ';', ')', ']')
+        }
+        return ""
+    }
+
+    private fun resolveImageBytesForPush(context: Context, src: String): Pair<ByteArray, String>? {
+        val clean = src.trim()
+        if (clean.isBlank()) return null
+        if (SyncImageResolver.isRemoteUrl(clean)) {
+            return runCatching {
+                val req = Request.Builder()
+                    .url(clean)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val bytes = resp.body?.bytes() ?: return@runCatching null
+                    if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return@runCatching null
+                    val ext = SyncImageResolver.guessImageExtension(resp.header("Content-Type"), clean, bytes) ?: "jpg"
+                    bytes to ext
+                }
+            }.getOrNull()
+        }
+        val media = com.davidzhu.wantnote.data.MediaStorage(context)
+        val localPath = clean.removePrefix("file://").substringBefore('?').substringBefore('#')
+        val file = java.io.File(localPath).takeIf { it.exists() && it.isFile }
+            ?: media.safeFileFor(localPath)?.takeIf { it.exists() && it.isFile }
+            ?: runCatching { media.fileFor(localPath) }.getOrNull()?.takeIf { it.exists() && it.isFile }
+            ?: return null
+        val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() && it.size <= 15 * 1024 * 1024 }
+            ?: return null
+        val ext = SyncImageResolver.guessImageExtension(null, file.name, bytes) ?: "jpg"
+        return bytes to ext
+    }
+
+    /**
+     * 0.42.6：通过腾讯文档官方 `manage.export_file` → `manage.export_progress` 导出 `.docx` 并解析内嵌图片，
+     * 彻底解决 `get_content` 仅返回纯文字、丢失全部文档内嵌图片的问题。
+     */
+    private fun tryExportDocxToMarkdown(
+        context: Context,
+        session: McpSession,
+        file: TencentDocsFileItem,
+    ): String {
+        val exportTool = pickTool(
+            session.tools,
+            listOf("manage.export_file", "export_file", "doc.export", "smartcanvas.export"),
+        ) ?: return ""
+        val progressTool = pickTool(
+            session.tools,
+            listOf("manage.export_progress", "export_progress", "manage.get_export_progress"),
+        )
+        val args = JSONObject()
+        val pKeys = exportTool.paramKeys
+        when {
+            "file_id" in pKeys -> args.put("file_id", file.id)
+            "fileId" in pKeys -> args.put("fileId", file.id)
+            "node_id" in pKeys -> args.put("node_id", file.id)
+            "doc_id" in pKeys -> args.put("doc_id", file.id)
+            "url" in pKeys && file.url.isNotBlank() -> args.put("url", file.url)
+            else -> args.put("file_id", file.id)
+        }
+        when {
+            "export_type" in pKeys -> args.put("export_type", "docx")
+            "file_type" in pKeys -> args.put("file_type", "docx")
+            "format" in pKeys -> args.put("format", "docx")
+            "type" in pKeys -> args.put("type", "docx")
+            "ext" in pKeys -> args.put("ext", "docx")
+        }
+
+        val exportResp = runCatching { session.call(exportTool.name, args) }.getOrNull() ?: return ""
+        var downloadUrl = extractFirstUrlFromPayload(exportResp)
+        if (downloadUrl.isBlank() && progressTool != null) {
+            val opId = extractFirstStringRecursive(
+                exportResp,
+                "operation_id", "operationId", "task_id", "taskId", "job_id", "jobId", "export_id", "id",
+            )
+            if (opId.isNotBlank()) {
+                val pArgKeys = progressTool.paramKeys
+                repeat(10) { attempt ->
+                    if (attempt > 0) Thread.sleep(1500L)
+                    val pArgs = JSONObject()
+                    when {
+                        "operation_id" in pArgKeys -> pArgs.put("operation_id", opId)
+                        "operationId" in pArgKeys -> pArgs.put("operationId", opId)
+                        "task_id" in pArgKeys -> pArgs.put("task_id", opId)
+                        "taskId" in pArgKeys -> pArgs.put("taskId", opId)
+                        "job_id" in pArgKeys -> pArgs.put("job_id", opId)
+                        "id" in pArgKeys -> pArgs.put("id", opId)
+                        else -> pArgs.put("operation_id", opId)
+                    }
+                    if ("file_id" in pArgKeys) pArgs.put("file_id", file.id)
+                    val progResp = runCatching { session.call(progressTool.name, pArgs) }.getOrNull() ?: return@repeat
+                    val foundUrl = extractFirstUrlFromPayload(progResp)
+                    if (foundUrl.isNotBlank()) {
+                        downloadUrl = foundUrl
+                        return@repeat
+                    }
+                    val status = extractFirstStringRecursive(progResp, "status", "state").lowercase()
+                    if (status == "failed" || status == "error") return ""
+                }
+            }
+        }
+        if (downloadUrl.isBlank()) return ""
+
+        val docxBytes = runCatching {
+            val req = Request.Builder()
+                .url(downloadUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                resp.body?.bytes()?.takeIf { it.isNotEmpty() && it.size <= 30 * 1024 * 1024 }
+            }
+        }.getOrNull() ?: return ""
+
+        if (!DocxImageMarkdownCodec.isZipBytes(docxBytes)) return ""
+        val media = com.davidzhu.wantnote.data.MediaStorage(context)
+        return DocxImageMarkdownCodec.parseDocxToMarkdown(docxBytes) { bytes, ext ->
+            runCatching { media.saveBytes(bytes, ext) }.getOrNull()
+        }
+    }
+
+    private fun readRemoteDocMarkdown(context: Context, session: McpSession, file: TencentDocsFileItem): String {
+        // 0.42.6：优先尝试 manage.export_file → DOCX 导出，完整保留腾讯文档内嵌图片与表格结构
+        val exportedMd = runCatching { tryExportDocxToMarkdown(context, session, file) }.getOrDefault("").trim()
+        if (exportedMd.isNotBlank()) return exportedMd
+
         val candidateNames = listOf(
-            "get_content", "smartcanvas.read", "doc.read", "read_document", "get_doc_content", "file.get_content",
+            "smartcanvas.read", "get_content", "doc.read", "read_document", "get_doc_content", "file.get_content",
         )
         val readTools = LinkedHashMap<String, TencentMcpTool>()
         for (name in candidateNames) {
@@ -1303,35 +1473,190 @@ object TencentDocsSyncService {
         return ""
     }
 
+    /**
+     * 0.42.6：含图笔记推送到腾讯文档的官方文件导入通道：
+     * 打包内嵌真实图片二进制的 `.docx` → `manage.pre_import` 获取 COS 上传链接 → HTTP PUT 上传 →
+     * `manage.async_import` → 轮询 `manage.import_progress`，确保图片原生嵌入腾讯文档而不依赖外链拉取。
+     */
+    private fun tryImportDocxWithImages(
+        context: Context,
+        session: McpSession,
+        title: String,
+        rawMarkdown: String,
+        spaceKey: String,
+    ): String? {
+        val preImportTool = pickTool(session.tools, listOf("manage.pre_import", "pre_import")) ?: return null
+        val asyncImportTool = pickTool(session.tools, listOf("manage.async_import", "async_import")) ?: return null
+        val progressTool = pickTool(session.tools, listOf("manage.import_progress", "import_progress"))
+
+        val docxBytes = DocxImageMarkdownCodec.buildDocxWithImages(title, rawMarkdown) { src ->
+            resolveImageBytesForPush(context, src)
+        }
+        if (docxBytes.isEmpty()) return null
+
+        val safeName = title.replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_").trim().take(60).ifBlank { "想记笔记" }
+        val fileName = "$safeName.docx"
+
+        val preArgs = JSONObject()
+        val preKeys = preImportTool.paramKeys
+        when {
+            "file_name" in preKeys -> preArgs.put("file_name", fileName)
+            "filename" in preKeys -> preArgs.put("filename", fileName)
+            "name" in preKeys -> preArgs.put("name", fileName)
+            else -> preArgs.put("file_name", fileName)
+        }
+        when {
+            "file_size" in preKeys -> preArgs.put("file_size", docxBytes.size)
+            "size" in preKeys -> preArgs.put("size", docxBytes.size)
+        }
+        when {
+            "file_type" in preKeys -> preArgs.put("file_type", "docx")
+            "type" in preKeys -> preArgs.put("type", "docx")
+            "ext" in preKeys -> preArgs.put("ext", "docx")
+        }
+        val normSpace = normalizeSpaceKey(spaceKey)
+        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
+            when {
+                "parent_id" in preKeys -> preArgs.put("parent_id", normSpace)
+                "folder_id" in preKeys -> preArgs.put("folder_id", normSpace)
+            }
+        }
+
+        val preResp = runCatching { session.call(preImportTool.name, preArgs) }.getOrNull() ?: return null
+        val uploadUrl = extractFirstUrlFromPayload(preResp)
+        if (uploadUrl.isBlank()) return null
+
+        val putOk = runCatching {
+            val putBody = docxBytes.toRequestBody("application/vnd.openxmlformats-officedocument.wordprocessingml.document".toMediaType())
+            val putReq = Request.Builder().url(uploadUrl).put(putBody).build()
+            httpClient.newCall(putReq).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+        if (!putOk) return null
+
+        val importKey = extractFirstStringRecursive(
+            preResp,
+            "import_key", "cos_key", "file_key", "object_key", "key", "token", "upload_token", "file_id", "task_id",
+        )
+        val asyncArgs = JSONObject()
+        val aKeys = asyncImportTool.paramKeys
+        if (importKey.isNotBlank()) {
+            when {
+                "import_key" in aKeys -> asyncArgs.put("import_key", importKey)
+                "cos_key" in aKeys -> asyncArgs.put("cos_key", importKey)
+                "file_key" in aKeys -> asyncArgs.put("file_key", importKey)
+                "object_key" in aKeys -> asyncArgs.put("object_key", importKey)
+                "key" in aKeys -> asyncArgs.put("key", importKey)
+                "token" in aKeys -> asyncArgs.put("token", importKey)
+                "file_id" in aKeys -> asyncArgs.put("file_id", importKey)
+                else -> asyncArgs.put("import_key", importKey)
+            }
+        }
+        when {
+            "file_name" in aKeys -> asyncArgs.put("file_name", fileName)
+            "filename" in aKeys -> asyncArgs.put("filename", fileName)
+            "title" in aKeys -> asyncArgs.put("title", title)
+            "name" in aKeys -> asyncArgs.put("name", fileName)
+        }
+        when {
+            "doc_type" in aKeys -> asyncArgs.put("doc_type", "smartcanvas")
+            "target_type" in aKeys -> asyncArgs.put("target_type", "smartcanvas")
+            "file_type" in aKeys -> asyncArgs.put("file_type", "docx")
+        }
+        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
+            when {
+                "parent_id" in aKeys -> asyncArgs.put("parent_id", normSpace)
+                "folder_id" in aKeys -> asyncArgs.put("folder_id", normSpace)
+                "parentId" in aKeys -> asyncArgs.put("parentId", normSpace)
+            }
+        }
+
+        val asyncResp = runCatching { session.call(asyncImportTool.name, asyncArgs) }.getOrNull() ?: return null
+        val directId = extractFirstStringRecursive(asyncResp, "file_id", "node_id", "doc_id")
+        if (directId.isNotBlank() && progressTool == null) return directId
+
+        val opId = extractFirstStringRecursive(asyncResp, "operation_id", "operationId", "task_id", "taskId", "job_id", "id")
+        if (progressTool != null && opId.isNotBlank()) {
+            val pKeys = progressTool.paramKeys
+            repeat(12) { attempt ->
+                if (attempt > 0) Thread.sleep(1500L)
+                val pArgs = JSONObject()
+                when {
+                    "operation_id" in pKeys -> pArgs.put("operation_id", opId)
+                    "operationId" in pKeys -> pArgs.put("operationId", opId)
+                    "task_id" in pKeys -> pArgs.put("task_id", opId)
+                    "taskId" in pKeys -> pArgs.put("taskId", opId)
+                    "job_id" in pKeys -> pArgs.put("job_id", opId)
+                    else -> pArgs.put("operation_id", opId)
+                }
+                val progResp = runCatching { session.call(progressTool.name, pArgs) }.getOrNull() ?: return@repeat
+                val fid = extractFirstStringRecursive(progResp, "file_id", "node_id", "doc_id")
+                if (fid.isNotBlank()) return fid
+                val status = extractFirstStringRecursive(progResp, "status", "state").lowercase()
+                if (status == "failed" || status == "error") return null
+            }
+        }
+        return directId.takeIf { it.isNotBlank() }
+    }
+
     private fun createOrUpdateRemoteOnlineDoc(
+        context: Context,
         session: McpSession,
         existingFileId: String?,
         title: String,
         bodyMarkdown: String,
+        rawOriginalMarkdown: String = bodyMarkdown,
         spaceKey: String,
     ): String {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
         var cleanMd = normalizeMarkdownImagesForTencentDocs(bodyMarkdown).ifBlank { cleanTitle }
+        val expandedRaw = SyncImageResolver.expandGalleryBlocksToMarkdown(rawOriginalMarkdown)
+        val hasAnyImage = Regex("""!\[[^\]\n]*]\([^)]+\)|<img\b""", RegexOption.IGNORE_CASE).containsMatchIn(expandedRaw)
 
-        // 0.42.4：若腾讯文档 MCP 提供图片上传工具（如 upload_image），先尝试将外链图床图片转存为腾讯文档托管链接
+        // 0.42.6：新建含图笔记优先走官方 .docx 内嵌图片导入通道（pre_import → PUT COS → async_import），
+        // 彻底绕开 create_smartcanvas_by_markdown 屏蔽外链图床导致图片不显示的问题。
+        if (existingFileId.isNullOrBlank() && hasAnyImage) {
+            val importedId = runCatching {
+                tryImportDocxWithImages(context, session, cleanTitle, expandedRaw, spaceKey)
+            }.getOrNull()
+            if (!importedId.isNullOrBlank()) return importedId
+        }
+
+        // 0.42.6：若腾讯文档 MCP 提供图片上传工具（upload_image），同时支持 Base64 二进制上传与公网 URL 转存
         val uploadImgTool = pickTool(
             session.tools,
             listOf("upload_image", "smartcanvas.upload_image", "doc.upload_image", "image.upload"),
         )
         if (uploadImgTool != null) {
-            val urlParam = listOf("url", "image_url", "img_url", "src").firstOrNull { it in uploadImgTool.paramKeys }
-            if (urlParam != null) {
-                val remoteUrls = SyncImageResolver.extractRemoteImageUrls(cleanMd)
-                for (u in remoteUrls) {
-                    val upResp = runCatching { session.call(uploadImgTool.name, JSONObject().put(urlParam, u)) }.getOrNull()
-                    val upData = upResp?.optJSONObject("data") ?: upResp
-                    val hosted = upData?.optString("url")
-                        ?.ifBlank { upData.optString("image_url") }
-                        ?.ifBlank { upData.optString("img_url") }
-                        ?.trim().orEmpty()
-                    if (hosted.startsWith("http://", ignoreCase = true) || hosted.startsWith("https://", ignoreCase = true)) {
-                        cleanMd = cleanMd.replace(u, hosted)
+            val pKeys = uploadImgTool.paramKeys
+            val base64Param = listOf("image_base64", "base64", "image_data", "data", "image", "content", "file_data")
+                .firstOrNull { it in pKeys }
+            val urlParam = listOf("url", "image_url", "img_url", "src").firstOrNull { it in pKeys }
+            val imgSources = Regex("""!\[[^\]\n]*]\(\s*<?([^)\s>]+)>?""")
+                .findAll(cleanMd).map { it.groupValues[1].trim() }.distinct().toList()
+            for (src in imgSources) {
+                val upArgs = JSONObject()
+                var canCall = false
+                if (base64Param != null) {
+                    val resolved = resolveImageBytesForPush(context, src)
+                    if (resolved != null) {
+                        val (bytes, ext) = resolved
+                        upArgs.put(base64Param, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        if ("mime_type" in pKeys) upArgs.put("mime_type", if (ext == "png") "image/png" else "image/jpeg")
+                        if ("format" in pKeys) upArgs.put("format", ext)
+                        if ("file_name" in pKeys) upArgs.put("file_name", "wantnote_${System.currentTimeMillis()}.$ext")
+                        if ("filename" in pKeys) upArgs.put("filename", "wantnote_${System.currentTimeMillis()}.$ext")
+                        canCall = true
                     }
+                }
+                if (!canCall && urlParam != null && SyncImageResolver.isRemoteUrl(src)) {
+                    upArgs.put(urlParam, src)
+                    canCall = true
+                }
+                if (!canCall) continue
+                val upResp = runCatching { session.call(uploadImgTool.name, upArgs) }.getOrNull() ?: continue
+                val hosted = extractFirstUrlFromPayload(upResp)
+                if (hosted.isNotBlank()) {
+                    cleanMd = cleanMd.replace(src, hosted)
                 }
             }
         }
@@ -1365,16 +1690,15 @@ object TencentDocsSyncService {
             }
         }
 
-        // 官方首选：create_smartcanvas_by_markdown（智能文档），其次 create_smartcanvas_by_mdx / create_word_by_markdown
-        val createTool = pickTool(
-            session.tools,
-            listOf(
-                "create_smartcanvas_by_markdown",
-                "create_smartcanvas_by_mdx",
-                "create_word_by_markdown",
-                "manage.create_file",
-            ),
-        ) { t ->
+        val normSpace = normalizeSpaceKey(spaceKey)
+        val hasTargetFolder = normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL
+        // 根目录优先 create_smartcanvas_by_mdx（官方首选，兼容全量 Markdown 且组件支持更好）；指定目录优先支持 parent_id 的 create_smartcanvas_by_markdown
+        val preferredCreateNames = if (hasTargetFolder) {
+            listOf("create_smartcanvas_by_markdown", "create_word_by_markdown", "create_smartcanvas_by_mdx", "manage.create_file")
+        } else {
+            listOf("create_smartcanvas_by_mdx", "create_smartcanvas_by_markdown", "create_word_by_markdown", "manage.create_file")
+        }
+        val createTool = pickTool(session.tools, preferredCreateNames) { t ->
             val n = t.name.lowercase()
             n.contains("create") && (n.contains("smartcanvas") || n.contains("word") || n.contains("doc"))
         } ?: error("腾讯文档 MCP 未发现创建在线文档工具（已发现工具：${session.tools.keys.take(12).joinToString(", ")}）")
@@ -1388,8 +1712,8 @@ object TencentDocsSyncService {
             else -> args.put("title", cleanTitle)
         }
         when {
-            "markdown" in pKeys -> args.put("markdown", cleanMd)
             "mdx" in pKeys -> args.put("mdx", cleanMd)
+            "markdown" in pKeys -> args.put("markdown", cleanMd)
             "content" in pKeys -> args.put("content", cleanMd)
             "text" in pKeys -> args.put("text", cleanMd)
             else -> args.put("markdown", cleanMd)
@@ -1397,8 +1721,7 @@ object TencentDocsSyncService {
         for (imgFlag in listOf("import_image", "download_image", "enable_image", "upload_image", "with_image")) {
             if (imgFlag in pKeys) args.put(imgFlag, true)
         }
-        val normSpace = normalizeSpaceKey(spaceKey)
-        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
+        if (hasTargetFolder) {
             when {
                 "parent_id" in pKeys -> args.put("parent_id", normSpace)
                 "folder_id" in pKeys -> args.put("folder_id", normSpace)
@@ -1494,7 +1817,7 @@ object TencentDocsSyncService {
                             return@forEachIndexed
                         }
 
-                        val rawBody = readRemoteDocMarkdown(session, file).trim()
+                        val rawBody = readRemoteDocMarkdown(context, session, file).trim()
                         if (file.title.isBlank() && rawBody.isBlank()) {
                             skipped += 1
                             return@forEachIndexed
@@ -1641,10 +1964,12 @@ object TencentDocsSyncService {
 
                         val (pushMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
                         val remoteId = createOrUpdateRemoteOnlineDoc(
+                            context = context,
                             session = session,
                             existingFileId = existing?.remoteId,
                             title = title,
                             bodyMarkdown = pushMd,
+                            rawOriginalMarkdown = md,
                             spaceKey = spaceKey,
                         )
                         val now = System.currentTimeMillis()
@@ -1711,15 +2036,20 @@ object TencentDocsSyncService {
                 }
             }
             val (pushMd, _, unresolvedLocal) = SyncImageResolver.prepareMarkdownForRemotePush(context, md)
-            if (unresolvedLocal > 0) {
-                error("该笔记包含 $unresolvedLocal 张本地图片，腾讯文档无法直接加载本地图片路径。请先在「设置 → 内容管理 → 图床设置」配置并启用图床后再发送。")
-            }
             withMcpSession(cfg.resolvedEndpoint(), cfg.apiToken) { session ->
+                val canNativeImport = pickTool(session.tools, listOf("manage.pre_import", "pre_import")) != null &&
+                    pickTool(session.tools, listOf("manage.async_import", "async_import")) != null
+                val canUploadImg = pickTool(session.tools, listOf("upload_image", "smartcanvas.upload_image", "doc.upload_image", "image.upload")) != null
+                if (unresolvedLocal > 0 && !canNativeImport && !canUploadImg) {
+                    error("该笔记包含 $unresolvedLocal 张本地图片，请先在「设置 → 内容管理 → 图床设置」配置并启用图床后再发送。")
+                }
                 createOrUpdateRemoteOnlineDoc(
+                    context = context,
                     session = session,
                     existingFileId = null,
                     title = title,
                     bodyMarkdown = pushMd,
+                    rawOriginalMarkdown = md,
                     spaceKey = targetFolderId,
                 )
             }
