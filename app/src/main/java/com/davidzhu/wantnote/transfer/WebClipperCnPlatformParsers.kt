@@ -176,6 +176,9 @@ internal object WebClipperCnPlatformParsers {
             val desc = item.optString("desc").trim()
             val authorObj = item.optJSONObject("author")
             val author = authorObj?.optString("nickname").orEmpty().trim()
+            val authorAvatar = firstUrlFromList(authorObj?.optJSONObject("avatar_thumb")?.optJSONArray("url_list"))
+                ?: firstUrlFromList(authorObj?.optJSONObject("avatar_medium")?.optJSONArray("url_list"))
+                ?: firstUrlFromList(authorObj?.optJSONObject("avatar_larger")?.optJSONArray("url_list"))
             val createTimeSec = item.optLong("create_time", 0L)
             val publishedAt = if (createTimeSec > 0L) formatEpochDate(createTimeSec) else ""
             val durationMs = item.optLong("duration", 0L)
@@ -224,6 +227,7 @@ internal object WebClipperCnPlatformParsers {
             WebClipperSocialParsers.ParsedSocialPost(
                 title = title,
                 author = author,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = publishedAt,
                 bodyMarkdown = desc,
                 coverImageUrl = cover,
@@ -311,6 +315,9 @@ internal object WebClipperCnPlatformParsers {
         if (author.isBlank()) {
             author = extractMeta(rawHtml, "author").orEmpty()
         }
+        val authorAvatar = Regex(""""(?:headUrl|headImgUrl|finderHeadUrl|avatarUrl|avatar)"\s*:\s*"(https?:\\?/\\?/[^"\s]+)"""")
+            .find(rawHtml)?.groupValues?.get(1)?.let(WebClipperPlatformParsers::unescapeJsString)?.trim()
+            ?.takeIf { it.startsWith("http") }
 
         val jsonDesc = Regex(""""(?:description|desc|content)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
             .find(rawHtml)?.groupValues?.get(1)?.let(WebClipperPlatformParsers::unescapeJsString)?.trim()
@@ -361,6 +368,7 @@ internal object WebClipperCnPlatformParsers {
         return WebClipperSocialParsers.ParsedSocialPost(
             title = title,
             author = author,
+            authorAvatarUrl = authorAvatar,
             bodyMarkdown = body,
             coverImageUrl = images.firstOrNull(),
             imageUrls = images.drop(1).distinct(),
@@ -439,13 +447,18 @@ internal object WebClipperCnPlatformParsers {
             val title = obj.optString("title").trim()
             val contentHtml = obj.optString("content").trim()
             if (title.isBlank() && contentHtml.isBlank()) return null
-            val author = obj.optJSONObject("author")?.optString("name").orEmpty().trim()
+            val authorObj = obj.optJSONObject("author")
+            val author = authorObj?.optString("name").orEmpty().trim()
+            val authorAvatar = authorObj?.optString("avatar_url").orEmpty().trim()
+                .ifBlank { authorObj?.optString("avatar_url_template").orEmpty().replace("{size}", "xl").trim() }
+                .takeIf { it.startsWith("http") }
             val created = obj.optLong("created", 0L)
             val cover = obj.optString("image_url").trim().takeIf { it.startsWith("http") }
             val (md, imgs) = htmlFragmentToMarkdownAndImages(contentHtml)
             WebClipperSocialParsers.ParsedSocialPost(
                 title = title.ifBlank { "知乎专栏" },
                 author = author,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = if (created > 0L) formatEpochDate(created) else "",
                 bodyMarkdown = md,
                 coverImageUrl = cover,
@@ -462,12 +475,17 @@ internal object WebClipperCnPlatformParsers {
             val contentHtml = obj.optString("content").trim()
             if (contentHtml.isBlank()) return null
             val qTitle = obj.optJSONObject("question")?.optString("title").orEmpty().trim()
-            val author = obj.optJSONObject("author")?.optString("name").orEmpty().trim()
+            val authorObj = obj.optJSONObject("author")
+            val author = authorObj?.optString("name").orEmpty().trim()
+            val authorAvatar = authorObj?.optString("avatar_url").orEmpty().trim()
+                .ifBlank { authorObj?.optString("avatar_url_template").orEmpty().replace("{size}", "xl").trim() }
+                .takeIf { it.startsWith("http") }
             val created = obj.optLong("created_time", 0L)
             val (md, imgs) = htmlFragmentToMarkdownAndImages(contentHtml)
             WebClipperSocialParsers.ParsedSocialPost(
                 title = qTitle.ifBlank { if (author.isNotBlank()) "${author}的知乎回答" else "知乎回答" },
                 author = author,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = if (created > 0L) formatEpochDate(created) else "",
                 bodyMarkdown = md,
                 imageUrls = imgs,

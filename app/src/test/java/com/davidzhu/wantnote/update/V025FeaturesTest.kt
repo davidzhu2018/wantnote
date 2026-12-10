@@ -2050,4 +2050,31 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.WorkflowySyncService.extractCreatedItemId(org.json.JSONObject().put("item_id", "node-uuid-123")),
         )
     }
+
+    @Test
+    fun v0425_kdocsUnescape_clippedAuthorMeta_workflowyDefault() {
+        // 1. 金山文档 Markdown 反转义（保留代码块）
+        val rawKdocs = "\\# 睡前小故事\n\\#\\# 角色介绍\n\\- 小刺猬\n1\\. 第一步\n```md\n\\# 代码块内保留\n```"
+        val unescaped = com.davidzhu.wantnote.sync.KDocsSyncService.unescapeKDocsMarkdown(rawKdocs)
+        assertTrue(unescaped.contains("# 睡前小故事"))
+        assertTrue(unescaped.contains("## 角色介绍"))
+        assertTrue(unescaped.contains("- 小刺猬"))
+        assertTrue(unescaped.contains("1. 第一步"))
+        assertTrue(unescaped.contains("\\# 代码块内保留"))
+
+        // 2. 剪藏发布者头像与昵称元数据编解码与摘要清理
+        val marker = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.encodeMarker("小刺猬电台", "media/author_1.jpg")
+        val body = "正文内容\n\n$marker"
+        val parsed = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.parse(body)
+        assertEquals("小刺猬电台", parsed?.name)
+        assertEquals("media/author_1.jpg", parsed?.avatarPath)
+        val stripped = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.stripMarker(body)
+        assertEquals("正文内容", stripped)
+
+        // 3. Workflowy 默认目标为根目录 Home
+        assertEquals(
+            com.davidzhu.wantnote.sync.WorkflowyConfig.DEFAULT_TARGET_HOME,
+            com.davidzhu.wantnote.sync.WorkflowyConfig().defaultTargetId,
+        )
+    }
 }

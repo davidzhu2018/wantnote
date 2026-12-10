@@ -821,6 +821,8 @@ fun GenericEcosystemSendTargetDialog(
     LaunchedEffect(platform, isConfigured, options.size) {
         if (isConfigured && platform == EcosystemSendPlatform.SIYUAN && options.isEmpty()) {
             refreshSpaces()
+        } else if (isConfigured && platform == EcosystemSendPlatform.WORKFLOWY && wfCfg.cachedTargets.isEmpty()) {
+            refreshSpaces()
         }
     }
 

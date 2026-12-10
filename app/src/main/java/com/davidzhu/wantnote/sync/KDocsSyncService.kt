@@ -1202,7 +1202,54 @@ object KDocsSyncService {
             .ifBlank { data.optString("body") }
             .ifBlank { payload.optString("rawText") }
             .trim()
-        return if (raw.startsWith("<") && raw.contains("</")) htmlToMarkdown(raw) else raw
+        val converted = if (raw.startsWith("<") && raw.contains("</")) htmlToMarkdown(raw) else raw
+        return unescapeKDocsMarkdown(converted)
+    }
+
+    /**
+     * 0.42.5：金山文档 MCP read_file(format="markdown") 会将文档中的 `#`、`*`、`-`、`>` 等符号过度转义为
+     * `\#`、`\#\#`、`\-`、`\>`，导致拉取到想记后无法渲染为标题/列表。保留代码块原样，还原正文 Markdown 语法。
+     */
+    internal fun unescapeKDocsMarkdown(raw: String): String {
+        if (raw.isBlank() || !raw.contains('\\')) return raw
+        val headingPrefixRegex = Regex("""^(\s*)((?:\\#)+)(\s*)""")
+        val listPrefixRegex = Regex("""^(\s*)\\([-*+>])(\s+)""")
+        val orderedPrefixRegex = Regex("""^(\s*\d+)\\\.(\s+)""")
+        val hrRegex = Regex("""^(\s*)(?:\\[-*_]){3,}\s*$""")
+        var inFence = false
+        val out = ArrayList<String>()
+        for (line in raw.replace("\r\n", "\n").split('\n')) {
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inFence = !inFence
+                out += line
+                continue
+            }
+            if (inFence) {
+                out += line
+                continue
+            }
+            var cur = line
+            if (hrRegex.matches(cur)) {
+                cur = cur.replace("\\-", "-").replace("\\*", "*").replace("\\_", "_")
+            } else {
+                cur = headingPrefixRegex.replace(cur) { m ->
+                    val indent = m.groupValues[1]
+                    val hashes = m.groupValues[2].replace("\\#", "#")
+                    val sp = m.groupValues[3].ifEmpty { " " }
+                    "$indent$hashes$sp"
+                }
+                cur = listPrefixRegex.replace(cur, "$1$2$3")
+                cur = orderedPrefixRegex.replace(cur, "$1.$2")
+                cur = cur
+                    .replace("\\*\\*", "**")
+                    .replace("\\[", "[")
+                    .replace("\\]", "]")
+                    .replace("\\|", "|")
+            }
+            out += cur
+        }
+        return out.joinToString("\n").trim()
     }
 
     private fun createOrUpdateRemoteDoc(

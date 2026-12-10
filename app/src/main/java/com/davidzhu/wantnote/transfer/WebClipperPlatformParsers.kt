@@ -11,6 +11,8 @@ internal data class PlatformExtractResult(
     val extraImageUrls: List<String> = emptyList(),
     val extraAudioUrls: List<Pair<String, String>> = emptyList(), // (url, label)
     val extraVideoUrls: List<String> = emptyList(),
+    val authorName: String? = null,
+    val authorAvatarUrl: String? = null,
 )
 
 /**
@@ -55,10 +57,10 @@ internal object WebClipperPlatformParsers {
         }
     }
 
-    /** 根据页面 URL 分发对应平台的专用正文/贴图/音视频提取器。 */
+    /** 根据页面 URL 分发对应平台的专用正文/贴图/音视频提取器，并统一提取发布者昵称与头像。 */
     fun extractPlatformSpecific(url: String, rawHtml: String, cleanedHtml: String): PlatformExtractResult {
         val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-        return when {
+        val base = when {
             "xiaoyuzhoufm.com" in host || "xyzfm.link" in host -> extractXiaoyuzhou(rawHtml, cleanedHtml)
             "channels.weixin.qq.com" in host || "finder.video.qq.com" in host ||
                 ("weixin.qq.com" in host && "/sph/" in url.lowercase(Locale.ROOT)) ->
@@ -75,6 +77,114 @@ internal object WebClipperPlatformParsers {
             "sspai.com" in host -> extractSspai(cleanedHtml)
             else -> PlatformExtractResult()
         }
+        val (detectedName, detectedAvatar) = extractAuthorAndAvatar(url, rawHtml)
+        return base.copy(
+            authorName = base.authorName?.takeIf { it.isNotBlank() } ?: detectedName,
+            authorAvatarUrl = base.authorAvatarUrl?.takeIf { it.isNotBlank() } ?: detectedAvatar,
+        )
+    }
+
+    /**
+     * 0.42.5：全平台发布者昵称与头像提取器（覆盖微信公众号、小红书、小宇宙、微博、知乎、头条、百家号、少数派、豆瓣与通用网页）。
+     */
+    internal fun extractAuthorAndAvatar(url: String, rawHtml: String): Pair<String?, String?> {
+        val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        fun cleanName(raw: String?): String? = raw
+            ?.let(::unescapeJsString)
+            ?.let(WebClipperService::decodeEntities)
+            ?.replace(Regex("<[^>]+>"), "")
+            ?.trim()
+            ?.take(60)
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+        fun cleanUrl(raw: String?): String? {
+            val u = raw?.let(::unescapeJsString)?.let(WebClipperService::decodeEntities)?.trim().orEmpty()
+            if (u.isBlank() || u.startsWith("data:", ignoreCase = true)) return null
+            return when {
+                u.startsWith("https://", ignoreCase = true) -> u
+                u.startsWith("http://", ignoreCase = true) -> "https://" + u.substring(7)
+                u.startsWith("//") -> "https:$u"
+                else -> null
+            }
+        }
+
+        var name: String? = null
+        var avatar: String? = null
+
+        // 1. 微信公众号专用变量
+        if ("mp.weixin.qq.com" in host) {
+            name = cleanName(
+                Regex("""var\s+nickname\s*=\s*(?:htmlDecode\()?["']([^"']+)["']""").find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""id=["']js_name["'][^>]*>([^<]+)<""", RegexOption.IGNORE_CASE).find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""var\s+msg_author\s*=\s*["']([^"']+)["']""").find(rawHtml)?.groupValues?.get(1),
+            )
+            avatar = cleanUrl(
+                Regex("""var\s+(?:round_head_img|ori_head_img_url|hd_head_img)\s*=\s*["']([^"']+)["']""")
+                    .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""["'](?:round_head_img|ori_head_img_url|hd_head_img)["']\s*:\s*["']([^"']+)["']""")
+                        .find(rawHtml)?.groupValues?.get(1),
+            )
+        }
+
+        // 2. 小红书 __INITIAL_STATE__
+        if ("xiaohongshu.com" in host || "xhslink.com" in host) {
+            if (name == null) {
+                name = cleanName(
+                    Regex(""""user"\s*:\s*\{[^}]{0,600}?"nickname"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                        .find(rawHtml)?.groupValues?.get(1),
+                )
+            }
+            if (avatar == null) {
+                avatar = cleanUrl(
+                    Regex(""""user"\s*:\s*\{[^}]{0,600}?"(?:avatar|image)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                        .find(rawHtml)?.groupValues?.get(1),
+                )
+            }
+        }
+
+        // 3. 小宇宙 __NEXT_DATA__ podcast 对象
+        if ("xiaoyuzhoufm.com" in host || "xyzfm.link" in host) {
+            if (name == null) {
+                name = cleanName(
+                    Regex(""""podcast"\s*:\s*\{[^}]{0,1200}?"(?:author|title)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                        .find(rawHtml)?.groupValues?.get(1),
+                )
+            }
+            if (avatar == null) {
+                avatar = cleanUrl(
+                    Regex(""""podcast"\s*:\s*\{[^}]{0,1500}?"picUrl"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                        .find(rawHtml)?.groupValues?.get(1),
+                )
+            }
+        }
+
+        // 4. 通用 JSON-LD / 页面脚本对象 author / nickname / screen_name
+        if (name == null) {
+            name = cleanName(
+                Regex(""""author"\s*:\s*\{[^}]{0,300}?"name"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                    .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""<meta[^>]+(?:name|property)=["'](?:author|article:author|og:article:author|twitter:creator)["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["'](?:author|article:author|og:article:author|twitter:creator)["']""", RegexOption.IGNORE_CASE)
+                        .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex(""""(?:screen_name|author_name|authorName|nickname|userName)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
+                        .find(rawHtml)?.groupValues?.get(1),
+            )
+        }
+
+        // 5. 通用 JSON / HTML 头像链接提取
+        if (avatar == null) {
+            avatar = cleanUrl(
+                Regex(""""(?:avatar_hd|avatar_url|avatarUrl|author_avatar|authorAvatar|profile_image_url|headimgurl|headUrl|avatar)"\s*:\s*"(https?:\\?/\\?/[^"\s]+|//[^"\s]+)"""")
+                    .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""<img\b[^>]{0,220}?(?:class|id)=["'][^"']*(?:avatar|author-img|head-img|user-head)[^"']*["'][^>]{0,220}?(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(rawHtml)?.groupValues?.get(1)
+                    ?: Regex("""<img\b[^>]{0,220}?(?:data-src|src)=["']([^"']+)["'][^>]{0,220}?(?:class|id)=["'][^"']*(?:avatar|author-img|head-img|user-head)[^"']*["']""", RegexOption.IGNORE_CASE)
+                        .find(rawHtml)?.groupValues?.get(1),
+            )
+        }
+
+        return name to avatar
     }
 
     /** 小宇宙播客单集：从 __NEXT_DATA__ 与 og:audio 提取音频、封面、标题与 Shownotes。 */

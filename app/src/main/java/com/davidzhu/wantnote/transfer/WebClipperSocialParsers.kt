@@ -21,6 +21,7 @@ internal object WebClipperSocialParsers {
     data class ParsedSocialPost(
         val title: String,
         val author: String = "",
+        val authorAvatarUrl: String? = null,
         val publishedAt: String = "",
         val bodyMarkdown: String = "",
         val coverImageUrl: String? = null,
@@ -523,6 +524,7 @@ internal object WebClipperSocialParsers {
             val authorObj = tweet.optJSONObject("author")
             val authorName = authorObj?.optString("name").orEmpty()
             val handle = authorObj?.optString("screen_name").orEmpty()
+            val authorAvatar = authorObj?.optString("avatar_url").orEmpty().trim().takeIf { it.startsWith("http") }
             val authorLabel = when {
                 authorName.isNotBlank() && handle.isNotBlank() -> "$authorName (@$handle)"
                 handle.isNotBlank() -> "@$handle"
@@ -543,6 +545,7 @@ internal object WebClipperSocialParsers {
                 return ParsedSocialPost(
                     title = artTitle,
                     author = authorLabel,
+                    authorAvatarUrl = authorAvatar,
                     publishedAt = createdAt,
                     bodyMarkdown = articleMd,
                     coverImageUrl = coverUrl,
@@ -612,6 +615,7 @@ internal object WebClipperSocialParsers {
             ParsedSocialPost(
                 title = title,
                 author = authorLabel,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = createdAt,
                 bodyMarkdown = body,
                 imageUrls = images.distinct(),
@@ -706,6 +710,7 @@ internal object WebClipperSocialParsers {
             val text = root.optString("text").trim()
             val name = root.optString("user_name")
             val handle = root.optString("user_screen_name")
+            val authorAvatar = root.optString("user_profile_image_url").trim().takeIf { it.startsWith("http") }
             val author = if (handle.isNotBlank()) "$name (@$handle)" else name
             val images = mutableListOf<String>()
             val videos = mutableListOf<String>()
@@ -722,6 +727,7 @@ internal object WebClipperSocialParsers {
             ParsedSocialPost(
                 title = title,
                 author = author,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = root.optString("date"),
                 bodyMarkdown = text,
                 imageUrls = images,
@@ -740,6 +746,7 @@ internal object WebClipperSocialParsers {
             val user = root.optJSONObject("user")
             val name = user?.optString("name").orEmpty()
             val handle = user?.optString("screen_name").orEmpty()
+            val authorAvatar = user?.optString("profile_image_url_https").orEmpty().trim().takeIf { it.startsWith("http") }
             val author = if (handle.isNotBlank()) "$name (@$handle)" else name
             val images = mutableListOf<String>()
             root.optJSONArray("photos")?.let { arr ->
@@ -751,6 +758,7 @@ internal object WebClipperSocialParsers {
             ParsedSocialPost(
                 title = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(48) ?: "X 推文",
                 author = author,
+                authorAvatarUrl = authorAvatar,
                 publishedAt = root.optString("created_at"),
                 bodyMarkdown = text,
                 imageUrls = images,

@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.5",
+            date = "2026-12-10",
+            items = listOf(
+                "修复金山文档拉取到想记标题被转义为 \\# / \\#\\# 导致无法渲染：自动还原正文中的 Markdown 标题、列表、引用、分割线与加粗转义符号（保留代码块原样）",
+                "网页剪藏全平台支持抓取发布者头像与昵称（覆盖微信公众号、小红书、知乎、抖音、视频号、X/Twitter、小宇宙、微博及通用网页），本地持久化头像并在朋友圈视图卡片顶部自动展示发布者头像和昵称",
+                "修复发送到 Workflowy 选择非根目录节点时远端无法显示：过滤已完成（隐藏）节点、自动解析镜像节点 origin_id 并取消已完成父节点的完成状态、不再静默回退到根目录，同时弹窗打开时自动拉取最新节点列表",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.4",
             date = "2026-12-10",
             items = listOf(

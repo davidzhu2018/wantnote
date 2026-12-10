@@ -22,6 +22,8 @@ data class ClippedArticle(
     val videoCount: Int = 0,
     val localAudioPaths: List<String> = emptyList(),
     val localVideoPaths: List<String> = emptyList(),
+    val authorName: String = "",
+    val authorAvatarPath: String = "",
 )
 
 /**
@@ -285,6 +287,19 @@ object WebClipperService {
                     }
                 }
                 val savedCover = post.coverImageUrl?.let { if (clipImages) saveImg(it) else null }
+                val savedAuthorAvatar = post.authorAvatarUrl?.takeIf { it.isNotBlank() }?.let { avUrl ->
+                    val saver = saveImageStream ?: saveLocalStream
+                    if (saver != null) {
+                        downloadStreamLocally(
+                            mediaUrl = avUrl,
+                            pageUrl = post.canonicalUrl,
+                            maxBytes = 4L * 1024 * 1024,
+                            accept = "image/webp,image/apng,image/*,*/*;q=0.8",
+                            extGuesser = ::guessImageExtension,
+                            saver = saver,
+                        ) ?: avUrl
+                    } else avUrl
+                }.orEmpty()
                 val savedVideos = if (isSingleVideoFallback) {
                     // YouTube / 抖音 / 微信视频号：videoUrls 为多清晰度/去水印降级候选，成功下载 1 个即止
                     val hit = post.videoUrls.firstNotNullOfOrNull { saveVid(it) }
@@ -313,6 +328,10 @@ object WebClipperService {
                     savedVideos.forEach { vid ->
                         append("[视频](").append(vid).append(")\n\n")
                     }
+                    val authorMarker = ClippedAuthorMeta.encodeMarker(post.author, savedAuthorAvatar)
+                    if (authorMarker.isNotBlank()) {
+                        append(authorMarker)
+                    }
                 }.trim()
                 return@runCatching ClippedArticle(
                     title = post.title,
@@ -321,6 +340,8 @@ object WebClipperService {
                     imageCount = savedExtraImages.size + (if (!savedCover.isNullOrBlank()) 1 else 0),
                     videoCount = savedVideos.size,
                     localVideoPaths = savedVideos,
+                    authorName = post.author,
+                    authorAvatarPath = savedAuthorAvatar,
                 )
             }
             val req = Request.Builder()
@@ -687,6 +708,13 @@ object WebClipperService {
             ""
         }
 
+        val authorName = platform.authorName?.trim().orEmpty()
+        val resolvedAuthorAvatar = platform.authorAvatarUrl?.trim()?.takeIf { it.isNotBlank() }?.let { rawAv ->
+            val absUrl = resolveUrl(url, rawAv) ?: rawAv
+            resolveImagePath?.invoke(absUrl)?.takeIf { it.isNotBlank() } ?: absUrl
+        }.orEmpty()
+        val authorMarker = ClippedAuthorMeta.encodeMarker(authorName, resolvedAuthorAvatar)
+
         val timeLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(clippedAt))
         val fullMarkdown = buildString {
             if (gallerySection.isNotBlank()) {
@@ -695,7 +723,11 @@ object WebClipperService {
             if (pinnedAudioVideoSection.isNotBlank()) {
                 append(pinnedAudioVideoSection).append("\n\n")
             }
-            append("> 来源：[").append(platformDisplayName(url)).append("](").append(url).append(")\n")
+            append("> 来源：[").append(platformDisplayName(url)).append("](").append(url).append(")")
+            if (authorName.isNotBlank()) {
+                append(" · ").append(authorName)
+            }
+            append("\n")
             append("> 剪藏时间：").append(timeLabel).append("\n\n")
             if (bodyWithoutPinnedMedia.isNotBlank()) {
                 append(bodyWithoutPinnedMedia)
@@ -707,6 +739,9 @@ object WebClipperService {
             if (bodyWithoutPinnedMedia.isBlank() && extraStandaloneImages.isBlank() && gallerySection.isBlank() && pinnedAudioVideoSection.isBlank()) {
                 append("（未能从该网页提取到正文内容，可点击上方来源链接查看原文。）")
             }
+            if (authorMarker.isNotBlank()) {
+                append("\n\n").append(authorMarker)
+            }
         }
         return ClippedArticle(
             url = url,
@@ -717,6 +752,8 @@ object WebClipperService {
             videoCount = videoCount,
             localAudioPaths = savedAudioPaths.distinct(),
             localVideoPaths = savedVideoPaths.distinct(),
+            authorName = authorName,
+            authorAvatarPath = resolvedAuthorAvatar,
         )
     }
 

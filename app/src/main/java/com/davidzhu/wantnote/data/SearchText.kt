@@ -52,7 +52,7 @@ object SearchText {
      * 保留其余行内样式（粗体/斜体/高亮/删除线/代码/超链接/双链）。
      */
     fun stripImagesForPreview(line: String): String {
-        var text = line
+        var text = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.stripMarker(line)
         text = text.replace(linkedImageRegex, "")
         text = text.replace(inlineImageRegex, "")
         text = text.replace(refImageRegex, "")

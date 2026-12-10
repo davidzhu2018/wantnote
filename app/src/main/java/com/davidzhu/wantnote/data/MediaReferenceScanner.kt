@@ -45,11 +45,15 @@ object MediaReferenceScanner {
             }
         }
 
-        // 3. 笔记与卡片盒自定义底纹图片
+        // 3. 笔记与卡片盒自定义底纹图片 + 剪藏发布者本地头像
         notes.forEach { n ->
             if (BoxPatternCatalog.isCustomImage(n.backgroundPattern)) {
                 addIfSafe(n.backgroundPattern)
             }
+            com.davidzhu.wantnote.transfer.ClippedAuthorMeta.parse(n.body)
+                ?.avatarPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { addIfSafe(it) }
         }
         boxes.forEach { b ->
             if (BoxPatternCatalog.isCustomImage(b.backgroundPattern)) {

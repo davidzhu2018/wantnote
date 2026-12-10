@@ -46,7 +46,7 @@ data class WorkflowyTargetItem(
 
 data class WorkflowyConfig(
     val apiKey: String = "",
-    val defaultTargetId: String = DEFAULT_TARGET_INBOX,
+    val defaultTargetId: String = DEFAULT_TARGET_HOME,
     val cachedTargets: List<WorkflowyTargetItem> = emptyList(),
     val rules: List<ExternalSyncRule> = emptyList(),
     val mappings: List<ExternalNoteMapping> = emptyList(),
@@ -143,7 +143,7 @@ object WorkflowyConfigStore {
             }
             WorkflowyConfig(
                 apiKey = apiKey,
-                defaultTargetId = o.optString("defaultTargetId", WorkflowyConfig.DEFAULT_TARGET_INBOX)
+                defaultTargetId = o.optString("defaultTargetId", WorkflowyConfig.DEFAULT_TARGET_HOME)
                     .trim()
                     .ifBlank { WorkflowyConfig.DEFAULT_TARGET_INBOX },
                 cachedTargets = targets.distinctBy { it.id },
@@ -266,6 +266,7 @@ object WorkflowySyncService {
         nodeTitle: String,
         nodeNote: String,
     ): Pair<String, String> {
+        val cleanTarget = targetId.trim().ifBlank { WorkflowyConfig.DEFAULT_TARGET_HOME }
         fun tryPost(parent: String): String {
             val res = postJson(
                 "$BASE_URL/nodes",
@@ -279,12 +280,31 @@ object WorkflowySyncService {
             )
             return extractCreatedItemId(res)
         }
-        val firstTry = runCatching { tryPost(targetId) }
+        // 0.42.5：若用户明确指定了具体节点（UUID），绝不静默回退到根目录，避免界面提示成功却未出现在所选节点下；
+        // 且若所选节点恰好被标记为已完成（在 Workflowy 默认隐藏），先尝试恢复显示或直接创建。
+        if (cleanTarget != WorkflowyConfig.DEFAULT_TARGET_HOME &&
+            !cleanTarget.equals(WorkflowyConfig.DEFAULT_TARGET_INBOX, ignoreCase = true)
+        ) {
+            val parentObj = runCatching { getJson("$BASE_URL/nodes/$cleanTarget", apiKey) }.getOrNull()
+            val parentNode = parentObj?.optJSONObject("node") ?: parentObj
+            val resolvedParent = parentNode?.optString("origin_id")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: cleanTarget
+            if (parentNode?.optBoolean("completed", false) == true) {
+                runCatching { postJson("$BASE_URL/nodes/$resolvedParent/uncomplete", apiKey, JSONObject()) }
+            }
+            val createdId = tryPost(resolvedParent)
+            if (createdId.isBlank()) {
+                throw IllegalStateException("Workflowy 未返回新节点 ID（目标节点：$resolvedParent），请刷新节点列表后重试")
+            }
+            return createdId to resolvedParent
+        }
+
+        val firstTry = runCatching { tryPost(cleanTarget) }
         val firstId = firstTry.getOrNull().orEmpty()
         if (firstId.isNotBlank()) {
-            return firstId to targetId
+            return firstId to cleanTarget
         }
-        if (targetId != WorkflowyConfig.DEFAULT_TARGET_HOME) {
+        if (cleanTarget.equals(WorkflowyConfig.DEFAULT_TARGET_INBOX, ignoreCase = true)) {
             val fallbackId = tryPost(WorkflowyConfig.DEFAULT_TARGET_HOME)
             if (fallbackId.isNotBlank()) {
                 return fallbackId to WorkflowyConfig.DEFAULT_TARGET_HOME
@@ -368,8 +388,12 @@ object WorkflowySyncService {
                 for (i in 0 until targetsArr.length()) {
                     val o = targetsArr.optJSONObject(i) ?: continue
                     val key = o.optString("key").trim()
-                    val name = o.optString("name").trim().ifBlank { key }
-                    if (key.isNotBlank() && !key.equals("home", ignoreCase = true)) {
+                    val rawName = if (o.isNull("name")) "" else o.optString("name").trim()
+                    val name = rawName.ifBlank { key }
+                    if (key.isNotBlank() &&
+                        !key.equals("home", ignoreCase = true) &&
+                        !key.equals(WorkflowyConfig.DEFAULT_TARGET_INBOX, ignoreCase = true)
+                    ) {
                         collected[key] = WorkflowyTargetItem(id = key, name = name)
                     }
                 }
@@ -379,15 +403,21 @@ object WorkflowySyncService {
                 val nodesJson = getJson("$BASE_URL/nodes?parent_id=None", cleanKey)
                 val nodesArr = nodesJson.optJSONArray("nodes")
                 if (nodesArr != null) {
-                    for (i in 0 until nodesArr.length().coerceAtMost(40)) {
+                    val rawNodes = ArrayList<Triple<Int, String, String>>()
+                    for (i in 0 until nodesArr.length()) {
                         val o = nodesArr.optJSONObject(i) ?: continue
-                        val id = o.optString("id").trim()
-                        val name = o.optString("name").trim()
-                            .replace(Regex("<[^>]+>"), "")
-                            .take(40)
+                        if (o.optBoolean("completed", false)) continue
+                        val originId = if (o.isNull("origin_id")) "" else o.optString("origin_id").trim()
+                        val id = originId.ifBlank { o.optString("id").trim() }
+                        val rawName = if (o.isNull("name")) "" else o.optString("name").trim()
+                        val name = rawName.replace(Regex("<[^>]+>"), "").trim().take(40)
+                        val priority = o.optInt("priority", i * 100)
                         if (id.isNotBlank() && name.isNotBlank()) {
-                            collected[id] = WorkflowyTargetItem(id = id, name = name)
+                            rawNodes += Triple(priority, id, name)
                         }
+                    }
+                    rawNodes.sortedBy { it.first }.take(40).forEach { (_, id, name) ->
+                        collected[id] = WorkflowyTargetItem(id = id, name = name)
                     }
                 }
             }

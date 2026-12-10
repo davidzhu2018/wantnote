@@ -892,6 +892,23 @@ private fun MomentsView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(items, key = { it.note.id }) { item ->
+            val clippedAuthor = remember(item.note.id, item.note.body) {
+                com.davidzhu.wantnote.transfer.ClippedAuthorMeta.parse(item.note.body)
+            }
+            val cardDisplayName = clippedAuthor?.name?.takeIf { it.isNotBlank() } ?: displayName
+            val cardAvatarPath = clippedAuthor?.avatarPath?.takeIf { it.isNotBlank() }
+            val cardAuthorBitmap by produceState<Bitmap?>(initialValue = null, cardAvatarPath) {
+                value = if (cardAvatarPath.isNullOrBlank()) {
+                    null
+                } else {
+                    try {
+                        withContext(Dispatchers.IO) { media.loadPreview(cardAvatarPath, maxSide = 256) }
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        null
+                    }
+                }
+            }
             val images = remember(item.note.id, item.note.body, item.blocks) {
                 extractMomentImages(item)
             }
@@ -913,7 +930,7 @@ private fun MomentsView(
                         .padding(14.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    // 左侧用户头像（圆角方形，仿微信朋友圈）
+                    // 左侧用户/剪藏作者头像（圆角方形，仿微信朋友圈）
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -921,18 +938,18 @@ private fun MomentsView(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val bmp = avatarBitmap
+                        val bmp = (cardAuthorBitmap ?: avatarBitmap)?.takeIf { !it.isRecycled }
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
-                                contentDescription = displayName,
+                                contentDescription = cardDisplayName,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop,
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.Person,
-                                contentDescription = displayName,
+                                contentDescription = cardDisplayName,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(26.dp),
                             )
@@ -946,7 +963,7 @@ private fun MomentsView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = displayName,
+                                text = cardDisplayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = nicknameColor,
@@ -1075,7 +1092,8 @@ internal fun extractMomentImages(item: NoteWithDetails): List<String> {
 
 /** 提取正文前 200 字（剥离图片源码与块级前缀，保留可读文字）。 */
 internal fun extractMomentsExcerpt(body: String, maxChars: Int = 200): String {
-    val withoutGallery = body.replace(Regex("(?s)```gallery\\b.*?```"), "")
+    val withoutMeta = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.stripMarker(body)
+    val withoutGallery = withoutMeta.replace(Regex("(?s)```gallery\\b.*?```"), "")
     val cleaned = withoutGallery.trim().lineSequence()
         .map { line ->
             var text = line.trim()

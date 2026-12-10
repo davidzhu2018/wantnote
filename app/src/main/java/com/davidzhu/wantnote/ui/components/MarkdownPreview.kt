@@ -82,8 +82,9 @@ fun MarkdownPreview(
     scrollable: Boolean = true,
 ) {
     val blocks = remember(content) {
+        val visibleContent = com.davidzhu.wantnote.transfer.ClippedAuthorMeta.stripMarker(content)
         val parsed = MarkdownCodec.parseMarkdown(
-            content,
+            visibleContent,
             fallbackTitle = "",
             resolveMedia = { it },
             consumeLeadingTitle = false,
