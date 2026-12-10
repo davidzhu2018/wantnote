@@ -1193,6 +1193,37 @@ fun HomeScreen(
                                 tags = tagPaths,
                                 targetFolderId = spaceId,
                             ).map { "已发送到话袋" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.ONENOTE ->
+                            com.davidzhu.wantnote.sync.OneNoteSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetSectionId = spaceId,
+                            ).map { "已发送到 OneNote" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.GOOGLE_KEEP ->
+                            com.davidzhu.wantnote.sync.GoogleKeepSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                            ).map { "已发送到 Google Keep" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.TENCENT_DOCS ->
+                            com.davidzhu.wantnote.sync.TencentDocsSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetFolderId = spaceId,
+                            ).map { "已发送到腾讯文档（在线文档）" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.KDOCS ->
+                            com.davidzhu.wantnote.sync.KDocsSyncService.pushSingleNote(
+                                context = context,
+                                note = target.note,
+                                bodyMarkdown = md,
+                                tags = tagPaths,
+                                targetFolderId = spaceId,
+                            ).map { "已发送到金山文档（在线文档）" }
                         com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO ->
                             com.davidzhu.wantnote.sync.YoudaoSyncService.pushSingleNote(
                                 context = context,
@@ -1598,6 +1629,42 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 话袋」中填写 Open API Key") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.HUADAI to target
+                                }
+                            }
+                            HomeMenuAction("发送到 OneNote", enabled = !busy) {
+                                menuNote = null
+                                val onCfg = com.davidzhu.wantnote.sync.OneNoteConfigStore.load(context)
+                                if (!onCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → OneNote」中填写 Access Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.ONENOTE to target
+                                }
+                            }
+                            HomeMenuAction("发送到 Google Keep", enabled = !busy) {
+                                menuNote = null
+                                val gkCfg = com.davidzhu.wantnote.sync.GoogleKeepConfigStore.load(context)
+                                if (!gkCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Google Keep」中填写 Access Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.GOOGLE_KEEP to target
+                                }
+                            }
+                            HomeMenuAction("发送到腾讯文档", enabled = !busy) {
+                                menuNote = null
+                                val tdCfg = com.davidzhu.wantnote.sync.TencentDocsConfigStore.load(context)
+                                if (!tdCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 腾讯文档」中填写 OpenAPI 凭据") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.TENCENT_DOCS to target
+                                }
+                            }
+                            HomeMenuAction("发送到金山文档", enabled = !busy) {
+                                menuNote = null
+                                val kdCfg = com.davidzhu.wantnote.sync.KDocsConfigStore.load(context)
+                                if (!kdCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → 金山文档」中填写 Access Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.KDOCS to target
                                 }
                             }
                             HomeMenuAction("发送到有道云笔记", enabled = !busy) {

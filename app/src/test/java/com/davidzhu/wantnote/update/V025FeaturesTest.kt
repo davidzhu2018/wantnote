@@ -1722,4 +1722,84 @@ class V025FeaturesTest {
         assertEquals(com.davidzhu.wantnote.sync.IdeashellRegion.GLOBAL, isRound.region)
         assertEquals(1, isRound.cachedFolders.size)
     }
+
+    @Test
+    fun v0417_fourNewPlatforms_bridgePoolAndConverters() {
+        // 1. 桥接平台池注册校验
+        listOf(
+            com.davidzhu.wantnote.sync.BridgePlatform.ONENOTE,
+            com.davidzhu.wantnote.sync.BridgePlatform.GOOGLE_KEEP,
+            com.davidzhu.wantnote.sync.BridgePlatform.TENCENT_DOCS,
+            com.davidzhu.wantnote.sync.BridgePlatform.KDOCS,
+        ).forEach { p ->
+            assertTrue("${p.name} should support pull", p.canPull)
+            assertTrue("${p.name} should support push", p.canPush)
+            assertEquals(p, com.davidzhu.wantnote.sync.BridgePlatform.fromId(p.id))
+        }
+
+        // 2. OneNote HTML <-> Markdown 转换
+        val oneHtml = """<html><body><h1>项目计划</h1><p data-tag="to-do:completed">完成架构</p><p data-tag="to-do">补充测试</p><p>包含<strong>加粗</strong>与<a href="https://example.com">链接</a></p></body></html>"""
+        val oneMd = com.davidzhu.wantnote.sync.OneNoteSyncService.oneNoteHtmlToMarkdown(oneHtml)
+        assertTrue(oneMd.contains("# 项目计划"))
+        assertTrue(oneMd.contains("- [x] 完成架构"))
+        assertTrue(oneMd.contains("- [ ] 补充测试"))
+        assertTrue(oneMd.contains("**加粗**"))
+        assertTrue(oneMd.contains("[链接](https://example.com)"))
+        val oneXhtml = com.davidzhu.wantnote.sync.OneNoteSyncService.markdownToOneNoteXhtml("测试页", oneMd)
+        assertTrue(oneXhtml.contains("<title>测试页</title>"))
+        assertTrue(oneXhtml.contains("to-do:completed"))
+        assertTrue(oneXhtml.contains("<h1>项目计划</h1>"))
+
+        // 3. Google Keep 文本 & 清单双向转换
+        val keepPayload = com.davidzhu.wantnote.sync.GoogleKeepSyncService.buildKeepCreatePayload(
+            title = "购物清单",
+            bodyMarkdown = "- [x] 牛奶\n- [ ] 咖啡\n  - [ ] 深度烘焙",
+        )
+        assertEquals("购物清单", keepPayload.getString("title"))
+        val listItems = keepPayload.getJSONObject("body").getJSONObject("list").getJSONArray("listItems")
+        assertEquals(2, listItems.length())
+        assertTrue(listItems.getJSONObject(0).getBoolean("checked"))
+        assertEquals(1, listItems.getJSONObject(1).getJSONArray("childListItems").length())
+        val parsedKeep = com.davidzhu.wantnote.sync.GoogleKeepSyncService.parseKeepNoteJson(
+            org.json.JSONObject(keepPayload.toString()).put("name", "notes/k1"),
+        )
+        org.junit.Assert.assertNotNull(parsedKeep)
+        assertTrue(parsedKeep!!.isChecklist)
+        assertTrue(parsedKeep.bodyMarkdown.contains("- [x] 牛奶"))
+        assertTrue(parsedKeep.bodyMarkdown.contains("  - [ ] 深度烘焙"))
+
+        // 4. 腾讯文档：严格在线文档过滤 + 结构化 JSON 转 Markdown
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("doc", "方案"))
+        assertTrue(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("smartdoc", "纪要"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("sheet", "预算表"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("smartsheet", "多维表"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("slide", "汇报"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("form", "收集表"))
+        assertFalse(com.davidzhu.wantnote.sync.TencentDocsSyncService.isOnlineDocumentType("pdf", "手册.pdf"))
+        val tdJson = org.json.JSONObject(
+            """{"ret":0,"data":{"body":{"paragraphs":[{"paragraphStyle":{"namedStyleType":"HEADING_1"},"elements":[{"textRun":{"content":"腾讯在线文档标题"}}]},{"bullet":{"type":"unordered"},"elements":[{"textRun":{"content":"重点条目","textStyle":{"bold":true}}}]}]}}}""",
+        )
+        val tdMd = com.davidzhu.wantnote.sync.TencentDocsSyncService.tencentDocJsonToMarkdown(tdJson)
+        assertTrue(tdMd.contains("# 腾讯在线文档标题"))
+        assertTrue(tdMd.contains("- **重点条目**"))
+
+        // 5. 金山文档：严格在线文档过滤 + OOXML .docx <-> Markdown 往返转换
+        assertTrue(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("otl", "周报.otl"))
+        assertTrue(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("docx", "设计文档.docx"))
+        assertTrue(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("wps", "合同.wps"))
+        assertFalse(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("et", "财务.xlsx"))
+        assertFalse(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("ksheet", "进度.ksheet"))
+        assertFalse(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("dps", "演示.pptx"))
+        assertFalse(com.davidzhu.wantnote.sync.KDocsSyncService.isOnlineDocumentFile("pdf", "白皮书.pdf"))
+        val docxBytes = com.davidzhu.wantnote.sync.KDocsSyncService.markdownToDocxBytes(
+            title = "金山在线文档",
+            markdown = "# 标题一\n\n正文包含**加粗**内容\n\n- [x] 已完成事项\n- 普通列表",
+        )
+        assertTrue(docxBytes.size > 200)
+        val roundMd = com.davidzhu.wantnote.sync.KDocsSyncService.docxBytesToMarkdown(docxBytes)
+        assertTrue(roundMd.contains("# 标题一"))
+        assertTrue(roundMd.contains("**加粗**"))
+        assertTrue(roundMd.contains("- [x] 已完成事项"))
+        assertTrue(roundMd.contains("- 普通列表"))
+    }
 }

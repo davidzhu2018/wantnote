@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.7",
+            date = "2026-12-10",
+            items = listOf(
+                "生态互联新增 OneNote（Microsoft Graph v1.0）双向同步：支持按分区手动单向拉取、HTML/Markdown 双向格式转换、创建单向/双向同步规则、接入跨平台桥接平台池与首页卡片长按「发送到 OneNote」",
+                "生态互联新增 Google Keep（REST API v1）双向同步：支持文本记事与嵌套待办清单双向转换、手动单向拉取、创建同步规则、接入桥接平台池与首页卡片长按「发送到 Google Keep」",
+                "生态互联新增腾讯文档（仅在线文档 doc）双向同步：严格过滤非在线文档品类（自动跳过表格/幻灯片/收集表/脑图/PDF），支持三元组 OpenAPI 鉴权、结构化文档与 Markdown 互转、同步规则及桥接平台池",
+                "生态互联新增金山文档（仅在线文档/文字文档）双向同步：严格过滤表格/演示/PDF/表单，支持 .docx（OOXML）/ HTML 与 Markdown 双向格式转换、同步规则及桥接平台池",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.6",
             date = "2026-12-10",
             items = listOf(

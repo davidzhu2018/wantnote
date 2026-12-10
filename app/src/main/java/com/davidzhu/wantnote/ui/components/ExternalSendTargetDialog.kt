@@ -552,6 +552,30 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新文件夹",
         unconfiguredHint = "尚未配置话袋，请先前往「设置 → 生态互联 → 话袋」填写 Open API Key。",
     ),
+    ONENOTE(
+        displayName = "OneNote",
+        spaceLabel = "目标分区",
+        refreshLabel = "刷新分区",
+        unconfiguredHint = "尚未配置 OneNote，请先前往「设置 → 生态互联 → OneNote」填写 Microsoft Graph Access Token。",
+    ),
+    GOOGLE_KEEP(
+        displayName = "Google Keep",
+        spaceLabel = "目标范围",
+        refreshLabel = "验证连接",
+        unconfiguredHint = "尚未配置 Google Keep，请先前往「设置 → 生态互联 → Google Keep」填写 OAuth Access Token。",
+    ),
+    TENCENT_DOCS(
+        displayName = "腾讯文档",
+        spaceLabel = "目标目录（在线文档）",
+        refreshLabel = "刷新目录",
+        unconfiguredHint = "尚未配置腾讯文档，请先前往「设置 → 生态互联 → 腾讯文档」填写 OpenAPI 凭据。",
+    ),
+    KDOCS(
+        displayName = "金山文档",
+        spaceLabel = "目标目录（在线文档）",
+        refreshLabel = "刷新目录",
+        unconfiguredHint = "尚未配置金山文档，请先前往「设置 → 生态互联 → 金山文档」填写 Access Token。",
+    ),
     YOUDAO(
         displayName = "有道云笔记",
         spaceLabel = "目标目录",
@@ -597,6 +621,10 @@ fun GenericEcosystemSendTargetDialog(
     val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(context).collectAsStateWithLifecycle()
     val yimuCfg by com.davidzhu.wantnote.sync.YimuNoteConfigStore.observe(context).collectAsStateWithLifecycle()
     val hdCfg by com.davidzhu.wantnote.sync.HuadaiConfigStore.observe(context).collectAsStateWithLifecycle()
+    val onCfg by com.davidzhu.wantnote.sync.OneNoteConfigStore.observe(context).collectAsStateWithLifecycle()
+    val gkCfg by com.davidzhu.wantnote.sync.GoogleKeepConfigStore.observe(context).collectAsStateWithLifecycle()
+    val tdCfg by com.davidzhu.wantnote.sync.TencentDocsConfigStore.observe(context).collectAsStateWithLifecycle()
+    val kdCfg by com.davidzhu.wantnote.sync.KDocsConfigStore.observe(context).collectAsStateWithLifecycle()
     val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(context).collectAsStateWithLifecycle()
     val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(context).collectAsStateWithLifecycle()
     val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(context).collectAsStateWithLifecycle()
@@ -613,6 +641,10 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.WPS_NOTE -> wpsCfg.isConfigured()
         EcosystemSendPlatform.YIMU_NOTE -> yimuCfg.isConfigured()
         EcosystemSendPlatform.HUADAI -> hdCfg.isConfigured()
+        EcosystemSendPlatform.ONENOTE -> onCfg.isConfigured()
+        EcosystemSendPlatform.GOOGLE_KEEP -> gkCfg.isConfigured()
+        EcosystemSendPlatform.TENCENT_DOCS -> tdCfg.isConfigured()
+        EcosystemSendPlatform.KDOCS -> kdCfg.isConfigured()
         EcosystemSendPlatform.YOUDAO -> ydCfg.isConfigured()
         EcosystemSendPlatform.MUSES -> musesCfg.isConfigured()
         EcosystemSendPlatform.WORKFLOWY -> wfCfg.isConfigured()
@@ -638,6 +670,10 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.WPS_NOTE -> com.davidzhu.wantnote.sync.WpsNoteSyncService.availableSpaceOptions(wpsCfg)
         EcosystemSendPlatform.YIMU_NOTE -> com.davidzhu.wantnote.sync.YimuNoteSyncService.availableSpaceOptions(yimuCfg)
         EcosystemSendPlatform.HUADAI -> com.davidzhu.wantnote.sync.HuadaiSyncService.availableSpaceOptions(hdCfg)
+        EcosystemSendPlatform.ONENOTE -> com.davidzhu.wantnote.sync.OneNoteSyncService.availableSpaceOptions(onCfg)
+        EcosystemSendPlatform.GOOGLE_KEEP -> com.davidzhu.wantnote.sync.GoogleKeepSyncService.availableSpaceOptions()
+        EcosystemSendPlatform.TENCENT_DOCS -> com.davidzhu.wantnote.sync.TencentDocsSyncService.availableSpaceOptions(tdCfg)
+        EcosystemSendPlatform.KDOCS -> com.davidzhu.wantnote.sync.KDocsSyncService.availableSpaceOptions(kdCfg)
         EcosystemSendPlatform.YOUDAO -> com.davidzhu.wantnote.sync.YoudaoSyncService.availableSpaceOptions(ydCfg)
         EcosystemSendPlatform.MUSES -> com.davidzhu.wantnote.sync.MusesSyncService.availableSpaceOptions(musesCfg)
         EcosystemSendPlatform.WORKFLOWY -> com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(wfCfg)
@@ -734,6 +770,30 @@ fun GenericEcosystemSendTargetDialog(
                     com.davidzhu.wantnote.sync.HuadaiSyncService.verifyAndFetchFolders(context, hdCfg.apiKey, hdCfg.resolvedOrigin()).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取话袋文件夹失败" },
+                    )
+                }
+                EcosystemSendPlatform.ONENOTE -> {
+                    com.davidzhu.wantnote.sync.OneNoteSyncService.verifyAndFetchSections(context, onCfg.accessToken, onCfg.resolvedOrigin()).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取 OneNote 分区失败" },
+                    )
+                }
+                EcosystemSendPlatform.GOOGLE_KEEP -> {
+                    com.davidzhu.wantnote.sync.GoogleKeepSyncService.verifyConnection(context, gkCfg.accessToken, gkCfg.resolvedOrigin()).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "验证 Google Keep 连接失败" },
+                    )
+                }
+                EcosystemSendPlatform.TENCENT_DOCS -> {
+                    com.davidzhu.wantnote.sync.TencentDocsSyncService.verifyAndFetchFolders(context, tdCfg.clientId, tdCfg.openId, tdCfg.accessToken, tdCfg.resolvedOrigin()).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取腾讯文档目录失败" },
+                    )
+                }
+                EcosystemSendPlatform.KDOCS -> {
+                    com.davidzhu.wantnote.sync.KDocsSyncService.verifyAndFetchFolders(context, kdCfg.accessToken, kdCfg.resolvedOrigin()).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取金山文档目录失败" },
                     )
                 }
                 EcosystemSendPlatform.YOUDAO -> {

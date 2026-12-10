@@ -86,6 +86,10 @@ private enum class EcosystemPage(val title: String) {
     WPS_NOTE("WPS笔记"),
     YIMU_NOTE("一木笔记"),
     HUADAI("话袋"),
+    ONENOTE("OneNote"),
+    GOOGLE_KEEP("Google Keep"),
+    TENCENT_DOCS("腾讯文档"),
+    KDOCS("金山文档"),
     YOUDAO("有道云笔记"),
     MUSES("缪斯记（Muses）"),
     WORKFLOWY("Workflowy"),
@@ -155,6 +159,10 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val yimuCfg by com.davidzhu.wantnote.sync.YimuNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val hdCfg by com.davidzhu.wantnote.sync.HuadaiConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val onCfg by com.davidzhu.wantnote.sync.OneNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val gkCfg by com.davidzhu.wantnote.sync.GoogleKeepConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val tdCfg by com.davidzhu.wantnote.sync.TencentDocsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val kdCfg by com.davidzhu.wantnote.sync.KDocsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -406,6 +414,54 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.HUADAI },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "OneNote",
+                        subtitle = if (onCfg.isConfigured()) {
+                            "已连接 Microsoft Graph · 分区 ${onCfg.cachedSections.size} 个 · 同步规则 ${onCfg.rules.size} 条"
+                        } else {
+                            "配置 Microsoft Graph Token，支持分区拉取、HTML/Markdown 互转、双向同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.ONENOTE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "Google Keep",
+                        subtitle = if (gkCfg.isConfigured()) {
+                            "已连接 Keep API v1 · 同步规则 ${gkCfg.rules.size} 条"
+                        } else {
+                            "配置 Google Keep OAuth Token，支持文本与清单双向转换、同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.GOOGLE_KEEP },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "腾讯文档（在线文档）",
+                        subtitle = if (tdCfg.isConfigured()) {
+                            "已连接 OpenAPI（仅在线文档）· 目录 ${tdCfg.cachedFolders.size} 个 · 同步规则 ${tdCfg.rules.size} 条"
+                        } else {
+                            "仅对接腾讯文档在线文档（doc），支持格式转换、双向同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.TENCENT_DOCS },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "金山文档（在线文档）",
+                        subtitle = if (kdCfg.isConfigured()) {
+                            "已连接开放平台（仅在线文档）· 目录 ${kdCfg.cachedFolders.size} 个 · 同步规则 ${kdCfg.rules.size} 条"
+                        } else {
+                            "仅对接金山文档在线文档/文字文档，支持 .docx/Markdown 格式转换、双向同步规则与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.KDOCS },
                     )
 
                 }
@@ -689,6 +745,34 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "话袋", onBack = { page = EcosystemPage.MENU }, platformKey = "huadai", onOpenHistory = { page = EcosystemPage.HISTORY })
                 HuadaiSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.ONENOTE -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "OneNote", onBack = { page = EcosystemPage.MENU }, platformKey = "onenote", onOpenHistory = { page = EcosystemPage.HISTORY })
+                OneNoteSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.GOOGLE_KEEP -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Google Keep", onBack = { page = EcosystemPage.MENU }, platformKey = "google_keep", onOpenHistory = { page = EcosystemPage.HISTORY })
+                GoogleKeepSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.TENCENT_DOCS -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "腾讯文档（在线文档）", onBack = { page = EcosystemPage.MENU }, platformKey = "tencent_docs", onOpenHistory = { page = EcosystemPage.HISTORY })
+                TencentDocsSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.KDOCS -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "金山文档（在线文档）", onBack = { page = EcosystemPage.MENU }, platformKey = "kdocs", onOpenHistory = { page = EcosystemPage.HISTORY })
+                KDocsSyncSubPage(snackbar = snackbar)
             }
         }
 

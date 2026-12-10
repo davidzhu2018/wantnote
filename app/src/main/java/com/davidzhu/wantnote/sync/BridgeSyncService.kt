@@ -47,6 +47,10 @@ enum class BridgePlatform(
     WPS_NOTE("wps_note", "WPS笔记", true, true, "标签"),
     YIMU_NOTE("yimu_note", "一木笔记", true, true, "标签/目录"),
     HUADAI("huadai", "话袋", true, true, "文件夹"),
+    ONENOTE("onenote", "OneNote", true, true, "分区"),
+    GOOGLE_KEEP("google_keep", "Google Keep", true, true, "记事范围"),
+    TENCENT_DOCS("tencent_docs", "腾讯文档", true, true, "在线文档目录"),
+    KDOCS("kdocs", "金山文档", true, true, "在线文档目录"),
     YOUDAO("youdao", "有道云笔记", true, true, "目录"),
     MUSES("muses", "缪斯记（Muses）", false, true, "空间"),
     WORKFLOWY("workflowy", "Workflowy", false, true, "目标节点"),
@@ -267,6 +271,10 @@ object BridgeSyncService {
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.normalizeSpaceKey(raw)
             BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.normalizeSpaceKey(raw)
             BridgePlatform.HUADAI -> HuadaiSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.ONENOTE -> OneNoteSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.GOOGLE_KEEP -> GoogleKeepSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.KDOCS -> KDocsSyncService.normalizeSpaceKey(raw)
             BridgePlatform.YOUDAO -> YoudaoSyncService.normalizeSpaceKey(raw)
             BridgePlatform.MUSES -> MusesSyncService.normalizeSpaceKey(raw).ifBlank { MusesSyncService.DEFAULT_SPACE_SENTINEL }
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.normalizeSpaceKey(raw)
@@ -322,6 +330,10 @@ object BridgeSyncService {
         BridgePlatform.WPS_NOTE -> WpsNoteConfigStore.load(context).isConfigured()
         BridgePlatform.YIMU_NOTE -> YimuNoteConfigStore.load(context).isConfigured()
         BridgePlatform.HUADAI -> HuadaiConfigStore.load(context).isConfigured()
+        BridgePlatform.ONENOTE -> OneNoteConfigStore.load(context).isConfigured()
+        BridgePlatform.GOOGLE_KEEP -> GoogleKeepConfigStore.load(context).isConfigured()
+        BridgePlatform.TENCENT_DOCS -> TencentDocsConfigStore.load(context).isConfigured()
+        BridgePlatform.KDOCS -> KDocsConfigStore.load(context).isConfigured()
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).isConfigured()
         BridgePlatform.MUSES -> MusesConfigStore.load(context).isConfigured()
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).isConfigured()
@@ -380,6 +392,14 @@ object BridgeSyncService {
             YimuNoteSyncService.availableSpaceOptions(YimuNoteConfigStore.load(context))
         BridgePlatform.HUADAI ->
             HuadaiSyncService.availableSpaceOptions(HuadaiConfigStore.load(context))
+        BridgePlatform.ONENOTE ->
+            OneNoteSyncService.availableSpaceOptions(OneNoteConfigStore.load(context))
+        BridgePlatform.GOOGLE_KEEP ->
+            GoogleKeepSyncService.availableSpaceOptions()
+        BridgePlatform.TENCENT_DOCS ->
+            TencentDocsSyncService.availableSpaceOptions(TencentDocsConfigStore.load(context))
+        BridgePlatform.KDOCS ->
+            KDocsSyncService.availableSpaceOptions(KDocsConfigStore.load(context))
         BridgePlatform.YOUDAO ->
             YoudaoSyncService.availableSpaceOptions(YoudaoConfigStore.load(context))
         BridgePlatform.MUSES ->
@@ -599,6 +619,10 @@ object BridgeSyncService {
         BridgePlatform.WPS_NOTE -> WpsNoteConfigStore.load(context).mappings
         BridgePlatform.YIMU_NOTE -> YimuNoteConfigStore.load(context).mappings
         BridgePlatform.HUADAI -> HuadaiConfigStore.load(context).mappings
+        BridgePlatform.ONENOTE -> OneNoteConfigStore.load(context).mappings
+        BridgePlatform.GOOGLE_KEEP -> GoogleKeepConfigStore.load(context).mappings
+        BridgePlatform.TENCENT_DOCS -> TencentDocsConfigStore.load(context).mappings
+        BridgePlatform.KDOCS -> KDocsConfigStore.load(context).mappings
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).mappings
         BridgePlatform.MUSES -> MusesConfigStore.load(context).mappings
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).mappings
@@ -707,6 +731,26 @@ object BridgeSyncService {
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
                 if (filtered.size != c.mappings.size) HuadaiConfigStore.save(context, c.copy(mappings = filtered))
             }
+            BridgePlatform.ONENOTE -> {
+                val c = OneNoteConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) OneNoteConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.GOOGLE_KEEP -> {
+                val c = GoogleKeepConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) GoogleKeepConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.TENCENT_DOCS -> {
+                val c = TencentDocsConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) TencentDocsConfigStore.save(context, c.copy(mappings = filtered))
+            }
+            BridgePlatform.KDOCS -> {
+                val c = KDocsConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) KDocsConfigStore.save(context, c.copy(mappings = filtered))
+            }
             BridgePlatform.YOUDAO -> {
                 val c = YoudaoConfigStore.load(context)
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
@@ -780,6 +824,10 @@ object BridgeSyncService {
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.HUADAI -> HuadaiSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.ONENOTE -> OneNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.GOOGLE_KEEP -> GoogleKeepSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.KDOCS -> KDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.READWISE -> {
                 val boxMapJson = JSONObject().apply {
@@ -853,6 +901,10 @@ object BridgeSyncService {
             BridgePlatform.WPS_NOTE -> WpsNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YIMU_NOTE -> YimuNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.HUADAI -> HuadaiSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.ONENOTE -> OneNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.GOOGLE_KEEP -> GoogleKeepSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.KDOCS -> KDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.MUSES -> MusesSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
