@@ -220,14 +220,23 @@ object WpsNoteSyncService {
             .build()
     }
 
+    internal enum class WpsAuthMode {
+        X_API_KEY,
+        BEARER,
+    }
+
     /**
-     * 支持用户直接粘贴 WPS「复制 JSON 配置」文本或裸 API Key。
+     * 支持用户直接粘贴 WPS「复制 JSON 配置」文本、Header 行（X-API-Key: ...）或裸 API Key。
      */
     internal fun parseEndpointAndKey(rawEndpoint: String, rawInput: String): Pair<String, String> {
         val epDefault = rawEndpoint.trim().ifBlank { WpsNoteConfig.DEFAULT_ENDPOINT }
         val trimmed = rawInput.trim()
-        if (trimmed.startsWith("{")) {
-            val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val braceStart = trimmed.indexOf('{')
+        val braceEnd = trimmed.lastIndexOf('}')
+        if (braceStart >= 0 && braceEnd > braceStart) {
+            val jsonSlice = trimmed.substring(braceStart, braceEnd + 1)
+            val parsed = runCatching { JSONObject(jsonSlice) }.getOrNull()
             if (parsed != null) {
                 val root = parsed.optJSONObject("mcpServers")?.let { servers ->
                     val keys = servers.keys()
@@ -235,19 +244,47 @@ object WpsNoteSyncService {
                 } ?: parsed
                 val url = root.optString("url").trim().ifBlank { epDefault }
                 val headers = root.optJSONObject("headers")
-                val key = headers?.optString("X-API-Key")?.trim()
-                    ?.ifBlank { headers.optString("x-api-key").trim() }
-                    ?.ifBlank {
-                        headers.optString("Authorization").trim().removePrefix("Bearer ").trim()
+                var key = ""
+                if (headers != null) {
+                    val hKeys = headers.keys()
+                    while (hKeys.hasNext()) {
+                        val hk = hKeys.next()
+                        if (hk.equals("X-API-Key", ignoreCase = true) || hk.equals("Authorization", ignoreCase = true)) {
+                            val hv = headers.optString(hk).trim()
+                            if (hv.isNotBlank()) {
+                                key = hv
+                                break
+                            }
+                        }
                     }
-                    ?: root.optString("apiKey").trim()
-                if (!key.isNullOrBlank()) {
-                    return url to key
+                }
+                if (key.isBlank()) {
+                    key = root.optString("apiKey").trim()
+                        .ifBlank { root.optString("api_key").trim() }
+                        .ifBlank { root.optString("token").trim() }
+                }
+                val cleaned = cleanRawKey(key)
+                if (cleaned.isNotBlank()) {
+                    return url to cleaned
                 }
             }
         }
-        val cleanKey = trimmed.removePrefix("Bearer ").trim()
-        return epDefault to cleanKey
+        return epDefault to cleanRawKey(trimmed)
+    }
+
+    internal fun cleanRawKey(raw: String): String {
+        var s = raw.trim().trim('"', '\'', '`').trim()
+        val lower = s.lowercase()
+        when {
+            lower.startsWith("x-api-key:") -> s = s.substring(10).trim()
+            lower.startsWith("x-api-key=") -> s = s.substring(10).trim()
+            lower.startsWith("authorization:") -> s = s.substring(14).trim()
+            lower.startsWith("authorization=") -> s = s.substring(14).trim()
+        }
+        if (s.startsWith("Bearer ", ignoreCase = true)) {
+            s = s.substring(7).trim()
+        }
+        return s.trim('"', '\'', '`').trim()
     }
 
     internal fun normalizeSpaceKey(spaceKey: String?): String {
@@ -330,20 +367,42 @@ object WpsNoteSyncService {
         return sb.toString().trim()
     }
 
+    private class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
+
+    internal fun extractHttpErrorHint(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
+        if (parsed != null) {
+            val candidates = listOf(
+                parsed.optJSONObject("error")?.optString("message").orEmpty(),
+                parsed.optString("msg"),
+                parsed.optString("message"),
+                parsed.optString("detail"),
+            )
+            candidates.firstOrNull { it.isNotBlank() }?.let { return it.trim() }
+        }
+        return trimmed.take(180)
+    }
+
     private fun postRpc(
         mcpUrl: String,
         apiKey: String,
+        authMode: WpsAuthMode,
         sessionId: String?,
         payload: JSONObject,
     ): Pair<String?, JSONObject> {
-        val cleanKey = apiKey.trim().removePrefix("Bearer ").trim()
+        val cleanKey = cleanRawKey(apiKey)
         val reqBuilder = Request.Builder()
             .url(mcpUrl)
-            .addHeader("X-API-Key", cleanKey)
-            .addHeader("Authorization", "Bearer $cleanKey")
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json, text/event-stream")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
+        // 云端 MCP 仅使用 X-API-Key；若同时携带 Authorization: Bearer 会触发 OAuth 校验返回 HTTP 401
+        when (authMode) {
+            WpsAuthMode.X_API_KEY -> reqBuilder.addHeader("X-API-Key", cleanKey)
+            WpsAuthMode.BEARER -> reqBuilder.addHeader("Authorization", "Bearer $cleanKey")
+        }
         if (!sessionId.isNullOrBlank()) {
             reqBuilder.addHeader("Mcp-Session-Id", sessionId)
         }
@@ -351,10 +410,9 @@ object WpsNoteSyncService {
             val raw = resp.body?.string().orEmpty()
             val sid = resp.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() } ?: sessionId
             if (!resp.isSuccessful) {
-                val hint = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
-                    ?: runCatching { JSONObject(raw).optString("message") }.getOrNull()
-                    ?: raw.take(180)
-                throw IllegalStateException("WPS笔记 MCP 错误(HTTP ${resp.code}): $hint")
+                val hint = extractHttpErrorHint(raw)
+                val suffix = if (hint.isNotBlank()) ": $hint" else ""
+                throw HttpStatusException(resp.code, "WPS笔记 MCP 错误(HTTP ${resp.code})$suffix")
             }
             return sid to parseMcpSseOrJson(raw)
         }
@@ -379,11 +437,26 @@ object WpsNoteSyncService {
                 put("capabilities", JSONObject())
                 put("clientInfo", JSONObject().apply {
                     put("name", "wantnote")
-                    put("version", "0.40.5")
+                    put("version", "0.40.6")
                 })
             })
         }
-        val (sid, initResp) = postRpc(mcpUrl, apiKey, null, initPayload)
+        var activeAuthMode = WpsAuthMode.X_API_KEY
+        val (sid, initResp) = try {
+            postRpc(mcpUrl, apiKey, activeAuthMode, null, initPayload)
+        } catch (e: HttpStatusException) {
+            if (e.code == 401) {
+                // 兼容 OAuth Access Token 或本地 MCP Bearer Token：仅在 X-API-Key 401 时回退试一次 Bearer
+                activeAuthMode = WpsAuthMode.BEARER
+                try {
+                    postRpc(mcpUrl, apiKey, activeAuthMode, null, initPayload)
+                } catch (_: HttpStatusException) {
+                    throw e
+                }
+            } else {
+                throw e
+            }
+        }
         initResp.optJSONObject("error")?.let { err ->
             throw IllegalStateException(err.optString("message", "WPS笔记 MCP 初始化失败"))
         }
@@ -391,6 +464,7 @@ object WpsNoteSyncService {
             postRpc(
                 mcpUrl,
                 apiKey,
+                activeAuthMode,
                 sid,
                 JSONObject().apply {
                     put("jsonrpc", "2.0")
@@ -404,6 +478,7 @@ object WpsNoteSyncService {
             val (_, listResp) = postRpc(
                 mcpUrl,
                 apiKey,
+                activeAuthMode,
                 sid,
                 JSONObject().apply {
                     put("jsonrpc", "2.0")
@@ -430,7 +505,7 @@ object WpsNoteSyncService {
                     put("arguments", args)
                 })
             }
-            val (_, resp) = postRpc(mcpUrl, apiKey, sid, callPayload)
+            val (_, resp) = postRpc(mcpUrl, apiKey, activeAuthMode, sid, callPayload)
             extractToolPayload(resp)
         }
         block(McpSessionContext(toolNames, caller))
@@ -587,25 +662,32 @@ object WpsNoteSyncService {
             require(resolvedKey.isNotBlank()) { "请填写 WPS笔记云端 MCP API Key（或粘贴 JSON 配置）" }
             val tags = LinkedHashMap<String, WpsTagItem>()
             withMcpSession(resolvedEp, resolvedKey) { session ->
-                if (session.availableTools.isEmpty() || "find_tags" in session.availableTools) {
-                    val data = session.call("find_tags", JSONObject())
+                val tagTool = when {
+                    "list_tags" in session.availableTools -> "list_tags"
+                    "find_tags" in session.availableTools -> "find_tags"
+                    session.availableTools.isEmpty() -> "find_tags"
+                    else -> null
+                }
+                if (tagTool != null) {
+                    val data = session.call(tagTool, JSONObject())
                     val arr = data.optJSONArray("tags")
                         ?: data.optJSONArray("items")
                         ?: data.optJSONObject("data")?.optJSONArray("tags")
                         ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i)
-                        val id = item?.optString("id")?.trim()
+                        val id = item?.optString("tag_id")?.trim()?.ifBlank { item.optString("id").trim() }
                             ?: item?.optString("name")?.trim()
                             ?: arr.optString(i).trim()
-                        val name = item?.optString("name")?.trim() ?: arr.optString(i).trim()
+                        val name = item?.optString("path")?.trim()?.ifBlank { item.optString("name").trim() }
+                            ?: arr.optString(i).trim()
                         val cleanName = name.trimStart('#')
                         if (cleanName.isNotBlank()) {
                             tags[cleanName] = WpsTagItem(id = id.ifBlank { cleanName }, name = cleanName)
                         }
                     }
                 } else if ("list_notes" in session.availableTools) {
-                    session.call("list_notes", JSONObject().apply { put("limit", 10) })
+                    session.call("list_notes", JSONObject().apply { put("limit", 20) })
                 }
             }
             val list = tags.values.sortedBy { it.name }
@@ -627,17 +709,15 @@ object WpsNoteSyncService {
         spaceKey: String,
     ): List<WpsNoteSummary> {
         val result = LinkedHashMap<String, WpsNoteSummary>()
-        if (spaceKey != ALL_NOTES_SENTINEL &&
-            (session.availableTools.isEmpty() || "search_notes" in session.availableTools)
-        ) {
-            val sData = runCatching {
-                session.call("search_notes", JSONObject().apply {
-                    put("tags", JSONArray().put(spaceKey))
+        if (spaceKey != ALL_NOTES_SENTINEL && "get_notes_by_tag" in session.availableTools) {
+            val tData = runCatching {
+                session.call("get_notes_by_tag", JSONObject().apply {
+                    put("path", spaceKey)
                     put("limit", 100)
                 })
             }.getOrNull()
-            if (sData != null) {
-                val arr = extractNoteArray(sData)
+            if (tData != null) {
+                val arr = extractNoteArray(tData)
                 for (i in 0 until arr.length()) {
                     arr.optJSONObject(i)?.let(::parseNoteSummary)?.let { result[it.id] = it }
                 }
@@ -645,12 +725,15 @@ object WpsNoteSyncService {
             }
         }
 
-        // list_notes 分页拉取
-        var page = 1
-        while (page <= 10) {
+        // list_notes 使用云端 MCP 2.0 cursor 分页拉取
+        var cursor: String? = null
+        var rounds = 0
+        while (rounds < 10) {
             val args = JSONObject().apply {
-                put("page", page)
-                put("page_size", 50)
+                put("limit", 50)
+                put("order_by", "update_time")
+                put("order_direction", "DESC")
+                if (!cursor.isNullOrBlank()) put("cursor", cursor)
             }
             val data = session.call("list_notes", args)
             val arr = extractNoteArray(data)
@@ -661,8 +744,12 @@ object WpsNoteSyncService {
                     result[summary.id] = summary
                 }
             }
-            if (arr.length() < 50 && !data.optBoolean("has_more", false)) break
-            page += 1
+            val nextCursor = data.optString("next_cursor").trim()
+                .ifBlank { data.optString("cursor").trim() }
+            val hasMore = data.optBoolean("has_more", nextCursor.isNotBlank())
+            if (!hasMore || nextCursor.isBlank() || nextCursor == cursor) break
+            cursor = nextCursor
+            rounds += 1
         }
         return result.values.toList()
     }

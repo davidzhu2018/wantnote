@@ -148,6 +148,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val imaCfg by com.davidzhu.wantnote.sync.ImaConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val yxCfg by com.davidzhu.wantnote.sync.YinxiangConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val isCfg by com.davidzhu.wantnote.sync.IdeashellConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val snCfg by com.davidzhu.wantnote.sync.SnapNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wpsCfg by com.davidzhu.wantnote.sync.WpsNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -310,6 +311,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.IDEASHELL },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "闪念笔记（SnapNote）",
+                        subtitle = if (snCfg.isConfigured()) {
+                            "已连接 ${snCfg.host}:${snCfg.port} · 标签 ${snCfg.cachedTags.size} 个 · 同步规则 ${snCfg.rules.size} 条"
+                        } else {
+                            "通过本地/局域网 HTTP Data Source 接口连接闪念笔记，支持标签拉取与自定义双向同步规则"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.SNAPNOTE },
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     EcosystemMenuRow(

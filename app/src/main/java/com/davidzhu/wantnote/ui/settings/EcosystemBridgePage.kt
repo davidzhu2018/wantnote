@@ -60,7 +60,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 支持创建、编辑、启停、删除并手动执行 A 平台 ↔ / → / ← B 平台桥接规则。
  */
 private val VISIBLE_BRIDGE_PLATFORMS: List<BridgePlatform> = BridgePlatform.entries.filterNot {
-    it == BridgePlatform.SNAPNOTE || it == BridgePlatform.ORCA
+    it == BridgePlatform.ORCA
 }
 
 @Composable

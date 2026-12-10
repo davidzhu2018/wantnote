@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.40.6",
+            date = "2026-12-09",
+            items = listOf(
+                "修复 WPS笔记云端 MCP 配置 API Key 后测试连接报 HTTP 401 的问题：移除与云端 X-API-Key 冲突的重复 Authorization Bearer 请求头（仅在 X-API-Key 401 时兼容回退 Bearer），完善 JSON/Header 粘贴清洗与服务端错误提示解析，并适配云端 MCP 2.0 标签与 cursor 分页接口",
+                "恢复显示「闪念笔记（SnapNote）」入口：重新开放生态互联「双向同步」、「桥接互联」平台池以及卡片长按「发送到…（19 个平台）」中的闪念笔记选项",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.40.5",
             date = "2026-12-09",
             items = listOf(

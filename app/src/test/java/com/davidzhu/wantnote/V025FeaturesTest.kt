@@ -1148,4 +1148,17 @@ class V025FeaturesTest {
         assertTrue(com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.YOUDAO in sendPlatforms)
         assertTrue(com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WORKFLOWY in sendPlatforms)
     }
+
+    @Test
+    fun v0406_wpsAuthKeyCleaningAndErrorParsing() {
+        assertEquals("abc_key_123", com.davidzhu.wantnote.sync.WpsNoteSyncService.cleanRawKey("X-API-Key: abc_key_123"))
+        assertEquals("abc_key_123", com.davidzhu.wantnote.sync.WpsNoteSyncService.cleanRawKey("x-api-key=\"abc_key_123\""))
+        assertEquals("abc_key_123", com.davidzhu.wantnote.sync.WpsNoteSyncService.cleanRawKey("Authorization: Bearer abc_key_123"))
+        assertEquals(
+            "API key is invalid or expired.",
+            com.davidzhu.wantnote.sync.WpsNoteSyncService.extractHttpErrorHint(
+                """{"code":4018001702,"msg":"API key is invalid or expired."}""",
+            ),
+        )
+    }
 }
