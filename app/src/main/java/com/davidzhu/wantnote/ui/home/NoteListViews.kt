@@ -33,6 +33,7 @@ import com.davidzhu.wantnote.ui.components.WantCheckbox
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -421,10 +422,11 @@ private fun PreviewText(
 @Composable
 private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val gridState = rememberLazyGridState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(gridState, items.size, hasMore) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
+            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalGrid(
@@ -512,7 +514,7 @@ private fun LazyLoadFooter(loaded: Int, total: Int, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "已加载 $loaded / $total 篇，继续上滑加载更多…",
+            text = if (total > loaded) "已加载 $loaded / $total 篇，继续上滑或点击加载更多…" else "已加载 $loaded 篇，继续上滑或点击加载更多…",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -522,10 +524,11 @@ private fun LazyLoadFooter(loaded: Int, total: Int, onClick: () -> Unit) {
 @Composable
 private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val staggeredState = rememberLazyStaggeredGridState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(staggeredState, items.size, hasMore) {
         snapshotFlow { staggeredState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
+            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalStaggeredGrid(
@@ -614,10 +617,11 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
 @Composable
 private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val listState = rememberLazyListState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(listState, items.size, hasMore) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
+            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyColumn(
@@ -706,13 +710,14 @@ private fun TimestampView(
     val grouped = normalNotes.groupBy { Dates.dayKey(it.note.updatedAt) }
     val keys = grouped.keys.toList()
     val listState = rememberLazyListState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(listState, items.size, hasMore) {
         snapshotFlow {
             val totalRendered = listState.layoutInfo.totalItemsCount
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             last to totalRendered
         }.distinctUntilChanged().collect { (last, totalRendered) ->
-            if (hasMore && totalRendered > 0 && last >= totalRendered - 8) onLoadMore()
+            if (hasMore && totalRendered > 0 && last >= totalRendered - 8) currentLoadMore()
         }
     }
     LazyColumn(
@@ -873,10 +878,11 @@ private fun MomentsView(
     val nicknameColor = if (isDark) Color(0xFF7DA7D9) else Color(0xFF576B95)
 
     val listState = rememberLazyListState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(listState, items.size, hasMore) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) onLoadMore() }
+            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
     }
     LazyColumn(
         state = listState,

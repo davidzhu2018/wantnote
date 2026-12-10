@@ -30,13 +30,13 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 17)
-        assertEquals("0.41.2", releases.first().version)
+        assertEquals("0.41.3", releases.first().version)
         assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.41.2"))
-        assertTrue(md.contains("印象笔记"))
+        assertTrue(md.startsWith("## 0.41.3"))
+        assertTrue(md.contains("多选"))
     }
 
     @Test

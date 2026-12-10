@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -138,9 +139,11 @@ fun HomeScreen(
     val selectedIds = uiState.selectedIds
     val filter = uiState.filter
     var pageLimit by remember(filter) { mutableIntStateOf(50) }
+    var isLoadingMore by remember(filter) { mutableStateOf(false) }
+    var items by remember(filter) { mutableStateOf<List<NoteWithDetails>>(emptyList()) }
     val totalAllNotesCount by repository.observeTotalCount().collectAsStateWithLifecycle(initialValue = 0)
-    val pagedFlow = remember(filter, pageLimit) {
-        when (val f = filter) {
+    LaunchedEffect(filter, pageLimit) {
+        val flow = when (val f = filter) {
             HomeFilter.All -> repository.observePagedWithDetails(pageLimit)
             HomeFilter.Pinned -> repository.observePinnedWithDetails(pageLimit)
             HomeFilter.Starred -> repository.observeStarredWithDetails(pageLimit)
@@ -151,8 +154,11 @@ fun HomeScreen(
             is HomeFilter.ByBox -> repository.observeByBoxWithDetails(f.boxId, pageLimit)
             is HomeFilter.ByTag -> repository.observeByTagWithDetails(f.tagId, pageLimit)
         }
+        flow.collect { latest ->
+            items = latest
+            isLoadingMore = false
+        }
     }
-    val items by pagedFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val allLinks by repository.observeAllLinks().collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
     val boxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -601,7 +607,12 @@ fun HomeScreen(
                             viewMode = viewMode,
                             externalHasMore = hasMoreFromDb,
                             externalTotalCount = if (filter == HomeFilter.All) totalAllNotesCount else null,
-                            onExternalLoadMore = { pageLimit += 50 },
+                            onExternalLoadMore = {
+                                if (!isLoadingMore) {
+                                    isLoadingMore = true
+                                    pageLimit += 50
+                                }
+                            },
                             onOpenNote = onOpenNote,
                             onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
                             onClickImage = { imgs, idx -> if (imgs.isNotEmpty()) galleryPreview = imgs to idx },
@@ -1821,7 +1832,8 @@ fun HomeScreen(
                                 repository.deleteNotes(targetIds) { done, total ->
                                     deleteQueue = done to total
                                 }
-                            } catch (e: Exception) {
+                            } catch (e: Throwable) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
                                 0 to targetIds.size
                             } finally {
                                 deleteQueue = null

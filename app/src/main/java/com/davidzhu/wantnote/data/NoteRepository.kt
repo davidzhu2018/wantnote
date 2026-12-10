@@ -368,13 +368,13 @@ class NoteRepository(
     suspend fun deleteNotes(
         ids: Collection<String>,
         recordTombstone: Boolean = true,
-        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val uniqueIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val total = uniqueIds.size
         if (total == 0) return@withContext 0 to 0
 
-        onProgress(0, total)
+        withContext(Dispatchers.Main.immediate) { onProgress(0, total) }
         val allNotes = runCatching { notes.getAll() }.getOrDefault(emptyList())
         val noteById = allNotes.associateBy { it.id }
 
@@ -394,45 +394,91 @@ class NoteRepository(
         val allCandidateMedia = HashSet<String>()
         var deletedCount = 0
         var failedCount = 0
+        var processedCount = 0
 
-        uniqueIds.forEachIndexed { idx, id ->
-            val ok = runCatching {
-                val existing = noteById[id] ?: notes.getById(id) ?: return@runCatching false
-                val companions = companionsByParent[id].orEmpty()
-                val targets = (listOf(existing) + companions).distinctBy { it.id }
-                if (mediaStorage != null) {
-                    val targetBlocks = targets.flatMap { blocks.getByNoteId(it.id) }
+        // 0.41.3：按批次（每批 10 篇）提交数据库事务，大幅减少 Room Flow 频繁刷新与 UI 重组抖动，
+        // 且所有 onProgress 回调统一切换至主线程执行，彻底避免后台线程写 Compose 状态导致闪退。
+        for (chunk in uniqueIds.chunked(10)) {
+            val chunkNotes = ArrayList<Note>()
+            val chunkTargets = LinkedHashMap<String, Note>()
+            for (id in chunk) {
+                val existing = noteById[id] ?: runCatching { notes.getById(id) }.getOrNull()
+                if (existing != null) {
+                    chunkNotes += existing
+                    chunkTargets[existing.id] = existing
+                    companionsByParent[id].orEmpty().forEach { comp -> chunkTargets[comp.id] = comp }
+                }
+            }
+
+            if (mediaStorage != null && chunkTargets.isNotEmpty()) {
+                runCatching {
+                    val targetList = chunkTargets.values.toList()
+                    val targetBlocks = targetList.flatMap { blocks.getByNoteId(it.id) }
                     allCandidateMedia += MediaReferenceScanner.collectAll(
-                        notes = targets,
+                        notes = targetList,
                         blocks = targetBlocks,
                         boxes = emptyList(),
                         settings = AppSettings.DEFAULT,
                         fileExists = { rel -> mediaStorage.safeFileFor(rel)?.exists() == true },
                     )
                 }
-                val deletedAt = System.currentTimeMillis()
-                db.withTransaction {
-                    for (t in targets) {
-                        links.deleteOutgoing(t.id)
-                        db.tagDao().clearNoteTags(t.id)
-                        blocks.deleteByNoteId(t.id)
-                        notes.delete(t.id)
-                        runCatching { noteFts.deleteByNoteId(t.id) }
-                        if (recordTombstone) {
-                            deletedNotes.upsert(DeletedNote(noteId = t.id, deletedAt = deletedAt))
+            }
+
+            val deletedAt = System.currentTimeMillis()
+            val batchOk = if (chunkTargets.isEmpty()) {
+                true
+            } else {
+                runCatching {
+                    db.withTransaction {
+                        for (t in chunkTargets.values) {
+                            links.deleteOutgoing(t.id)
+                            db.tagDao().clearNoteTags(t.id)
+                            blocks.deleteByNoteId(t.id)
+                            notes.delete(t.id)
+                            runCatching { noteFts.deleteByNoteId(t.id) }
+                            if (recordTombstone) {
+                                deletedNotes.upsert(DeletedNote(noteId = t.id, deletedAt = deletedAt))
+                            }
                         }
                     }
-                }
-                for (t in targets) {
-                    runCatching { markdownStore.deleteDocument(t.mdPath) }
-                }
-                true
-            }.getOrElse {
-                failedCount += 1
-                false
+                    for (t in chunkTargets.values) {
+                        runCatching { markdownStore.deleteDocument(t.mdPath) }
+                    }
+                    true
+                }.getOrDefault(false)
             }
-            if (ok) deletedCount += 1
-            onProgress(idx + 1, total)
+
+            if (batchOk) {
+                deletedCount += chunkNotes.size
+            } else {
+                // 整批失败时降级为逐条删除，确保单条异常不影响其余笔记
+                for (existing in chunkNotes) {
+                    val targets = (listOf(existing) + companionsByParent[existing.id].orEmpty()).distinctBy { it.id }
+                    val singleOk = runCatching {
+                        db.withTransaction {
+                            for (t in targets) {
+                                links.deleteOutgoing(t.id)
+                                db.tagDao().clearNoteTags(t.id)
+                                blocks.deleteByNoteId(t.id)
+                                notes.delete(t.id)
+                                runCatching { noteFts.deleteByNoteId(t.id) }
+                                if (recordTombstone) {
+                                    deletedNotes.upsert(DeletedNote(noteId = t.id, deletedAt = deletedAt))
+                                }
+                            }
+                        }
+                        for (t in targets) {
+                            runCatching { markdownStore.deleteDocument(t.mdPath) }
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (singleOk) deletedCount += 1 else failedCount += 1
+                }
+            }
+
+            processedCount += chunk.size
+            val doneSnapshot = processedCount.coerceAtMost(total)
+            withContext(Dispatchers.Main.immediate) { onProgress(doneSnapshot, total) }
         }
 
         if (mediaStorage != null && allCandidateMedia.isNotEmpty()) {

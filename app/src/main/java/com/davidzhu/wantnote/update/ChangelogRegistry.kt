@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.3",
+            date = "2026-12-09",
+            items = listOf(
+                "紧急修复主页多选笔记删除时闪退的问题：将批量删除进度回调统一切换至主线程并改为每批 10 篇分批事务提交，消除后台线程更新 Compose 状态与高频重组冲突",
+                "修复主页只能加载前 50 篇笔记、继续上滑无法加载后续笔记的问题：分页扩容时保留已加载列表不再瞬间置空重建滚动容器，确保卡片/瀑布流/极简/时间戳/朋友圈五种视图均可流畅连续上滑加载全部笔记",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.2",
             date = "2026-12-09",
             items = listOf(
