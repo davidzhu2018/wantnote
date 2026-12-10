@@ -759,7 +759,7 @@ object KDocsSyncService {
         return block(McpSession(toolsMap, caller))
     }
 
-    private fun pickTool(
+    internal fun pickTool(
         tools: Map<String, KDocsMcpTool>,
         exactPriority: List<String>,
         fuzzyPredicate: (KDocsMcpTool) -> Boolean = { false },
@@ -767,6 +767,11 @@ object KDocsSyncService {
         for (name in exactPriority) {
             tools[name]?.let { return it }
             tools.values.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
+        }
+        for (name in exactPriority) {
+            tools.values.firstOrNull {
+                it.name.endsWith(".$name", ignoreCase = true) || it.name.endsWith("_$name", ignoreCase = true)
+            }?.let { return it }
         }
         return tools.values.firstOrNull(fuzzyPredicate)
     }
@@ -852,12 +857,16 @@ object KDocsSyncService {
                     .ifBlank { o.optString("type") }
                     .trim()
                     .lowercase()
-                val isFolder = rawType in setOf("folder", "dir", "directory", "drive", "space", "文件夹", "目录") ||
+                val hasFolderKeysOnly = (o.has("folder_id") || o.has("folder_name") || o.has("dir_id") || o.has("drive_id")) &&
+                    !o.has("file_extension") && !o.has("link_url")
+                val isFolder = rawType in setOf("folder", "f", "dir", "directory", "drive", "space", "文件夹", "目录") ||
                     rawType.contains("folder") ||
+                    rawType.contains("dir") ||
                     o.optBoolean("is_folder", false) ||
                     o.optBoolean("is_dir", false) ||
                     o.optBoolean("isFolder", false) ||
-                    (rawType.isBlank() && treatUnknownAsFolder)
+                    o.optBoolean("isDir", false) ||
+                    (rawType.isBlank() && (hasFolderKeysOnly || treatUnknownAsFolder))
                 if (isFolder) {
                     if (name.isNotBlank()) folders += KDocsFolderItem(id = id, name = name)
                 } else if (isOnlineDocumentFile(rawType, name)) {
@@ -877,7 +886,7 @@ object KDocsSyncService {
         if (folders.isEmpty() && files.isEmpty()) {
             val rawText = payload.optString("rawText").trim()
             if (rawText.isNotBlank()) {
-                val (rf, rd) = parseNodesFromRawText(rawText, fallbackFolderId)
+                val (rf, rd) = parseNodesFromRawText(rawText, fallbackFolderId, treatUnknownAsFolder)
                 folders += rf
                 files += rd
             }
@@ -888,6 +897,7 @@ object KDocsSyncService {
     internal fun parseNodesFromRawText(
         rawText: String,
         fallbackFolderId: String = "",
+        treatUnknownAsFolder: Boolean = false,
     ): Pair<List<KDocsFolderItem>, List<KDocsFileItem>> {
         if (rawText.isBlank()) return emptyList<KDocsFolderItem>() to emptyList()
         val folders = LinkedHashMap<String, KDocsFolderItem>()
@@ -914,7 +924,7 @@ object KDocsSyncService {
                 else -> null
             }
             if (wrapped != null && wrapped.optString("rawText").isBlank()) {
-                val (f, d) = parseNodesFromPayload(wrapped, fallbackFolderId = fallbackFolderId)
+                val (f, d) = parseNodesFromPayload(wrapped, fallbackFolderId = fallbackFolderId, treatUnknownAsFolder = treatUnknownAsFolder)
                 if (f.isNotEmpty() || d.isNotEmpty()) return f to d
             }
         }
@@ -934,7 +944,7 @@ object KDocsSyncService {
                 .replace(kdocsUrlRegex, "")
                 .substringBefore('(').substringBefore('（').trim()
                 .ifBlank { if (isFolderLine) id else "金山在线文档" }
-            if (isFolderLine) {
+            if (isFolderLine || (treatUnknownAsFolder && urlMatch == null)) {
                 folders[id] = KDocsFolderItem(id = id, name = cleanTitle)
             } else if (isOnlineDocumentFile("", cleanTitle)) {
                 files[id] = KDocsFileItem(
@@ -962,12 +972,44 @@ object KDocsSyncService {
         when {
             "page_num" in tool.paramKeys -> args.put("page_num", pageIdx + 1)
             "page" in tool.paramKeys -> args.put("page", pageIdx + 1)
-            "offset" in tool.paramKeys -> args.put("offset", pageIdx * 20)
+            "offset" in tool.paramKeys -> args.put("offset", pageIdx * 50)
         }
-        if ("page_size" in tool.paramKeys) args.put("page_size", 20)
-        if ("limit" in tool.paramKeys) args.put("limit", 20)
-        if ("size" in tool.paramKeys) args.put("size", 20)
+        if ("page_size" in tool.paramKeys) args.put("page_size", 50)
+        if ("limit" in tool.paramKeys) args.put("limit", 50)
+        if ("size" in tool.paramKeys) args.put("size", 50)
         return args
+    }
+
+    /** 0.42.4：从 WPS SkillHub MCP 258+ 工具中优先精准匹配官方云盘目录工具，避免被无关表格/消息工具占满配额。 */
+    internal fun selectFolderDiscoveryTools(tools: Map<String, KDocsMcpTool>): List<KDocsMcpTool> {
+        val preferredNames = listOf(
+            "search_folders",
+            "list_my_files",
+            "list_files",
+            "search_files",
+            "list_drives",
+            "list_folders",
+            "get_folders",
+            "list_latest_items",
+        )
+        val ordered = LinkedHashMap<String, KDocsMcpTool>()
+        for (name in preferredNames) {
+            pickTool(tools, listOf(name))?.let { ordered[it.name] = it }
+        }
+        val excludedDomains = listOf(
+            "sheet", "dbsheet", "table", "slide", "ppt", "form", "mind", "chart",
+            "comment", "permission", "member", "task", "calendar", "mail", "chat", "ai", "record", "field",
+        )
+        tools.values.forEach { t ->
+            val n = t.name.lowercase()
+            val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
+                n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write") || n.contains("copy")
+            val isExcluded = excludedDomains.any { n.contains(it) }
+            if (!mutating && !isExcluded && (n.contains("folder") || n.contains("dir") || n.contains("my_files") || n.contains("list_file") || n.contains("drive"))) {
+                ordered[t.name] = t
+            }
+        }
+        return ordered.values.toList()
     }
 
     // ==================== 业务接口 ====================
@@ -983,20 +1025,39 @@ object KDocsSyncService {
 
             val (toolCount, folders) = withMcpSession(endpoint, token) { session ->
                 val collected = LinkedHashMap<String, KDocsFolderItem>()
-                val candidateTools = session.tools.values.filter { t ->
-                    val n = t.name.lowercase()
-                    val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
-                        n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write")
-                    !mutating && (n.contains("list") || n.contains("folder") || n.contains("dir") || n.contains("file") || n.contains("drive") || n.contains("space"))
-                }
-                for (tool in candidateTools.take(6)) {
-                    val isFolderDedicated = tool.name.lowercase().let { it.contains("folder") || it.contains("dir") || it.contains("drive") }
-                    val args = buildPageArgs(tool, 0)
-                    val payload = runCatching { session.call(tool.name, args) }
-                        .recoverCatching { if (args.length() > 0) session.call(tool.name, JSONObject()) else throw it }
-                        .getOrNull() ?: continue
-                    val (pageFolders, _) = parseNodesFromPayload(payload, treatUnknownAsFolder = isFolderDedicated)
-                    pageFolders.forEach { collected[it.id] = it }
+                val candidateTools = selectFolderDiscoveryTools(session.tools)
+                for (tool in candidateTools.take(8)) {
+                    val lowerName = tool.name.lowercase()
+                    val isFolderDedicated = lowerName.contains("folder") || lowerName.contains("dir") || lowerName.contains("drive")
+                    val argAttempts = ArrayList<JSONObject>()
+                    if (lowerName.contains("search")) {
+                        val a1 = buildPageArgs(tool, 0).apply {
+                            if ("file_type" in tool.paramKeys) put("file_type", "folder")
+                            if ("keyword" in tool.paramKeys) put("keyword", "")
+                            else if ("query" in tool.paramKeys) put("query", "")
+                            else if ("name" in tool.paramKeys) put("name", "")
+                        }
+                        argAttempts += a1
+                        argAttempts += buildPageArgs(tool, 0).apply {
+                            if ("file_type" in tool.paramKeys) put("file_type", "folder")
+                            if ("keyword" in tool.paramKeys) put("keyword", " ")
+                            else if ("query" in tool.paramKeys) put("query", " ")
+                        }
+                    } else {
+                        if ("parent_id" in tool.paramKeys) {
+                            argAttempts += buildPageArgs(tool, 0, folderId = "0")
+                        }
+                        argAttempts += buildPageArgs(tool, 0)
+                        argAttempts += JSONObject()
+                    }
+                    for (args in argAttempts) {
+                        val payload = runCatching { session.call(tool.name, args) }.getOrNull() ?: continue
+                        val (pageFolders, _) = parseNodesFromPayload(payload, treatUnknownAsFolder = isFolderDedicated)
+                        if (pageFolders.isNotEmpty()) {
+                            pageFolders.forEach { collected[it.id] = it }
+                            break
+                        }
+                    }
                 }
                 session.tools.size to collected.values.toList()
             }
@@ -1023,28 +1084,26 @@ object KDocsSyncService {
         val norm = normalizeSpaceKey(spaceKey)
         val collected = LinkedHashMap<String, KDocsFileItem>()
 
-        val listTools = session.tools.values.filter { t ->
-            val n = t.name.lowercase()
-            val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
-                n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write")
-            !mutating && (n.contains("list") || n.contains("file") || n.contains("doc") || n.contains("recent"))
-        }.sortedByDescending { t ->
-            val n = t.name.lowercase()
-            when {
-                n.contains("list_file") || n.contains("file_list") || n.contains("get_file") -> 10
-                n.contains("recent") -> 8
-                n.contains("list") -> 6
-                else -> 2
-            }
+        // 0.42.4：优先使用 WPS SkillHub 官方云盘工具（list_my_files / list_files / list_latest_items）
+        val treeTools = LinkedHashMap<String, KDocsMcpTool>()
+        for (name in listOf("list_my_files", "list_files", "list_latest_items", "list_recent_files")) {
+            pickTool(session.tools, listOf(name))?.let { treeTools[it.name] = it }
+        }
+        if (treeTools.isEmpty()) {
+            session.tools.values.filter { t ->
+                val n = t.name.lowercase()
+                val mutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
+                    n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("write")
+                !mutating && !n.contains("search") && (n.contains("list_file") || n.contains("my_files") || n.contains("latest"))
+            }.forEach { treeTools[it.name] = it }
         }
 
-        // 1. 通过列表类工具扫描目录树
-        val primaryListTool = listTools.firstOrNull { !it.name.lowercase().contains("search") }
-        if (primaryListTool != null) {
+        // 1. 通过官方云盘列表工具扫描目录树
+        for (listTool in treeTools.values) {
             val queue = ArrayDeque<String>()
             val visited = HashSet<String>()
             if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL) {
-                queue.add("")
+                queue.add(if ("parent_id" in listTool.paramKeys) "0" else "")
             } else {
                 queue.add(norm)
             }
@@ -1053,11 +1112,13 @@ object KDocsSyncService {
                 val curFolder = queue.removeFirst()
                 if (!visited.add(curFolder)) continue
                 rounds += 1
-                val args = buildPageArgs(primaryListTool, 0, folderId = curFolder)
-                val payload = runCatching { session.call(primaryListTool.name, args) }
-                    .recoverCatching { if (args.length() > 0 && curFolder.isBlank()) session.call(primaryListTool.name, JSONObject()) else throw it }
+                val args = buildPageArgs(listTool, 0, folderId = curFolder)
+                val payload = runCatching { session.call(listTool.name, args) }
+                    .recoverCatching {
+                        if (curFolder.isBlank() || curFolder == "0") session.call(listTool.name, JSONObject()) else throw it
+                    }
                     .getOrNull() ?: continue
-                val (subFolders, pageFiles) = parseNodesFromPayload(payload, fallbackFolderId = curFolder)
+                val (subFolders, pageFiles) = parseNodesFromPayload(payload, fallbackFolderId = if (curFolder == "0") "" else curFolder)
                 pageFiles.forEach { collected[it.fileToken] = it }
                 if (norm == ALL_DOCS_SENTINEL) {
                     subFolders.forEach { sf -> if (sf.id !in visited) queue.add(sf.id) }
@@ -1067,15 +1128,16 @@ object KDocsSyncService {
                     "正在扫描金山在线文档（已发现 ${collected.size} 篇）…",
                 )
             }
+            if (collected.isNotEmpty()) break
         }
 
-        // 2. 若列表工具未发现文档，回退搜索或最近文档工具
+        // 2. 若列表工具未发现文档，回退官方 search_files / list_latest_items
         if (collected.isEmpty()) {
-            val searchTools = session.tools.values.filter { t ->
-                val n = t.name.lowercase()
-                n.contains("search") || n.contains("recent") || n.contains("query")
+            val fallbackSearchTools = LinkedHashMap<String, KDocsMcpTool>()
+            for (name in listOf("search_files", "list_latest_items")) {
+                pickTool(session.tools, listOf(name))?.let { fallbackSearchTools[it.name] = it }
             }
-            for (st in searchTools.take(4)) {
+            for (st in fallbackSearchTools.values) {
                 val queries = if (st.name.lowercase().contains("search")) listOf("", " ", "的") else listOf("")
                 for (q in queries) {
                     val args = JSONObject()
@@ -1086,8 +1148,9 @@ object KDocsSyncService {
                         "q" in st.paramKeys -> args.put("q", q)
                         "name" in st.paramKeys -> args.put("name", q)
                     }
-                    if ("limit" in st.paramKeys) args.put("limit", 30)
-                    if ("page_size" in st.paramKeys) args.put("page_size", 30)
+                    if ("file_type" in st.paramKeys) args.put("file_type", "file")
+                    if ("limit" in st.paramKeys) args.put("limit", 50)
+                    if ("page_size" in st.paramKeys) args.put("page_size", 50)
                     val payload = runCatching { session.call(st.name, args) }
                         .recoverCatching { session.call(st.name, JSONObject()) }
                         .getOrNull() ?: continue
@@ -1109,27 +1172,28 @@ object KDocsSyncService {
         val readTool = pickTool(
             session.tools,
             listOf(
-                "get_doc_content", "read_doc", "read_document", "get_file_content",
-                "read_file", "get_content", "kdocs_read", "wps_read_doc",
+                "read_file", "get_doc_content", "read_doc", "read_document",
+                "get_file_content", "get_content", "kdocs_read", "wps_read_doc",
             ),
         ) { t ->
             val n = t.name.lowercase()
-            (n.contains("read") || n.contains("get_content") || n.contains("content") || n.contains("export")) &&
+            (n.contains("read_file") || n.contains("read_doc") || n.contains("get_content") || n.contains("get_file_content")) &&
                 !n.contains("write") && !n.contains("create") && !n.contains("update")
         } ?: return ""
 
         val args = JSONObject()
         when {
-            "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
-            "link_url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("link_url", file.url)
             "file_id" in readTool.paramKeys -> args.put("file_id", file.fileToken)
             "fileId" in readTool.paramKeys -> args.put("fileId", file.fileToken)
+            "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
+            "link_url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("link_url", file.url)
             "file_token" in readTool.paramKeys -> args.put("file_token", file.fileToken)
             "link_id" in readTool.paramKeys -> args.put("link_id", file.fileToken)
             "doc_id" in readTool.paramKeys -> args.put("doc_id", file.fileToken)
             "id" in readTool.paramKeys -> args.put("id", file.fileToken)
             else -> args.put("file_id", file.fileToken)
         }
+        if ("format" in readTool.paramKeys) args.put("format", "markdown")
         val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: return ""
         val data = payload.optJSONObject("data") ?: payload
         val raw = data.optString("markdown")
@@ -1154,7 +1218,7 @@ object KDocsSyncService {
         if (!existingFileId.isNullOrBlank()) {
             val editTool = pickTool(
                 session.tools,
-                listOf("update_doc", "edit_doc", "write_doc", "update_file_content", "append_doc"),
+                listOf("update_file_content", "write_file", "update_doc", "edit_doc", "write_doc", "append_doc"),
             ) { t ->
                 val n = t.name.lowercase()
                 (n.contains("update") || n.contains("edit") || n.contains("write") || n.contains("append")) &&
@@ -1184,8 +1248,14 @@ object KDocsSyncService {
         val createTool = pickTool(
             session.tools,
             listOf(
-                "create_doc", "create_document", "create_otl", "create_file",
-                "create_doc_by_markdown", "kdocs_create_doc", "new_doc",
+                "create_file_with_content",
+                "create_doc_by_markdown",
+                "create_otl",
+                "create_doc",
+                "create_document",
+                "create_file",
+                "kdocs_create_doc",
+                "new_doc",
             ),
         ) { t ->
             val n = t.name.lowercase()
@@ -1196,25 +1266,25 @@ object KDocsSyncService {
         val args = JSONObject()
         val pKeys = createTool.paramKeys
         when {
-            "title" in pKeys -> args.put("title", cleanTitle)
             "name" in pKeys -> args.put("name", cleanTitle)
+            "title" in pKeys -> args.put("title", cleanTitle)
             "file_name" in pKeys -> args.put("file_name", cleanTitle)
-            else -> args.put("title", cleanTitle)
+            else -> args.put("name", cleanTitle)
         }
         when {
-            "markdown" in pKeys -> args.put("markdown", cleanMd)
             "content" in pKeys -> args.put("content", cleanMd)
+            "markdown" in pKeys -> args.put("markdown", cleanMd)
             "text" in pKeys -> args.put("text", cleanMd)
             "body" in pKeys -> args.put("body", cleanMd)
             else -> args.put("content", cleanMd)
         }
+        if ("file_extension" in pKeys) args.put("file_extension", "otl")
         val normSpace = normalizeSpaceKey(spaceKey)
-        if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {
-            when {
-                "parent_id" in pKeys -> args.put("parent_id", normSpace)
-                "folder_id" in pKeys -> args.put("folder_id", normSpace)
-                "dir_id" in pKeys -> args.put("dir_id", normSpace)
-            }
+        val targetParent = if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) normSpace else "0"
+        when {
+            "parent_id" in pKeys -> args.put("parent_id", targetParent)
+            "folder_id" in pKeys && targetParent != "0" -> args.put("folder_id", targetParent)
+            "dir_id" in pKeys && targetParent != "0" -> args.put("dir_id", targetParent)
         }
 
         val resp = session.call(createTool.name, args)

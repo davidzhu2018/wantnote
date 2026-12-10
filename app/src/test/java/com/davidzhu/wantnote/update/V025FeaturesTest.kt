@@ -2005,4 +2005,49 @@ class V025FeaturesTest {
         assertEquals(2, hdPayload.getJSONArray("file_list").length())
         assertEquals(2, hdPayload.getJSONArray("attachments").length())
     }
+
+    @Test
+    fun v0424_kdocsTools_tencentDocsNorm_workflowyFallback() {
+        // 1. 金山文档 MCP 从海量工具中优先匹配官方目录工具
+        val mockTools = LinkedHashMap<String, com.davidzhu.wantnote.sync.KDocsSyncService.KDocsMcpTool>().apply {
+            for (i in 1..20) {
+                put("dbsheet_list_records_$i", com.davidzhu.wantnote.sync.KDocsSyncService.KDocsMcpTool("dbsheet_list_records_$i", "", emptySet(), emptySet()))
+            }
+            put("list_my_files", com.davidzhu.wantnote.sync.KDocsSyncService.KDocsMcpTool("list_my_files", "", setOf("page_size"), setOf("page_size")))
+            put("search_folders", com.davidzhu.wantnote.sync.KDocsSyncService.KDocsMcpTool("search_folders", "", setOf("keyword", "page_size"), setOf("page_size")))
+            put("list_files", com.davidzhu.wantnote.sync.KDocsSyncService.KDocsMcpTool("list_files", "", setOf("parent_id", "page_size"), setOf("page_size")))
+        }
+        val selected = com.davidzhu.wantnote.sync.KDocsSyncService.selectFolderDiscoveryTools(mockTools)
+        assertEquals("search_folders", selected.first().name)
+        assertTrue(selected.take(3).map { it.name }.containsAll(listOf("search_folders", "list_my_files", "list_files")))
+
+        // 2. 腾讯文档 URL 在线文档识别与图片独立段落规范化
+        val urlOnlyPayload = org.json.JSONObject().put(
+            "items",
+            org.json.JSONArray()
+                .put(org.json.JSONObject().put("id", "doc_1").put("title", "个人文档").put("pad_type", "6").put("url", "https://docs.qq.com/aio/DQ123"))
+                .put(org.json.JSONObject().put("id", "sheet_1").put("title", "表格").put("pad_type", "1").put("url", "https://docs.qq.com/sheet/DQ999")),
+        )
+        val (_, tdDocs) = com.davidzhu.wantnote.sync.TencentDocsSyncService.parseNodesFromPayload(urlOnlyPayload)
+        assertEquals(1, tdDocs.size)
+        assertEquals("doc_1", tdDocs.first().id)
+        val tdNorm = com.davidzhu.wantnote.sync.TencentDocsSyncService.normalizeMarkdownImagesForTencentDocs(
+            "前文![图](<https://s3.example.com/a b.jpg>)后文",
+        )
+        assertTrue(tdNorm.contains("![图](https://s3.example.com/a%20b.jpg)"))
+
+        // 3. Workflowy 默认目标为根目录 Home 且强校验 item_id
+        assertEquals(
+            com.davidzhu.wantnote.sync.WorkflowyConfig.DEFAULT_TARGET_HOME,
+            com.davidzhu.wantnote.sync.WorkflowySyncService.normalizeSpaceKey(""),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.WorkflowyConfig.DEFAULT_TARGET_HOME,
+            com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(com.davidzhu.wantnote.sync.WorkflowyConfig()).first().first,
+        )
+        assertEquals(
+            "node-uuid-123",
+            com.davidzhu.wantnote.sync.WorkflowySyncService.extractCreatedItemId(org.json.JSONObject().put("item_id", "node-uuid-123")),
+        )
+    }
 }

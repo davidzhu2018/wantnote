@@ -32,6 +32,17 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.4",
+            date = "2026-12-10",
+            items = listOf(
+                "修复含无法显示图片的笔记删除闪退：将单笔记删除确认内联至同一操作菜单避免双弹窗切换竞态，延迟释放删除任务，并为 MediaStorage 图片解码、所有缩略图/正文图片组件及 NoteRepository 媒体扫描加装全链路防崩溃保护",
+                "修复金山文档 MCP 连接成功但获取不到目录：从 258+ 工具中优先精准匹配官方 search_folders / list_my_files / list_files / search_files / read_file / create_file_with_content 工具并自动传入根目录 parent_id=0",
+                "修复腾讯文档手动拉取新增 0：优先扫描个人云盘 manage.folder_list 与 manage.recent_online_file 并补齐 manage.search_file 及多工具读取回退，支持按 docs.qq.com 在线文档链接与数值型 pad_type 自动识别",
+                "修复发送到 Workflowy 提示成功但远端无笔记：默认目标改为根目录（Home / parent_id=None），强制校验返回 item_id、Inbox 失败自动回退根目录，并展开图集与上传本地图片",
+                "增强腾讯文档与话袋含图（普通图片/图集）推送：独立段落规范化图片语法，腾讯文档新增 MCP upload_image 转存与图片导入参数探测，话袋扩展多路图片上传端点探测与全量附件元数据字段",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.3",
             date = "2026-12-10",
             items = listOf(

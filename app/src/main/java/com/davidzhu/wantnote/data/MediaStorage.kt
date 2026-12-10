@@ -214,14 +214,22 @@ class MediaStorage(private val context: Context) {
     }
 
     fun decodePreview(relativePath: String, maxSide: Int = 1080): Bitmap? {
-        val file = fileFor(relativePath)
-        if (!file.exists()) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-        val sample = Integer.highestOneBit((longest / maxSide).coerceAtLeast(1))
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(file.absolutePath, opts)
+        val clean = relativePath.trim()
+        if (clean.isEmpty()) return null
+        return try {
+            val file = safeFileFor(clean) ?: fileFor(clean)
+            if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            val safeMax = maxSide.coerceAtLeast(64)
+            val sample = Integer.highestOneBit((longest / safeMax).coerceAtLeast(1))
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.takeIf { !it.isRecycled }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /** 0.10.0：Markdown 里的远程 http(s) 图片引用。 */
@@ -243,13 +251,21 @@ class MediaStorage(private val context: Context) {
     private val remoteFailureBackoffMs = 60_000L
 
     private fun decodeRemoteBytes(bytes: ByteArray, maxSide: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-        val sample = Integer.highestOneBit((longest / maxSide).coerceAtLeast(1))
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.let { scaleDown(it, maxSide) }
+        if (bytes.isEmpty()) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            val safeMax = maxSide.coerceAtLeast(64)
+            val sample = Integer.highestOneBit((longest / safeMax).coerceAtLeast(1))
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                ?.let { scaleDown(it, safeMax) }
+                ?.takeIf { !it.isRecycled }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -286,7 +302,7 @@ class MediaStorage(private val context: Context) {
                     }
                     bitmap
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 remoteFailures[url] = System.currentTimeMillis()
                 null
             }
@@ -295,26 +311,36 @@ class MediaStorage(private val context: Context) {
     }
 
     fun decodeThumbnail(relativePath: String, isVideo: Boolean, maxSide: Int = 360): Bitmap? {
-        if (isRemote(relativePath)) {
-            // 远程图片没有视频帧概念；缩略图 = loadPreview 缩到 maxSide。
-            return if (!isVideo) loadPreview(relativePath, maxSide) else null
+        val clean = relativePath.trim()
+        if (clean.isEmpty()) return null
+        return try {
+            if (isRemote(clean)) {
+                // 远程图片没有视频帧概念；缩略图 = loadPreview 缩到 maxSide。
+                return if (!isVideo) loadPreview(clean, maxSide) else null
+            }
+            val key = "$clean|$isVideo|$maxSide"
+            previewCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+            val decoded = if (isVideo) {
+                decodeVideoThumbnail(clean, maxSide)
+            } else {
+                decodePreview(clean, maxSide)
+            }
+            if (decoded != null && !decoded.isRecycled) {
+                previewCache.put(key, decoded)
+                decoded
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
         }
-        val key = "$relativePath|$isVideo|$maxSide"
-        previewCache.get(key)?.let { return it }
-        val decoded = if (isVideo) {
-            decodeVideoThumbnail(relativePath, maxSide)
-        } else {
-            decodePreview(relativePath, maxSide)
-        }
-        if (decoded != null) {
-            previewCache.put(key, decoded)
-        }
-        return decoded
     }
 
     fun decodeVideoThumbnail(relativePath: String, maxSide: Int = 360): Bitmap? {
-        val file = fileFor(relativePath)
-        if (!file.exists()) return null
+        val clean = relativePath.trim()
+        if (clean.isEmpty()) return null
+        val file = safeFileFor(clean) ?: fileFor(clean)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)

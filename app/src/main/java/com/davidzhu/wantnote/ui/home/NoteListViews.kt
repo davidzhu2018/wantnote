@@ -1137,9 +1137,14 @@ internal fun MomentsNineGrid(images: List<String>) {
 private fun MomentImageTile(path: String, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, path) {
-        value = withContext(Dispatchers.IO) { media.loadPreview(path, maxSide = 720) }
+        value = try {
+            withContext(Dispatchers.IO) { media.loadPreview(path, maxSide = 720) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
-    val bmp = bitmap
+    val bmp = bitmap?.takeIf { !it.isRecycled }
     if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(),

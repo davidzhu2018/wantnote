@@ -711,7 +711,7 @@ object TencentDocsSyncService {
         return block(McpSession(toolsMap, caller))
     }
 
-    private fun pickTool(
+    internal fun pickTool(
         tools: Map<String, TencentMcpTool>,
         exactPriority: List<String>,
         fuzzyPredicate: (TencentMcpTool) -> Boolean = { false },
@@ -720,7 +720,32 @@ object TencentDocsSyncService {
             tools[name]?.let { return it }
             tools.values.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
         }
+        for (name in exactPriority) {
+            tools.values.firstOrNull {
+                it.name.endsWith(".$name", ignoreCase = true) || it.name.endsWith("_$name", ignoreCase = true)
+            }?.let { return it }
+        }
         return tools.values.firstOrNull(fuzzyPredicate)
+    }
+
+    /**
+     * 0.42.4：规范化推送到腾讯文档的 Markdown 图片格式，确保图集与行内图片均为独立段落的标准
+     * `![alt](https://...)`，同时清理尖括号与未编码空格。
+     */
+    internal fun normalizeMarkdownImagesForTencentDocs(markdown: String): String {
+        val expanded = SyncImageResolver.expandGalleryBlocksToMarkdown(markdown)
+        val htmlImgRegex = Regex("""<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val withMdImgs = htmlImgRegex.replace(expanded) { m ->
+            val src = m.groupValues[1].trim().replace(" ", "%20")
+            "\n\n![图片]($src)\n\n"
+        }
+        val mdImgRegex = Regex("""!\[([^\]\n]*)]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+"[^"]*")?\s*\)""")
+        return mdImgRegex.replace(withMdImgs) { m ->
+            val alt = m.groupValues[1].trim().ifBlank { "图片" }
+            val rawUrl = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+            val cleanUrl = rawUrl.replace(" ", "%20")
+            "\n\n![$alt]($cleanUrl)\n\n"
+        }.replace(Regex("\n{3,}"), "\n\n").trim()
     }
 
     private fun extractArrayFromPayload(payload: JSONObject, vararg keys: String): JSONArray? {
@@ -907,13 +932,23 @@ object TencentDocsSyncService {
                     .ifBlank { o.optString("dir_name") }
                     .trim()
                 val rawType = o.optString("doc_type")
+                    .ifBlank { o.optString("pad_type") }
                     .ifBlank { o.optString("node_type") }
                     .ifBlank { o.optString("file_type") }
                     .ifBlank { o.optString("type") }
                     .trim()
                     .lowercase()
+                val itemUrl = o.optString("url")
+                    .ifBlank { o.optString("web_url") }
+                    .ifBlank { o.optString("doc_url") }
+                    .ifBlank { o.optString("link_url") }
+                    .trim()
+                val urlLooksOnlineDoc = Regex("""docs\.qq\.com/(doc|aio|smartcanvas|word)/""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(itemUrl)
+                val urlLooksExcluded = Regex("""docs\.qq\.com/(sheet|slide|form|mind|flowchart|pdf|board)/""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(itemUrl)
                 val hasFolderKeysOnly = (o.has("folder_id") || o.has("folder_name") || o.has("space_id") || o.has("space_name")) &&
-                    !o.has("file_id") && !o.has("doc_id")
+                    !o.has("file_id") && !o.has("doc_id") && !urlLooksOnlineDoc
                 val isFolder = rawType in setOf("folder", "wiki_folder", "dir", "directory", "space", "team_space", "knowledge_space") ||
                     rawType.contains("folder") ||
                     rawType.contains("dir") ||
@@ -922,15 +957,16 @@ object TencentDocsSyncService {
                     o.optBoolean("isFolder", false) ||
                     o.optBoolean("isDir", false) ||
                     (rawType.isBlank() && (hasFolderKeysOnly || treatUnknownAsFolder))
+                val numericOnlineDoc = rawType in setOf("0", "6", "10")
                 if (isFolder) {
                     if (title.isNotBlank()) folders += TencentDocsFolderItem(id = id, name = title)
-                } else if (isOnlineDocumentType(rawType, title)) {
+                } else if (!urlLooksExcluded && (urlLooksOnlineDoc || numericOnlineDoc || isOnlineDocumentType(rawType, title))) {
                     files += TencentDocsFileItem(
                         id = id,
                         title = title.ifBlank { "腾讯在线文档" },
                         type = rawType.ifBlank { "smartcanvas" },
                         folderId = o.optString("parent_id").ifBlank { o.optString("folder_id") }.trim().ifBlank { fallbackFolderId },
-                        url = o.optString("url").ifBlank { o.optString("web_url") }.trim(),
+                        url = itemUrl,
                         updatedAtMs = parseTimestampMs(
                             o.opt("update_time") ?: o.opt("updated_at") ?: o.opt("modify_time") ?: o.opt("create_time"),
                         ),
@@ -959,13 +995,16 @@ object TencentDocsSyncService {
             when {
                 "parent_id" in tool.paramKeys -> args.put("parent_id", folderId)
                 "folder_id" in tool.paramKeys -> args.put("folder_id", folderId)
+                "folder" in tool.paramKeys -> args.put("folder", folderId)
                 "space_id" in tool.paramKeys -> args.put("space_id", folderId)
                 "node_id" in tool.paramKeys -> args.put("node_id", folderId)
             }
         }
-        // 官方腾讯文档 MCP query_space_node 使用 0 起始的 num 参数（0, 1, 2...）；其他工具使用 1 起始的 page/page_num
+        // 官方腾讯文档 MCP query_space_node 使用 0 起始的 num 参数；manage.folder_list/recent 可能使用 start/page/page_num
         if ("num" in tool.paramKeys) {
             args.put("num", pageIndexZeroBased)
+        } else if ("start" in tool.paramKeys) {
+            args.put("start", pageIndexZeroBased * 20)
         } else if ("page" in tool.paramKeys) {
             args.put("page", pageIndexZeroBased + 1)
         } else if ("page_num" in tool.paramKeys) {
@@ -1075,23 +1114,21 @@ object TencentDocsSyncService {
         val norm = normalizeSpaceKey(spaceKey)
         val collected = LinkedHashMap<String, TencentDocsFileItem>()
 
-        val nodeTool = pickTool(
-            session.tools,
-            listOf("query_space_node", "manage.file_list", "list_files", "list_nodes", "manage.folder_list"),
-        ) { t ->
-            val n = t.name.lowercase()
-            (n.contains("space_node") || n.contains("file_list")) && (n.contains("query") || n.contains("list") || n.contains("file"))
+        // 0.42.4：个人“我的文档”走 manage.folder_list / manage.file_list，知识空间走 query_space_node；依次扫描不漏扫
+        val treeTools = LinkedHashMap<String, TencentMcpTool>()
+        for (name in listOf("manage.folder_list", "manage.file_list", "query_space_node", "list_files", "list_nodes")) {
+            pickTool(session.tools, listOf(name))?.let { treeTools[it.name] = it }
         }
-        val searchTool = pickTool(
-            session.tools,
-            listOf("search_space_file", "manage.search_file", "search_files", "search_doc"),
-        ) { t ->
-            val n = t.name.lowercase()
-            n.contains("search") && (n.contains("file") || n.contains("doc") || n.contains("space"))
+        if (treeTools.isEmpty()) {
+            session.tools.values.filter { t ->
+                val n = t.name.lowercase()
+                (n.contains("folder_list") || n.contains("file_list") || n.contains("space_node")) &&
+                    !n.contains("create") && !n.contains("delete")
+            }.forEach { treeTools[it.name] = it }
         }
 
-        // 1. 优先通过 query_space_node / file_list 扫描空间节点树（按目录过滤或扫描全量）
-        if (nodeTool != null) {
+        // 1. 通过目录树工具扫描（个人云盘 + 知识空间）
+        for (nodeTool in treeTools.values) {
             val queue = ArrayDeque<String>()
             val visitedFolders = HashSet<String>()
             if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL) {
@@ -1110,12 +1147,11 @@ object TencentDocsSyncService {
                     var payload = runCatching { session.call(nodeTool.name, args) }
                         .recoverCatching { if (pageIdx == 0 && args.length() > 0 && curFolder.isBlank()) session.call(nodeTool.name, JSONObject()) else throw it }
                         .getOrNull()
-                    // 0.42.3：根目录显式 parent_id="" / "0" 回退（与 verifyAndFetchFolders 保持一致）
                     if (payload != null && pageIdx == 0 && curFolder.isBlank()) {
                         val (checkF, checkD) = parseNodesFromPayload(payload, fallbackFolderId = curFolder)
-                        if (checkF.isEmpty() && checkD.isEmpty() && ("parent_id" in nodeTool.paramKeys || "folder_id" in nodeTool.paramKeys)) {
-                            val fallbackKey = if ("parent_id" in nodeTool.paramKeys) "parent_id" else "folder_id"
-                            for (rootHint in listOf("", "0")) {
+                        val fallbackKey = listOf("parent_id", "folder_id", "folder").firstOrNull { it in nodeTool.paramKeys }
+                        if (checkF.isEmpty() && checkD.isEmpty() && fallbackKey != null) {
+                            for (rootHint in listOf("", "0", "/")) {
                                 val altArgs = buildNodePageArgs(nodeTool, 0).put(fallbackKey, rootHint)
                                 val altPayload = runCatching { session.call(nodeTool.name, altArgs) }.getOrNull() ?: continue
                                 val (af, ad) = parseNodesFromPayload(altPayload, fallbackFolderId = curFolder)
@@ -1147,48 +1183,11 @@ object TencentDocsSyncService {
                     pageIdx += 1
                 }
             }
+            if (collected.isNotEmpty() && norm != ALL_DOCS_SENTINEL) break
         }
 
-        // 2. 若节点树扫描为空，回退 search_space_file 搜索在线文档（兼容官方 pattern 参数）
-        if (collected.isEmpty() && searchTool != null) {
-            val searchKey = when {
-                "pattern" in searchTool.paramKeys -> "pattern"
-                "keyword" in searchTool.paramKeys -> "keyword"
-                "query" in searchTool.paramKeys -> "query"
-                "q" in searchTool.paramKeys -> "q"
-                else -> "pattern"
-            }
-            val probePatterns = listOf("", " ", "的", "a")
-            for (pat in probePatterns) {
-                var page = 1
-                while (page <= 10) {
-                    val args = JSONObject().put(searchKey, pat)
-                    if ("num" in searchTool.paramKeys) args.put("num", page - 1)
-                    else if ("page" in searchTool.paramKeys) args.put("page", page)
-                    if ("page_size" in searchTool.paramKeys) args.put("page_size", 40)
-                    if ("limit" in searchTool.paramKeys) args.put("limit", 40)
-                    val payload = runCatching { session.call(searchTool.name, args) }
-                        .recoverCatching { if (page == 1 && pat.isEmpty()) session.call(searchTool.name, JSONObject()) else throw it }
-                        .getOrNull() ?: break
-                    val (_, pageFiles) = parseNodesFromPayload(payload)
-                    val before = collected.size
-                    pageFiles.forEach { f ->
-                        if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL || f.folderId.isBlank() || f.folderId == norm) {
-                            collected[f.id] = f
-                        }
-                    }
-                    val hasNext = payload.optBoolean("has_next", false) ||
-                        payload.optBoolean("hasMore", false) ||
-                        payload.optJSONObject("data")?.optBoolean("has_next", false) == true
-                    if (!hasNext || collected.size == before) break
-                    page += 1
-                }
-                if (collected.isNotEmpty()) break
-            }
-        }
-
-        // 3. 若节点树与搜索均为空，回退 manage.recent_online_file 最近在线文档列表
-        if (collected.isEmpty()) {
+        // 2. 若全部文档扫描或前面仍为空，补充/回退 manage.recent_online_file（个人最近在线文档，分页扫描）
+        if (collected.isEmpty() || norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL) {
             val recentTool = pickTool(
                 session.tools,
                 listOf("manage.recent_online_file", "recent_online_file", "list_recent_files"),
@@ -1197,43 +1196,111 @@ object TencentDocsSyncService {
                 n.contains("recent") && (n.contains("file") || n.contains("doc"))
             }
             if (recentTool != null) {
-                val args = buildNodePageArgs(recentTool, 0)
-                val payload = runCatching { session.call(recentTool.name, args) }
-                    .recoverCatching { session.call(recentTool.name, JSONObject()) }
-                    .getOrNull()
-                if (payload != null) {
+                for (pageIdx in 0 until 5) {
+                    val args = buildNodePageArgs(recentTool, pageIdx)
+                    val payload = runCatching { session.call(recentTool.name, args) }
+                        .recoverCatching { if (pageIdx == 0) session.call(recentTool.name, JSONObject()) else throw it }
+                        .getOrNull() ?: break
                     val (_, recentFiles) = parseNodesFromPayload(payload)
+                    val before = collected.size
                     recentFiles.forEach { f ->
                         if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL || f.folderId.isBlank() || f.folderId == norm) {
                             collected[f.id] = f
                         }
                     }
+                    val hasNext = payload.optBoolean("has_next", false) ||
+                        payload.optBoolean("hasMore", false) ||
+                        payload.optJSONObject("data")?.optBoolean("has_next", false) == true ||
+                        payload.optJSONObject("data")?.optBoolean("has_more", false) == true
+                    if (!hasNext || collected.size == before) break
                 }
+            }
+        }
+
+        // 3. 若仍为空，回退 manage.search_file & search_space_file 搜索在线文档
+        if (collected.isEmpty()) {
+            val searchTools = LinkedHashMap<String, TencentMcpTool>()
+            for (name in listOf("manage.search_file", "search_space_file", "search_files", "search_doc")) {
+                pickTool(session.tools, listOf(name))?.let { searchTools[it.name] = it }
+            }
+            for (searchTool in searchTools.values) {
+                val searchKey = when {
+                    "keyword" in searchTool.paramKeys -> "keyword"
+                    "pattern" in searchTool.paramKeys -> "pattern"
+                    "query" in searchTool.paramKeys -> "query"
+                    "q" in searchTool.paramKeys -> "q"
+                    else -> "keyword"
+                }
+                val probePatterns = listOf("", " ", "的", "a", "1")
+                for (pat in probePatterns) {
+                    var page = 1
+                    while (page <= 5) {
+                        val args = JSONObject().put(searchKey, pat)
+                        if ("search_type" in searchTool.paramKeys) args.put("search_type", "title")
+                        if ("num" in searchTool.paramKeys) args.put("num", page - 1)
+                        else if ("page" in searchTool.paramKeys) args.put("page", page)
+                        if ("page_size" in searchTool.paramKeys) args.put("page_size", 40)
+                        if ("limit" in searchTool.paramKeys) args.put("limit", 40)
+                        val payload = runCatching { session.call(searchTool.name, args) }
+                            .recoverCatching { if (page == 1 && pat.isEmpty()) session.call(searchTool.name, JSONObject()) else throw it }
+                            .getOrNull() ?: break
+                        val (_, pageFiles) = parseNodesFromPayload(payload)
+                        val before = collected.size
+                        pageFiles.forEach { f ->
+                            if (norm == ALL_DOCS_SENTINEL || norm == ROOT_FOLDER_SENTINEL || f.folderId.isBlank() || f.folderId == norm) {
+                                collected[f.id] = f
+                            }
+                        }
+                        val hasNext = payload.optBoolean("has_next", false) ||
+                            payload.optBoolean("hasMore", false) ||
+                            payload.optJSONObject("data")?.optBoolean("has_next", false) == true
+                        if (!hasNext || collected.size == before) break
+                        page += 1
+                    }
+                    if (collected.isNotEmpty()) break
+                }
+                if (collected.isNotEmpty()) break
             }
         }
         return collected.values.toList()
     }
 
     private fun readRemoteDocMarkdown(session: McpSession, file: TencentDocsFileItem): String {
-        val readTool = pickTool(
-            session.tools,
-            listOf("get_content", "smartcanvas.read", "read_document", "get_doc_content"),
-        ) { t ->
-            val n = t.name.lowercase()
-            n.contains("get_content") || (n.contains("smartcanvas") && n.contains("read"))
-        } ?: return ""
-
-        val args = JSONObject()
-        when {
-            "file_id" in readTool.paramKeys -> args.put("file_id", file.id)
-            "fileId" in readTool.paramKeys -> args.put("fileId", file.id)
-            "node_id" in readTool.paramKeys -> args.put("node_id", file.id)
-            "doc_id" in readTool.paramKeys -> args.put("doc_id", file.id)
-            "url" in readTool.paramKeys && file.url.isNotBlank() -> args.put("url", file.url)
-            else -> args.put("file_id", file.id)
+        val candidateNames = listOf(
+            "get_content", "smartcanvas.read", "doc.read", "read_document", "get_doc_content", "file.get_content",
+        )
+        val readTools = LinkedHashMap<String, TencentMcpTool>()
+        for (name in candidateNames) {
+            pickTool(session.tools, listOf(name))?.let { readTools[it.name] = it }
         }
-        val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: return ""
-        return tencentDocJsonToMarkdown(payload)
+        if (readTools.isEmpty()) {
+            session.tools.values.filter { t ->
+                val n = t.name.lowercase()
+                n.contains("get_content") || ((n.contains("smartcanvas") || n.contains("doc")) && n.contains("read"))
+            }.forEach { readTools[it.name] = it }
+        }
+        for (readTool in readTools.values) {
+            val attempts = ArrayList<JSONObject>()
+            val primary = JSONObject()
+            when {
+                "file_id" in readTool.paramKeys -> primary.put("file_id", file.id)
+                "fileId" in readTool.paramKeys -> primary.put("fileId", file.id)
+                "node_id" in readTool.paramKeys -> primary.put("node_id", file.id)
+                "doc_id" in readTool.paramKeys -> primary.put("doc_id", file.id)
+                "url" in readTool.paramKeys && file.url.isNotBlank() -> primary.put("url", file.url)
+                else -> primary.put("file_id", file.id)
+            }
+            attempts += primary
+            if ("url" in readTool.paramKeys && file.url.isNotBlank() && !primary.has("url")) {
+                attempts += JSONObject().put("url", file.url)
+            }
+            for (args in attempts) {
+                val payload = runCatching { session.call(readTool.name, args) }.getOrNull() ?: continue
+                val md = tencentDocJsonToMarkdown(payload).trim()
+                if (md.isNotBlank()) return md
+            }
+        }
+        return ""
     }
 
     private fun createOrUpdateRemoteOnlineDoc(
@@ -1244,7 +1311,30 @@ object TencentDocsSyncService {
         spaceKey: String,
     ): String {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
-        val cleanMd = bodyMarkdown.trim().ifBlank { cleanTitle }
+        var cleanMd = normalizeMarkdownImagesForTencentDocs(bodyMarkdown).ifBlank { cleanTitle }
+
+        // 0.42.4：若腾讯文档 MCP 提供图片上传工具（如 upload_image），先尝试将外链图床图片转存为腾讯文档托管链接
+        val uploadImgTool = pickTool(
+            session.tools,
+            listOf("upload_image", "smartcanvas.upload_image", "doc.upload_image", "image.upload"),
+        )
+        if (uploadImgTool != null) {
+            val urlParam = listOf("url", "image_url", "img_url", "src").firstOrNull { it in uploadImgTool.paramKeys }
+            if (urlParam != null) {
+                val remoteUrls = SyncImageResolver.extractRemoteImageUrls(cleanMd)
+                for (u in remoteUrls) {
+                    val upResp = runCatching { session.call(uploadImgTool.name, JSONObject().put(urlParam, u)) }.getOrNull()
+                    val upData = upResp?.optJSONObject("data") ?: upResp
+                    val hosted = upData?.optString("url")
+                        ?.ifBlank { upData.optString("image_url") }
+                        ?.ifBlank { upData.optString("img_url") }
+                        ?.trim().orEmpty()
+                    if (hosted.startsWith("http://", ignoreCase = true) || hosted.startsWith("https://", ignoreCase = true)) {
+                        cleanMd = cleanMd.replace(u, hosted)
+                    }
+                }
+            }
+        }
 
         // 若已有远端文档，优先尝试追加/编辑智能文档
         if (!existingFileId.isNullOrBlank()) {
@@ -1303,6 +1393,9 @@ object TencentDocsSyncService {
             "content" in pKeys -> args.put("content", cleanMd)
             "text" in pKeys -> args.put("text", cleanMd)
             else -> args.put("markdown", cleanMd)
+        }
+        for (imgFlag in listOf("import_image", "download_image", "enable_image", "upload_image", "with_image")) {
+            if (imgFlag in pKeys) args.put(imgFlag, true)
         }
         val normSpace = normalizeSpaceKey(spaceKey)
         if (normSpace != ALL_DOCS_SENTINEL && normSpace != ROOT_FOLDER_SENTINEL) {

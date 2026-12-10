@@ -227,14 +227,16 @@ object WorkflowySyncService {
             raw.equals("DEFAULT", ignoreCase = true) ||
             raw.equals("__DEFAULT__", ignoreCase = true) ||
             raw.equals("ALL", ignoreCase = true) ||
-            raw.equals("__ALL__", ignoreCase = true)
-        ) WorkflowyConfig.DEFAULT_TARGET_INBOX else raw
+            raw.equals("__ALL__", ignoreCase = true) ||
+            raw.equals("home", ignoreCase = true)
+        ) WorkflowyConfig.DEFAULT_TARGET_HOME else raw
     }
 
     internal fun availableSpaceOptions(cfg: WorkflowyConfig): List<Pair<String, String>> {
+        // 0.42.4：默认将根目录（Home / parent_id="None"）置顶，避免账号未配置 Inbox 目标时写入不可见
         val defaults = listOf(
-            WorkflowyConfig.DEFAULT_TARGET_INBOX to "收件箱（Inbox）",
             WorkflowyConfig.DEFAULT_TARGET_HOME to "根目录（Home）",
+            WorkflowyConfig.DEFAULT_TARGET_INBOX to "收件箱（Inbox）",
         )
         val merged = LinkedHashMap<String, String>()
         defaults.forEach { (k, v) -> merged[k] = v }
@@ -244,6 +246,52 @@ object WorkflowySyncService {
             }
         }
         return merged.entries.map { it.key to it.value }
+    }
+
+    internal fun extractCreatedItemId(res: JSONObject): String {
+        val err = res.optString("error").ifBlank { res.optString("message") }.trim()
+        if (err.isNotBlank() && res.optString("item_id").isBlank() && res.optString("id").isBlank()) {
+            throw IllegalStateException("Workflowy 返回错误：$err")
+        }
+        val dataObj = res.optJSONObject("data") ?: res
+        return dataObj.optString("item_id").trim()
+            .ifBlank { dataObj.optString("id").trim() }
+            .ifBlank { res.optString("item_id").trim() }
+            .ifBlank { res.optString("id").trim() }
+    }
+
+    private fun createNodeWithFallback(
+        apiKey: String,
+        targetId: String,
+        nodeTitle: String,
+        nodeNote: String,
+    ): Pair<String, String> {
+        fun tryPost(parent: String): String {
+            val res = postJson(
+                "$BASE_URL/nodes",
+                apiKey,
+                JSONObject().apply {
+                    put("parent_id", parent)
+                    put("name", nodeTitle)
+                    if (nodeNote.isNotBlank()) put("note", nodeNote)
+                    put("position", "top")
+                },
+            )
+            return extractCreatedItemId(res)
+        }
+        val firstTry = runCatching { tryPost(targetId) }
+        val firstId = firstTry.getOrNull().orEmpty()
+        if (firstId.isNotBlank()) {
+            return firstId to targetId
+        }
+        if (targetId != WorkflowyConfig.DEFAULT_TARGET_HOME) {
+            val fallbackId = tryPost(WorkflowyConfig.DEFAULT_TARGET_HOME)
+            if (fallbackId.isNotBlank()) {
+                return fallbackId to WorkflowyConfig.DEFAULT_TARGET_HOME
+            }
+        }
+        firstTry.exceptionOrNull()?.let { throw it }
+        throw IllegalStateException("Workflowy 未返回新节点 ID（请确认 API Key 权限或选择「根目录（Home）」重试）")
     }
 
     internal fun contentHash(title: String, body: String): String {
@@ -391,8 +439,9 @@ object WorkflowySyncService {
 
             candidates.forEachIndexed { idx, note ->
                 onProgress(0.15f + 0.8f * ((idx + 1).toFloat() / candidates.size.coerceAtLeast(1)), "正在同步：${note.title}")
-                val localMd = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note))
-                val nodeTitle = formatNodeTitle(note.title)
+                val rawMd = repository.loadContent(note).ifBlank { note.body }
+                val (localMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(context, rawMd)
+                val nodeTitle = formatNodeTitle(com.davidzhu.wantnote.data.SearchText.displayTitle(note))
                 val nodeTags = repository.getTagsForNote(note.id).map { it.path }
                 val nodeNote = formatNodeNote(localMd, nodeTags)
                 val lHash = contentHash(nodeTitle, nodeNote)
@@ -425,18 +474,12 @@ object WorkflowySyncService {
                     }
                 }
 
-                val createRes = postJson(
-                    "$BASE_URL/nodes",
-                    cfg.apiKey,
-                    JSONObject().apply {
-                        put("parent_id", targetId)
-                        put("name", nodeTitle)
-                        if (nodeNote.isNotBlank()) put("note", nodeNote)
-                        put("position", "top")
-                    },
+                val (newId, _) = createNodeWithFallback(
+                    apiKey = cfg.apiKey,
+                    targetId = targetId,
+                    nodeTitle = nodeTitle,
+                    nodeNote = nodeNote,
                 )
-                val newId = createRes.optString("item_id").trim()
-                    .ifBlank { createRes.optString("id").trim() }
                 if (newId.isNotBlank()) {
                     byLocal[note.id] = ExternalNoteMapping(
                         localNoteId = note.id,
@@ -487,25 +530,25 @@ object WorkflowySyncService {
         note: Note,
         bodyMarkdown: String,
         tags: List<String> = emptyList(),
-        targetId: String = WorkflowyConfig.DEFAULT_TARGET_INBOX,
+        targetId: String = WorkflowyConfig.DEFAULT_TARGET_HOME,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cfg = WorkflowyConfigStore.load(context)
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → Workflowy」完成 API Key 配置" }
             val resolvedTarget = normalizeSpaceKey(targetId.ifBlank { cfg.defaultTargetId })
-            val nodeTitle = formatNodeTitle(note.title)
-            val nodeNote = formatNodeNote(bodyMarkdown, tags)
-            val res = postJson(
-                "$BASE_URL/nodes",
-                cfg.apiKey,
-                JSONObject().apply {
-                    put("parent_id", resolvedTarget)
-                    put("name", nodeTitle)
-                    if (nodeNote.isNotBlank()) put("note", nodeNote)
-                    put("position", "top")
-                },
+            val (preparedMd, _, _) = SyncImageResolver.prepareMarkdownForRemotePush(
+                context,
+                bodyMarkdown.ifBlank { note.body },
             )
-            res.optString("item_id").trim().ifBlank { res.optString("id").trim() }
+            val nodeTitle = formatNodeTitle(com.davidzhu.wantnote.data.SearchText.displayTitle(note))
+            val nodeNote = formatNodeNote(preparedMd, tags)
+            val (createdId, _) = createNodeWithFallback(
+                apiKey = cfg.apiKey,
+                targetId = resolvedTarget,
+                nodeTitle = nodeTitle,
+                nodeNote = nodeNote,
+            )
+            createdId
         }
     }
 }

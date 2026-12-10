@@ -324,17 +324,19 @@ class NoteRepository(
     suspend fun deleteNote(id: String, recordTombstone: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         val existing = notes.getById(id) ?: return@withContext false
         // 0.38.3：查找所有归属于该原文的伴生 Tab MD 笔记（转录 / 总结 / 脑图），一并级联删除其 MD 文件与附件
-        val companionNotes = findCompanionNotes(id)
+        val companionNotes = runCatching { findCompanionNotes(id) }.getOrDefault(emptyList())
         val targets = (listOf(existing) + companionNotes).distinctBy { it.id }
-        val targetBlocks = targets.flatMap { blocks.getByNoteId(it.id) }
+        val targetBlocks = runCatching { targets.flatMap { blocks.getByNoteId(it.id) } }.getOrDefault(emptyList())
         val candidateMedia = if (mediaStorage != null) {
-            MediaReferenceScanner.collectAll(
-                notes = targets,
-                blocks = targetBlocks,
-                boxes = emptyList(),
-                settings = AppSettings.DEFAULT,
-                fileExists = { rel -> mediaStorage.safeFileFor(rel)?.exists() == true },
-            )
+            runCatching {
+                MediaReferenceScanner.collectAll(
+                    notes = targets,
+                    blocks = targetBlocks,
+                    boxes = emptyList(),
+                    settings = AppSettings.DEFAULT,
+                    fileExists = { rel -> runCatching { mediaStorage.safeFileFor(rel)?.exists() == true }.getOrDefault(false) },
+                )
+            }.getOrDefault(emptySet())
         } else {
             emptySet()
         }

@@ -1231,7 +1231,17 @@ object HuadaiSyncService {
         }
         val fileName = "wantnote_${System.currentTimeMillis()}.$ext"
         val candidateEndpoints = workingUploadEndpoint?.let { listOf(it) }
-            ?: listOf("/file/upload", "/files/upload", "/block/upload-file", "/upload")
+            ?: listOf(
+                "/block/upload-image",
+                "/upload-image",
+                "/file/upload-image",
+                "/image/upload",
+                "/file/upload",
+                "/files/upload",
+                "/block/upload-file",
+                "/media/upload",
+                "/upload",
+            )
 
         var anyHttp2xx = false
         for (ep in candidateEndpoints) {
@@ -1280,9 +1290,16 @@ object HuadaiSyncService {
         uploadedFiles: List<HuadaiUploadedFile> = emptyList(),
     ): JSONObject {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
-        val cleanBody = SyncImageResolver.expandGalleryBlocksToMarkdown(bodyMarkdown).trim().ifBlank { cleanTitle }
+        val expanded = SyncImageResolver.expandGalleryBlocksToMarkdown(bodyMarkdown)
+        val mdImgRegex = Regex("""!\[([^\]\n]*)]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+"[^"]*")?\s*\)""")
+        val cleanBody = mdImgRegex.replace(expanded) { m ->
+            val alt = m.groupValues[1].trim().ifBlank { "图片" }
+            val rawUrl = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+            val url = rawUrl.replace(" ", "%20")
+            "\n\n![$alt]($url)\n\n"
+        }.replace(Regex("\n{3,}"), "\n\n").trim().ifBlank { cleanTitle }
         val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
-        // 0.42.3：话袋 Open API upload-block (type=1) 直接以 Markdown 存储 content，并附带图片/附件元数据数组
+        // 0.42.4：话袋 Open API upload-block (type=1) 保持标准独立段落 Markdown 图片并补齐全部常见图片/附件字段
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
@@ -1295,6 +1312,8 @@ object HuadaiSyncService {
                 val effectiveUrls = if (uploadedFiles.isNotEmpty()) uploadedFiles.map { it.url } else imageUrls
                 put("images", JSONArray(effectiveUrls))
                 put("img_urls", JSONArray(effectiveUrls))
+                put("image_urls", JSONArray(effectiveUrls))
+                put("pics", JSONArray(effectiveUrls))
                 val fileArr = JSONArray()
                 if (uploadedFiles.isNotEmpty()) {
                     uploadedFiles.forEach { uf ->
@@ -1315,6 +1334,7 @@ object HuadaiSyncService {
                 }
                 put("file_list", fileArr)
                 put("attachments", fileArr)
+                put("media_list", fileArr)
             }
             val fidNum = folderId?.trim()?.toLongOrNull()
             if (fidNum != null && fidNum >= 0L) {

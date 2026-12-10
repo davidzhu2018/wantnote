@@ -59,14 +59,24 @@ fun NoteImage(
 ) {
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, path, maxSide) {
-        value = withContext(Dispatchers.IO) { media.loadPreview(path, maxSide) }
+        value = try {
+            withContext(Dispatchers.IO) { media.loadPreview(path, maxSide) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
     val liveVideoFile by produceState<File?>(initialValue = null, path) {
-        value = withContext(Dispatchers.IO) { LivePhotoHelper.resolveLiveVideoFile(media, path) }
+        value = try {
+            withContext(Dispatchers.IO) { LivePhotoHelper.resolveLiveVideoFile(media, path) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
     var playingLive by remember(path) { mutableStateOf(false) }
 
-    val image = bitmap
+    val image = bitmap?.takeIf { !it.isRecycled }
     if (image != null) {
         val liveFile = liveVideoFile
         if (liveFile == null) {

@@ -50,9 +50,14 @@ fun MediaThumb(
 ) {
     val media = LocalMedia.current
     val bitmap by produceState<Bitmap?>(initialValue = null, path, isVideo) {
-        value = withContext(Dispatchers.IO) { media.decodeThumbnail(path, isVideo) }
+        value = try {
+            withContext(Dispatchers.IO) { media.decodeThumbnail(path, isVideo) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
-    val image = bitmap
+    val image = bitmap?.takeIf { !it.isRecycled }
     Box(
         modifier = modifier.clip(RoundedCornerShape(corner)),
         contentAlignment = Alignment.Center,

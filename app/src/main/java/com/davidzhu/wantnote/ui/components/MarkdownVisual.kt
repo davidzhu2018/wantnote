@@ -457,9 +457,14 @@ fun MarkdownText(
 private fun InlineNoteImage(url: String) {
     val media = LocalMedia.current
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, url) {
-        value = withContext(Dispatchers.IO) { media.loadPreview(url, maxSide = 640) }
+        value = try {
+            withContext(Dispatchers.IO) { media.loadPreview(url, maxSide = 640) }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
     }
-    val image = bitmap
+    val image = bitmap?.takeIf { !it.isRecycled }
     if (image != null) {
         Image(
             bitmap = image.asImageBitmap(),
