@@ -1894,8 +1894,8 @@ class V025FeaturesTest {
         """.trimIndent()
         val expanded = com.davidzhu.wantnote.sync.SyncImageResolver.expandGalleryBlocksToMarkdown(galleryMd)
         assertFalse(expanded.contains("```gallery"))
-        assertTrue(expanded.contains("![](https://s3.bitiful.net/inbox3422/wantnote/1.jpg)"))
-        assertTrue(expanded.contains("![](https://s3.bitiful.net/inbox3422/wantnote/2.jpg)"))
+        assertTrue(expanded.contains("![图片](https://s3.bitiful.net/inbox3422/wantnote/1.jpg)"))
+        assertTrue(expanded.contains("![图片](https://s3.bitiful.net/inbox3422/wantnote/2.jpg)"))
         assertEquals(
             listOf(
                 "https://s3.bitiful.net/inbox3422/wantnote/1.jpg",
@@ -1904,15 +1904,15 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.SyncImageResolver.extractRemoteImageUrls(galleryMd),
         )
 
-        // 2. 话袋含图推送自动编码为 Quill Delta JSON（含 {"insert":{"image":url}}）
+        // 2. 话袋含图推送使用干净 Markdown（不输出 Quill Delta JSON 源码）并附带 images 数组
         val uploadPayload = com.davidzhu.wantnote.sync.HuadaiSyncService.buildUploadBlockPayload(
             title = "图集推送话袋",
             bodyMarkdown = galleryMd,
             folderId = "0",
         )
-        val deltaStr = uploadPayload.getString("content")
-        assertTrue(deltaStr.startsWith("["))
-        assertTrue(deltaStr.contains(""""image":"https://s3.bitiful.net/inbox3422/wantnote/1.jpg""""))
+        val contentStr = uploadPayload.getString("content")
+        assertFalse(contentStr.startsWith("""[{"insert""""))
+        assertTrue(contentStr.contains("![图片](https://s3.bitiful.net/inbox3422/wantnote/1.jpg)"))
         assertEquals(2, uploadPayload.getJSONArray("images").length())
 
         // 3. 话袋拉取 {"styled-image":{...}} 彻底替换，不残留 JSON 乱码

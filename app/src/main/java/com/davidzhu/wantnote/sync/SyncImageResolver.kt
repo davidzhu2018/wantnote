@@ -44,7 +44,7 @@ object SyncImageResolver {
                     when {
                         MD_IMAGE_REGEX.containsMatchIn(line) -> line
                         HTML_IMAGE_REGEX.containsMatchIn(line) -> line
-                        else -> "![]($line)"
+                        else -> "![图片]($line)"
                     }
                 }
                 .toList()
@@ -117,7 +117,7 @@ object SyncImageResolver {
         var cursor = 0
         for (m in matches) {
             sb.append(working, cursor, m.range.first)
-            val alt = m.groupValues[1].trim()
+            val alt = m.groupValues[1].trim().ifBlank { "图片" }
             val rawSrc = m.groupValues[2].trim()
             if (isRemoteUrl(rawSrc)) {
                 sb.append("![$alt]($rawSrc)")

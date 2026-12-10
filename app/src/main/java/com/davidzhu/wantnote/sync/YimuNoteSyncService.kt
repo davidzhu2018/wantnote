@@ -811,19 +811,26 @@ object YimuNoteSyncService {
                 }
             }
         }
+        val folderObj = obj.optJSONObject("folder")
+            ?: obj.optJSONObject("notebook")
+            ?: obj.optJSONObject("category")
         val folderId = obj.optString("folderId")
             .ifBlank { obj.optString("folder_id") }
             .ifBlank { obj.optString("notebookId") }
             .ifBlank { obj.optString("notebook_id") }
             .ifBlank { obj.optString("categoryId") }
             .ifBlank { obj.optString("category_id") }
+            .ifBlank { folderObj?.optString("id").orEmpty() }
+            .ifBlank { folderObj?.optString("folderId").orEmpty() }
             .trim()
         val folderName = obj.optString("folderName")
             .ifBlank { obj.optString("folder_name") }
-            .ifBlank { obj.optString("folder") }
+            .ifBlank { folderObj?.optString("name").orEmpty() }
+            .ifBlank { folderObj?.optString("title").orEmpty() }
+            .ifBlank { if (obj.opt("folder") is String) obj.optString("folder") else "" }
             .ifBlank { obj.optString("notebookName") }
-            .ifBlank { obj.optString("notebook") }
-            .ifBlank { obj.optString("category") }
+            .ifBlank { if (obj.opt("notebook") is String) obj.optString("notebook") else "" }
+            .ifBlank { if (obj.opt("category") is String) obj.optString("category") else "" }
             .trim()
         val updatedAtMs = parseTimestampMs(
             obj.opt("updatedAt")
@@ -846,7 +853,7 @@ object YimuNoteSyncService {
         )
     }
 
-    private fun parseSpacesFromPayload(payload: JSONObject, kind: String): List<YimuSpaceItem> {
+    internal fun parseSpacesFromPayload(payload: JSONObject, kind: String): List<YimuSpaceItem> {
         val out = ArrayList<YimuSpaceItem>()
         fun collectArr(arr: JSONArray?, parentPrefix: String = "") {
             if (arr == null) return
@@ -860,6 +867,8 @@ object YimuNoteSyncService {
                         .ifBlank { obj.optString("label") }
                         .ifBlank { obj.optString("folderName") }
                         .ifBlank { obj.optString("folder_name") }
+                        .ifBlank { obj.optString("notebookName") }
+                        .ifBlank { obj.optString("categoryName") }
                         .trim()
                         .trimStart('#')
                         .trim()
@@ -868,13 +877,22 @@ object YimuNoteSyncService {
                         .ifBlank { obj.optString("folder_id") }
                         .ifBlank { obj.optString("id") }
                         .ifBlank { obj.optString("notebookId") }
+                        .ifBlank { obj.optString("notebook_id") }
+                        .ifBlank { obj.optString("categoryId") }
                         .ifBlank { obj.optString("tagId") }
                         .ifBlank { rawName }
                         .trim()
                     if (fullName.isNotBlank()) {
                         out += YimuSpaceItem(id = id, name = fullName, kind = kind)
                     }
-                    collectArr(obj.optJSONArray("children") ?: obj.optJSONArray("subFolders"), fullName)
+                    collectArr(
+                        obj.optJSONArray("children")
+                            ?: obj.optJSONArray("subFolders")
+                            ?: obj.optJSONArray("sub_folders")
+                            ?: obj.optJSONArray("folders")
+                            ?: obj.optJSONArray("nodes"),
+                        fullName,
+                    )
                 } else {
                     val str = arr.optString(i).trim().trimStart('#').trim()
                     if (str.isNotBlank()) {
@@ -885,18 +903,48 @@ object YimuNoteSyncService {
         }
         val arr = extractArrayFromPayload(
             payload,
-            "tags", "folders", "notebooks", "categories", "spaces", "items", "list", "records", "results",
+            "tags", "folders", "tree", "folderTree", "folder_tree", "notebooks", "categories",
+            "dirs", "directories", "nodes", "spaces", "items", "list", "records", "results",
         )
         if (arr != null) {
             collectArr(arr)
         } else {
             val rawText = payload.optString("rawText").trim()
             if (rawText.isNotBlank()) {
+                // 1. 若 rawText 内包裹了 JSON，先尝试按 JSON 解析
+                val arrStart = rawText.indexOf('[')
+                val objStart = rawText.indexOf('{')
+                val embedded = when {
+                    arrStart >= 0 && (objStart < 0 || arrStart < objStart) -> {
+                        val end = rawText.lastIndexOf(']')
+                        if (end > arrStart) runCatching { JSONObject().put("items", JSONArray(rawText.substring(arrStart, end + 1))) }.getOrNull() else null
+                    }
+                    objStart >= 0 -> {
+                        val end = rawText.lastIndexOf('}')
+                        if (end > objStart) runCatching { JSONObject(rawText.substring(objStart, end + 1)) }.getOrNull() else null
+                    }
+                    else -> null
+                }
+                if (embedded != null && embedded.optString("rawText").isBlank()) {
+                    val parsed = parseSpacesFromPayload(embedded, kind)
+                    if (parsed.isNotEmpty()) return parsed
+                }
+                // 2. 文本/Markdown 列表解析（支持 `- 收集箱 (id: 123)`、`folderId: 123 | 收集箱` 等）
+                val idRegex = Regex("""(?i)(?:folder_?id|notebook_?id|category_?id|tag_?id|(?<![a-z0-9_])id)\s*[:=：]\s*`?([A-Za-z0-9_\-]{1,64})`?""")
                 rawText.lines().forEach { line ->
-                    val cleaned = line.trim().removePrefix("- ").removePrefix("* ").trim()
-                        .substringBefore(" (").substringBefore("（").trim().trimStart('#').trim()
-                    if (cleaned.isNotBlank() && cleaned.length <= 40 && !cleaned.contains("http")) {
-                        out += YimuSpaceItem(id = cleaned, name = cleaned, kind = kind)
+                    val trimmed = line.trim()
+                    if (trimmed.isBlank() || trimmed.startsWith("|---") || trimmed.startsWith("| ---")) return@forEach
+                    val extractedId = idRegex.find(trimmed)?.groupValues?.get(1)?.trim().orEmpty()
+                    val cleaned = trimmed
+                        .replace(idRegex, "")
+                        .removePrefix("- ").removePrefix("* ").trim()
+                        .replace(Regex("""^\d+\.\s*"""), "")
+                        .replace(Regex("""^#+\s*"""), "")
+                        .replace("**", "")
+                        .substringBefore(" (").substringBefore("（")
+                        .trim(' ', '|', '-', ':', '：', '#', '`')
+                    if (cleaned.isNotBlank() && cleaned.length <= 48 && !cleaned.contains("http")) {
+                        out += YimuSpaceItem(id = extractedId.ifBlank { cleaned }, name = cleaned, kind = kind)
                     }
                 }
             }
@@ -933,36 +981,63 @@ object YimuNoteSyncService {
                     }
                 }
 
-                // 2. 拉取文件夹层级（优先匹配 folder_list / folder_tree）
-                val folderTool = pickTool(
-                    session.tools,
-                    listOf("folder_list", "folders_list", "folder_tree", "list_folders", "get_folders", "list_notebooks", "list_categories"),
-                ) { t ->
-                    val n = t.name.lowercase()
-                    (n.contains("folder") || n.contains("notebook") || n.contains("categor")) &&
-                        (n.contains("list") || n.contains("tree") || n.contains("get") || n.contains("find"))
+                // 2. 0.42.2：并发兼容全部文件夹/笔记本/分类查询工具（folder_list / folder_tree / notebook_list / category_list 等）
+                val folderPriority = listOf(
+                    "folder_list", "folders_list", "folder_tree", "folders", "get_folder_tree",
+                    "list_folders", "get_folders", "folder_query", "folder_all",
+                    "notebook_list", "list_notebooks", "category_list", "list_categories",
+                    "dir_list", "directory_list",
+                )
+                val folderTools = LinkedHashMap<String, YimuMcpTool>()
+                for (name in folderPriority) {
+                    session.tools[name]?.let { folderTools[it.name] = it }
+                    session.tools.values.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { folderTools[it.name] = it }
                 }
-                if (folderTool != null) {
+                session.tools.values.forEach { t ->
+                    val n = t.name.lowercase()
+                    val isMutating = n.contains("create") || n.contains("delete") || n.contains("remove") ||
+                        n.contains("rename") || n.contains("move") || n.contains("update") || n.contains("edit")
+                    if (!isMutating && (n.contains("folder") || n.contains("notebook") || n.contains("categor") || n.contains("dir"))) {
+                        folderTools[t.name] = t
+                    }
+                }
+                for (ft in folderTools.values) {
                     runCatching {
-                        val payload = session.call(folderTool.name, JSONObject())
-                        parseSpacesFromPayload(payload, YimuSpaceItem.KIND_FOLDER).forEach { sp ->
-                            collected[sp.storageKey()] = sp
+                        val payload = session.call(ft.name, JSONObject())
+                        val parsed = parseSpacesFromPayload(payload, YimuSpaceItem.KIND_FOLDER)
+                        parsed.forEach { sp -> collected[sp.storageKey()] = sp }
+                        if (parsed.isEmpty() && ft.paramKeys.isNotEmpty()) {
+                            val retryArgs = JSONObject()
+                            if ("limit" in ft.paramKeys) retryArgs.put("limit", 100)
+                            if ("page" in ft.paramKeys) retryArgs.put("page", 1)
+                            if ("pageSize" in ft.paramKeys) retryArgs.put("pageSize", 100)
+                            if (retryArgs.length() > 0) {
+                                val p2 = session.call(ft.name, retryArgs)
+                                parseSpacesFromPayload(p2, YimuSpaceItem.KIND_FOLDER).forEach { sp ->
+                                    collected[sp.storageKey()] = sp
+                                }
+                            }
                         }
                     }
                 }
 
-                // 3. 若未发现独立标签/目录工具，从最近笔记中提取标签与目录
-                if (collected.isEmpty()) {
+                // 3. 0.42.2：只要文件夹为空（即使标签已拉取到），也从最近笔记中补全提取文件夹与标签！
+                val hasFolders = collected.values.any { it.kind == YimuSpaceItem.KIND_FOLDER }
+                val hasTags = collected.values.any { it.kind == YimuSpaceItem.KIND_TAG }
+                if (!hasFolders || !hasTags) {
                     runCatching {
-                        val sampleNotes = fetchRemoteNoteList(session, ALL_NOTES_SENTINEL, maxPages = 1)
+                        val sampleNotes = fetchRemoteNoteList(session, ALL_NOTES_SENTINEL, maxPages = 2)
                         sampleNotes.forEach { n ->
-                            n.tags.forEach { t ->
-                                val item = YimuSpaceItem(id = t, name = t, kind = YimuSpaceItem.KIND_TAG)
-                                collected[item.storageKey()] = item
+                            if (!hasTags) {
+                                n.tags.forEach { t ->
+                                    val item = YimuSpaceItem(id = t, name = t, kind = YimuSpaceItem.KIND_TAG)
+                                    collected[item.storageKey()] = item
+                                }
                             }
-                            if (n.folderName.isNotBlank()) {
-                                val fid = n.folderId.ifBlank { n.folderName }
-                                val item = YimuSpaceItem(id = fid, name = n.folderName, kind = YimuSpaceItem.KIND_FOLDER)
+                            if (n.folderName.isNotBlank() || n.folderId.isNotBlank()) {
+                                val fname = n.folderName.ifBlank { n.folderId }
+                                val fid = n.folderId.ifBlank { fname }
+                                val item = YimuSpaceItem(id = fid, name = fname, kind = YimuSpaceItem.KIND_FOLDER)
                                 collected[item.storageKey()] = item
                             }
                         }
@@ -1325,6 +1400,14 @@ object YimuNoteSyncService {
             "text" in pKeys -> args.put("text", finalBody)
             "md" in pKeys -> args.put("md", finalBody)
             else -> args.put("content", finalBody)
+        }
+        val remoteImgs = SyncImageResolver.extractRemoteImageUrls(finalBody)
+        if (remoteImgs.isNotEmpty()) {
+            when {
+                "images" in pKeys -> args.put("images", if ("images" in targetTool.arrayParamKeys) JSONArray(remoteImgs) else remoteImgs.joinToString(","))
+                "imageUrls" in pKeys -> args.put("imageUrls", if ("imageUrls" in targetTool.arrayParamKeys) JSONArray(remoteImgs) else remoteImgs.joinToString(","))
+                "image_urls" in pKeys -> args.put("image_urls", if ("image_urls" in targetTool.arrayParamKeys) JSONArray(remoteImgs) else remoteImgs.joinToString(","))
+            }
         }
 
         if (mergedTags.isNotEmpty()) {

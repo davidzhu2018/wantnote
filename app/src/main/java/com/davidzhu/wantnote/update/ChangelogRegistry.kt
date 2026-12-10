@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.2",
+            date = "2026-12-10",
+            items = listOf(
+                "修复含图集 gallery 的笔记发送到一木笔记只显示单个感叹号：展开图集与规范化远程图片时统一补齐非空描述 ![图片](url)，避免空描述 ![](url) 在一木笔记 Markdown 解析中折叠为单个感叹号",
+                "修复一木笔记连接时无法获取文件夹：解除标签非空时跳过目录提取的限制，并发探测全部文件夹/笔记本查询工具并支持嵌套 folder 对象与 rawText 目录解析",
+                "修复发送到话袋显示 Quill Delta JSON 源码：恢复以干净可读的 Markdown 文本与公网图片链接提交 upload-block / update-block，彻底消除源码展示",
+                "增强话袋拉取图片解析：支持从笔记结构化附件原地匹配回填 styled-image 签名 URL，并扩展 imiaoban.com 与上海 OSS 节点探测",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.1",
             date = "2026-12-10",
             items = listOf(

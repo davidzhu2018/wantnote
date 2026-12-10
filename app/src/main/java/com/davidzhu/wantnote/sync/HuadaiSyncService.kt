@@ -243,14 +243,27 @@ object HuadaiSyncService {
         "https://oss.ihuadai.cn",
         "https://file.ihuadai.cn",
         "https://img.ihuadai.cn",
+        "https://image.ihuadai.cn",
         "https://media.ihuadai.cn",
-        "https://ihuadai.oss-cn-hangzhou.aliyuncs.com",
-        "https://ihuadai.oss-cn-beijing.aliyuncs.com",
+        "https://res.ihuadai.cn",
+        "https://asset.ihuadai.cn",
+        "https://cdn.imiaoban.com",
+        "https://static.imiaoban.com",
+        "https://oss.imiaoban.com",
+        "https://file.imiaoban.com",
+        "https://img.imiaoban.com",
+        "https://huadai.imiaoban.com",
+        "https://huadai-oss.imiaoban.com",
+        "https://huadai-pro.oss-cn-shanghai.aliyuncs.com",
+        "https://ihuadai-pro.oss-cn-shanghai.aliyuncs.com",
+        "https://huadai.oss-cn-shanghai.aliyuncs.com",
         "https://ihuadai.oss-cn-shanghai.aliyuncs.com",
+        "https://imiaoban.oss-cn-shanghai.aliyuncs.com",
+        "https://miaohua.oss-cn-shanghai.aliyuncs.com",
+        "https://ihuadai.oss-cn-hangzhou.aliyuncs.com",
         "https://huadai.oss-cn-hangzhou.aliyuncs.com",
         "https://huadai-pro.oss-cn-hangzhou.aliyuncs.com",
-        "https://huadai-file.oss-cn-hangzhou.aliyuncs.com",
-        "https://ihuadai-file.oss-cn-hangzhou.aliyuncs.com",
+        "https://ihuadai.oss-cn-beijing.aliyuncs.com",
         "https://openapi.ihuadai.cn",
     )
 
@@ -811,13 +824,32 @@ object HuadaiSyncService {
             .ifBlank { obj.optString("id") }
             .trim()
         if (uid.isBlank()) return null
-        val baseContent = quillDeltaOrTextToMarkdown(
+        val rawBaseContent = quillDeltaOrTextToMarkdown(
             obj.opt("content")
                 ?: obj.opt("markdown")
                 ?: obj.opt("text")
                 ?: obj.opt("body"),
         )
-        val extraImages = extractStructuredImageUrls(o, obj)
+        val allStructuredUrls = extractStructuredImageUrls(o, obj)
+        // 0.42.2：若同一条笔记的 files/attachments/images 中已返回完整签名 URL，优先按 file_id/文件名原地回填到 styled-image 位置
+        val baseContent = if (rawBaseContent.contains(HUADAI_FILE_SCHEME) && allStructuredUrls.isNotEmpty()) {
+            HUADAI_MARKER_REGEX.replace(rawBaseContent) { m ->
+                val alt = m.groupValues[1].ifBlank { "图片" }
+                val marker = m.groupValues[2]
+                val name = parseQueryParam(marker, "name")
+                val fileId = parseQueryParam(marker, "file_id")
+                val pathTail = parseQueryParam(marker, "path").substringAfterLast('/')
+                val matched = allStructuredUrls.firstOrNull { u ->
+                    (name.isNotBlank() && u.contains(name, ignoreCase = true)) ||
+                        (pathTail.isNotBlank() && u.contains(pathTail, ignoreCase = true)) ||
+                        (fileId.isNotBlank() && u.contains(fileId, ignoreCase = true))
+                }
+                if (matched != null) "![$alt]($matched)" else m.value
+            }
+        } else {
+            rawBaseContent
+        }
+        val extraImages = allStructuredUrls
             .filter { url -> !baseContent.contains(url) }
         val content = if (extraImages.isEmpty()) {
             baseContent
@@ -1087,16 +1119,11 @@ object HuadaiSyncService {
         val cleanTitle = title.trim().ifBlank { "想记笔记" }
         val cleanBody = SyncImageResolver.expandGalleryBlocksToMarkdown(bodyMarkdown).trim().ifBlank { cleanTitle }
         val imageUrls = SyncImageResolver.extractRemoteImageUrls(cleanBody)
-        // 0.42.0：含远程图片时将正文编码为话袋 Quill Delta JSON（{"insert":{"image":url}}），确保图片在话袋内正常渲染
-        val payloadContent = if (imageUrls.isNotEmpty()) {
-            markdownToQuillDeltaJson(cleanBody)
-        } else {
-            cleanBody
-        }
+        // 0.42.2：话袋 Open API upload-block (type=1) 直接以纯文本/Markdown 存储 content（发送 Quill JSON 会被原样展示为源码）
         return JSONObject().apply {
             put("type", 1)
             put("title", cleanTitle)
-            put("content", payloadContent)
+            put("content", cleanBody)
             put("create_time", createTimeSec)
             put("is_collect", 0)
             put("is_todo", 0)
@@ -1136,15 +1163,10 @@ object HuadaiSyncService {
 
         if (!existingUniqueId.isNullOrBlank()) {
             val imageUrls = SyncImageResolver.extractRemoteImageUrls(finalBody)
-            val updateContent = if (imageUrls.isNotEmpty()) {
-                markdownToQuillDeltaJson(finalBody)
-            } else {
-                finalBody
-            }
             val updatePayload = JSONObject().apply {
                 put("unique_id", existingUniqueId)
                 put("type", 1)
-                put("content", updateContent)
+                put("content", finalBody)
                 if (imageUrls.isNotEmpty()) {
                     put("images", JSONArray(imageUrls))
                     put("img_urls", JSONArray(imageUrls))
