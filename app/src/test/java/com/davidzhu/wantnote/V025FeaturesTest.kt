@@ -1425,4 +1425,48 @@ class V025FeaturesTest {
         assertTrue(md.contains("![架构图](media/yx_arch.png)"))
         assertTrue(md.contains("![配图](https://img.example.com/pic.jpg)"))
     }
+
+    @Test
+    fun v0412_yinxiangPaginationShardAndRichFormatExtraction() {
+        // 1. 分页列表解析：正确提取 total > 100 与 createdMs
+        val pageJson = """
+            {
+              "status": {"code": 0, "msg": "ok"},
+              "data": {
+                "total": 245,
+                "noteDetailList": [
+                  {"noteGuid": "n-1", "noteTitle": "第一篇", "summary": "纯文本摘要", "created": 1700000000000}
+                ]
+              }
+            }
+        """.trimIndent()
+        val page = com.davidzhu.wantnote.sync.YinxiangSyncService.parseSearchNotesPage(pageJson).getOrThrow()
+        assertEquals(245, page.total)
+        assertEquals(1, page.items.size)
+        assertEquals(1700000000000L, page.items.first().createdMs)
+
+        // 2. startTime / endTime 时间窗口请求体构造
+        val payload = com.davidzhu.wantnote.sync.YinxiangSyncService.buildListNotesPayload(
+            notebookGuid = "nb-100",
+            startTimeMs = 1700000000000L,
+            endTimeMs = 1710000000000L,
+        )
+        assertEquals("skill", payload.getString("source"))
+        assertEquals("nb-100", payload.getString("notebookGuid"))
+        assertEquals(1700000000000L, payload.getLong("startTime"))
+        assertEquals(1710000000000L, payload.getLong("endTime"))
+
+        // 3. Token Shard ID 解析
+        assertEquals("s67", com.davidzhu.wantnote.sync.YinxiangSyncService.extractShardIdFromToken("S=s67:U=abc:E=123"))
+
+        // 4. 转义 ENML、视觉大字号标题与外链图片本地化回调
+        val escapedEnml = "&lt;en-note&gt;&lt;div style=&quot;font-size: 24px; font-weight: bold;&quot;&gt;章节标题&lt;/div&gt;&lt;p&gt;第一段&lt;/p&gt;&lt;img src=&quot;https://app.yinxiang.com/shard/s67/res/r1&quot; alt=&quot;配图&quot;/&gt;&lt;/en-note&gt;"
+        val md = com.davidzhu.wantnote.sync.YinxiangSyncService.enmlToMarkdown(
+            raw = escapedEnml,
+            downloadRemoteImage = { url -> if (url.contains("/res/r1")) "media/yx_local_1.png" else null },
+        )
+        assertTrue(md.contains("## 章节标题"))
+        assertTrue(md.contains("第一段"))
+        assertTrue(md.contains("![配图](media/yx_local_1.png)"))
+    }
 }

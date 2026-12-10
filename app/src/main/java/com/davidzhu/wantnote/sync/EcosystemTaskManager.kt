@@ -11,6 +11,19 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 0.41.2：生态互联后台任务完成/失败时的全局 Toast 通知载荷。
+ */
+data class EcosystemTaskFinishedNotice(
+    val eventId: Long,
+    val taskId: String,
+    val platformLabel: String,
+    val title: String,
+    val message: String,
+    val isError: Boolean,
+)
 
 /**
  * 0.41.1：生态互联后台同步任务状态。
@@ -109,6 +122,9 @@ object EcosystemTaskManager {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val _records = MutableStateFlow<List<EcosystemSyncTaskRecord>>(emptyList())
+    private val noticeSeq = AtomicLong(0L)
+    private val _lastFinishedNotice = MutableStateFlow<EcosystemTaskFinishedNotice?>(null)
+    val lastFinishedNotice: StateFlow<EcosystemTaskFinishedNotice?> = _lastFinishedNotice.asStateFlow()
 
     @Volatile
     private var loaded = false
@@ -221,17 +237,26 @@ object EcosystemTaskManager {
             val finishedAt = System.currentTimeMillis()
             val durationMs = (finishedAt - now).coerceAtLeast(0L)
             result.onSuccess { summary ->
+                val finalSummary = summary.ifBlank { "同步完成" }
                 updateRecord(appCtx, taskId, persist = true) { cur ->
                     cur.copy(
                         status = EcosystemTaskStatus.SUCCESS,
                         progress = 1f,
                         stageMessage = "已完成",
-                        resultSummary = summary.ifBlank { "同步完成" },
+                        resultSummary = finalSummary,
                         errorMessage = "",
                         finishedAt = finishedAt,
                         durationMs = durationMs,
                     )
                 }
+                _lastFinishedNotice.value = EcosystemTaskFinishedNotice(
+                    eventId = noticeSeq.incrementAndGet(),
+                    taskId = taskId,
+                    platformLabel = platformLabel,
+                    title = title,
+                    message = "$platformLabel：$finalSummary",
+                    isError = false,
+                )
             }.onFailure { err ->
                 val errMsg = err.message?.trim().orEmpty().ifBlank { err.javaClass.simpleName }
                 updateRecord(appCtx, taskId, persist = true) { cur ->
@@ -244,6 +269,14 @@ object EcosystemTaskManager {
                         durationMs = durationMs,
                     )
                 }
+                _lastFinishedNotice.value = EcosystemTaskFinishedNotice(
+                    eventId = noticeSeq.incrementAndGet(),
+                    taskId = taskId,
+                    platformLabel = platformLabel,
+                    title = title,
+                    message = "$platformLabel 同步失败：${errMsg.take(60)}",
+                    isError = true,
+                )
             }
         }
         return taskId

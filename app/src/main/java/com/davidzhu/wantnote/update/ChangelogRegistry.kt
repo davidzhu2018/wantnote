@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.41.2",
+            date = "2026-12-09",
+            items = listOf(
+                "彻底修复印象笔记拉取无图无格式：拉取笔记时始终优先请求 getNoteDetail 完整富文本与附件，自动解析转义 ENML/视觉大字号标题/段落空行，并支持通过印象笔记 Shard 资源地址与外链图床自动下载本地化图片",
+                "突破印象笔记单文件夹 100 篇拉取上限：基于官方 startTime/endTime 时间窗口自动二分分页扫描并去重合并，完整拉取超过 100 篇的笔记本内容",
+                "生态互联后台任务进度条升级为全局顶部悬浮 Toast（参考剪藏进度条样式），跨任意页面实时显示进度与阶段文案，任务完成/失败自动弹出全局 Toast 提醒",
+                "修复主页长按多选笔记批量删除失败与卡顿问题：底层改用 Dispatchers.IO 单次索引批量删除并消除重复全表扫描，同时在主页顶部新增实时删除进度条",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.41.1",
             date = "2026-12-09",
             items = listOf(

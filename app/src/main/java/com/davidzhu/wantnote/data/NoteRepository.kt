@@ -320,8 +320,8 @@ class NoteRepository(
      * foreign keys also cascade, so no dangling relation can survive.
      * The .md document is deleted with it.
      */
-    suspend fun deleteNote(id: String, recordTombstone: Boolean = true): Boolean {
-        val existing = notes.getById(id) ?: return false
+    suspend fun deleteNote(id: String, recordTombstone: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        val existing = notes.getById(id) ?: return@withContext false
         // 0.38.3：查找所有归属于该原文的伴生 Tab MD 笔记（转录 / 总结 / 脑图），一并级联删除其 MD 文件与附件
         val companionNotes = findCompanionNotes(id)
         val targets = (listOf(existing) + companionNotes).distinctBy { it.id }
@@ -351,14 +351,94 @@ class NoteRepository(
             }
         }
         for (t in targets) {
-            markdownStore.deleteDocument(t.mdPath)
+            runCatching { markdownStore.deleteDocument(t.mdPath) }
         }
         if (mediaStorage != null && candidateMedia.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                cleanupUnreferencedMedia(candidateMedia)
+            runCatching { cleanupUnreferencedMedia(candidateMedia) }
+        }
+        true
+    }
+
+    /**
+     * 0.41.2：高性能批量删除笔记（全程运行于 Dispatchers.IO，仅扫描一次伴生关系与媒体引用，
+     * 避免逐条删除触发 O(N²) 磁盘/数据库全表扫描导致失败或卡死，并实时回调删除进度）。
+     *
+     * @return Pair(成功删除数, 失败数)
+     */
+    suspend fun deleteNotes(
+        ids: Collection<String>,
+        recordTombstone: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val uniqueIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val total = uniqueIds.size
+        if (total == 0) return@withContext 0 to 0
+
+        onProgress(0, total)
+        val allNotes = runCatching { notes.getAll() }.getOrDefault(emptyList())
+        val noteById = allNotes.associateBy { it.id }
+
+        // 仅在存在伴生标记的笔记中一次性建立 parentId -> companions 索引，避免 O(N²) 读盘
+        val companionsByParent = HashMap<String, MutableList<Note>>()
+        val idSet = uniqueIds.toHashSet()
+        for (n in allNotes) {
+            if (NoteTabCompanions.isCompanionMarkdown(n.body)) {
+                for (pid in idSet) {
+                    if (n.id != pid && NoteTabCompanions.isCompanionOf(n.body, pid)) {
+                        companionsByParent.getOrPut(pid) { mutableListOf() }.add(n)
+                    }
+                }
             }
         }
-        return true
+
+        val allCandidateMedia = HashSet<String>()
+        var deletedCount = 0
+        var failedCount = 0
+
+        uniqueIds.forEachIndexed { idx, id ->
+            val ok = runCatching {
+                val existing = noteById[id] ?: notes.getById(id) ?: return@runCatching false
+                val companions = companionsByParent[id].orEmpty()
+                val targets = (listOf(existing) + companions).distinctBy { it.id }
+                if (mediaStorage != null) {
+                    val targetBlocks = targets.flatMap { blocks.getByNoteId(it.id) }
+                    allCandidateMedia += MediaReferenceScanner.collectAll(
+                        notes = targets,
+                        blocks = targetBlocks,
+                        boxes = emptyList(),
+                        settings = AppSettings.DEFAULT,
+                        fileExists = { rel -> mediaStorage.safeFileFor(rel)?.exists() == true },
+                    )
+                }
+                val deletedAt = System.currentTimeMillis()
+                db.withTransaction {
+                    for (t in targets) {
+                        links.deleteOutgoing(t.id)
+                        db.tagDao().clearNoteTags(t.id)
+                        blocks.deleteByNoteId(t.id)
+                        notes.delete(t.id)
+                        runCatching { noteFts.deleteByNoteId(t.id) }
+                        if (recordTombstone) {
+                            deletedNotes.upsert(DeletedNote(noteId = t.id, deletedAt = deletedAt))
+                        }
+                    }
+                }
+                for (t in targets) {
+                    runCatching { markdownStore.deleteDocument(t.mdPath) }
+                }
+                true
+            }.getOrElse {
+                failedCount += 1
+                false
+            }
+            if (ok) deletedCount += 1
+            onProgress(idx + 1, total)
+        }
+
+        if (mediaStorage != null && allCandidateMedia.isNotEmpty()) {
+            runCatching { cleanupUnreferencedMedia(allCandidateMedia) }
+        }
+        deletedCount to failedCount
     }
 
     /**

@@ -55,6 +55,12 @@ data class YinxiangNoteItem(
     val notebookName: String = "",
     val tags: List<String> = emptyList(),
     val updatedMs: Long = 0L,
+    val createdMs: Long = 0L,
+)
+
+internal data class YinxiangSearchPage(
+    val items: List<YinxiangNoteItem>,
+    val total: Int,
 )
 
 data class YinxiangConfig(
@@ -245,10 +251,10 @@ object YinxiangSyncService {
         out
     }
 
-    internal fun parseSearchNotesResponse(rawBody: String): Result<List<YinxiangNoteItem>> = runCatching {
+    internal fun parseSearchNotesPage(rawBody: String): Result<YinxiangSearchPage> = runCatching {
         val root = JSONObject(rawBody)
         val statusCode = root.optJSONObject("status")?.optInt("code", 0) ?: 0
-        if (statusCode == 1107) return@runCatching emptyList()
+        if (statusCode == 1107) return@runCatching YinxiangSearchPage(emptyList(), 0)
         checkApiStatus(root, allowEmptyResult = true)
         val dataObj = root.optJSONObject("data") ?: root
         val arr = dataObj.optJSONArray("noteDetailList")
@@ -299,11 +305,14 @@ object YinxiangSyncService {
                     if (tName.isNotEmpty()) tags += tName
                 }
             }
+            val created = item.optLong("created", 0L)
+                .takeIf { it > 0L }
+                ?: item.optLong("createTime", 0L)
             val updated = item.optLong("updated", 0L)
                 .takeIf { it > 0L }
                 ?: item.optLong("updateTime", 0L)
                 .takeIf { it > 0L }
-                ?: item.optLong("created", 0L)
+                ?: created
             out += YinxiangNoteItem(
                 noteGuid = guid,
                 title = title.ifBlank { "印象笔记" },
@@ -312,9 +321,23 @@ object YinxiangSyncService {
                 notebookName = nbName,
                 tags = tags.distinct(),
                 updatedMs = updated,
+                createdMs = created,
             )
         }
-        out
+        val total = dataObj.optInt("total", -1)
+            .takeIf { it >= 0 }
+            ?: dataObj.optInt("totalNotes", -1).takeIf { it >= 0 }
+            ?: dataObj.optInt("totalCount", -1).takeIf { it >= 0 }
+            ?: out.size
+        YinxiangSearchPage(items = out, total = total.coerceAtLeast(out.size))
+    }
+
+    internal fun parseSearchNotesResponse(rawBody: String): Result<List<YinxiangNoteItem>> =
+        parseSearchNotesPage(rawBody).map { it.items }
+
+    internal fun extractShardIdFromToken(token: String): String {
+        val m = Regex("(?:^|:)S=([^:]+)", RegexOption.IGNORE_CASE).find(token.trim())
+        return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     internal fun buildCreateNotePayload(
@@ -462,12 +485,23 @@ object YinxiangSyncService {
         resourceMap: Map<String, String> = emptyMap(),
         orderedResourceImages: List<Pair<String, String>> = emptyList(),
         saveImageBytes: ((ByteArray, String) -> String?)? = null,
+        downloadRemoteImage: ((String) -> String?)? = null,
     ): String {
-        val trimmed = raw.trim()
+        var trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             return orderedResourceImages.joinToString("\n\n") { (alt, ref) ->
                 "![${alt.ifBlank { "图片" }}]($ref)"
             }
+        }
+        // 兼容接口返回 HTML 实体转义后的 ENML（如 &lt;en-note&gt;...）
+        if (!trimmed.contains("<en-note", ignoreCase = true) &&
+            (trimmed.contains("&lt;en-note", ignoreCase = true) ||
+                trimmed.contains("&lt;div", ignoreCase = true) ||
+                trimmed.contains("&lt;p", ignoreCase = true) ||
+                trimmed.contains("&lt;img", ignoreCase = true) ||
+                trimmed.contains("&lt;en-media", ignoreCase = true))
+        ) {
+            trimmed = decodeHtmlEntities(trimmed).trim()
         }
 
         val hasHtmlOrEnml = Regex(
@@ -546,9 +580,13 @@ object YinxiangSyncService {
             }
             val cleanSrc = decodeHtmlEntities(rawSrc)
             if (cleanSrc.startsWith("http://", ignoreCase = true) ||
-                cleanSrc.startsWith("https://", ignoreCase = true) ||
-                cleanSrc.startsWith("media/", ignoreCase = true)
+                cleanSrc.startsWith("https://", ignoreCase = true)
             ) {
+                val localized = downloadRemoteImage?.invoke(cleanSrc)?.takeIf { it.isNotBlank() } ?: cleanSrc
+                usedRefs += localized
+                usedRefs += cleanSrc
+                "\n\n![$alt]($localized)\n\n"
+            } else if (cleanSrc.startsWith("media/", ignoreCase = true)) {
                 usedRefs += cleanSrc
                 "\n\n![$alt]($cleanSrc)\n\n"
             } else {
@@ -644,9 +682,25 @@ object YinxiangSyncService {
             if (t.isBlank()) "" else "~~$t~~"
         }
 
-        // 11. 段落与换行清理
-        s = s.replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("(?i)</(?:p|div)>"), "\n")
+        // 10.5. 印象笔记常见大字号视觉标题（如 <div style="font-size: 22px; ...">）转 Markdown 标题
+        s = s.replace(
+            Regex("(?is)<(?:div|p)\\b[^>]*style\\s*=\\s*[\"'][^\"']*font-size\\s*:\\s*(2[0-9]|3[0-9]|4[0-9])(?:px|pt)[^\"']*[\"'][^>]*>(.*?)</(?:div|p)>"),
+        ) { m ->
+            val size = m.groupValues[1].toIntOrNull() ?: 20
+            val inner = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            if (inner.isBlank() || inner.length > 120 || inner.contains("\n")) {
+                m.value
+            } else {
+                val prefix = if (size >= 26) "# " else "## "
+                "\n\n$prefix$inner\n\n"
+            }
+        }
+
+        // 11. 段落与换行清理（保留空行分段，避免正文粘成一整段纯文本）
+        s = s.replace(Regex("(?i)<(?:div|p)[^>]*>\\s*<br\\s*/?>\\s*</(?:div|p)>"), "\n\n")
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</p>"), "\n\n")
+            .replace(Regex("(?i)</div>"), "\n")
             .replace(Regex("<[^>]+>"), "")
         s = decodeHtmlEntities(s)
 
@@ -740,11 +794,21 @@ object YinxiangSyncService {
      * - 仅传接口声明字段（不传未声明的 offset/maxNotes/words），且列表查询 `includeContent = false`
      * - 已知 `notebookGuid` 时仅传 `notebookGuid`，不额外混传 `notebookName`
      */
-    internal fun buildListNotesPayload(notebookGuid: String? = null): JSONObject = JSONObject().apply {
+    internal fun buildListNotesPayload(
+        notebookGuid: String? = null,
+        startTimeMs: Long? = null,
+        endTimeMs: Long? = null,
+    ): JSONObject = JSONObject().apply {
         put("source", "skill")
         val cleanGuid = notebookGuid?.trim().orEmpty()
         if (cleanGuid.isNotEmpty() && !isAllNotebooksKey(cleanGuid)) {
             put("notebookGuid", cleanGuid)
+        }
+        if (startTimeMs != null && startTimeMs > 0L) {
+            put("startTime", startTimeMs)
+        }
+        if (endTimeMs != null && endTimeMs > 0L) {
+            put("endTime", endTimeMs)
         }
         put(
             "resultSpec",
@@ -778,29 +842,84 @@ object YinxiangSyncService {
         }
     }
 
+    private suspend fun listAllRemoteNotesForScope(
+        token: String,
+        notebookGuid: String?,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): List<YinxiangNoteItem> {
+        val firstRaw = postRaw(
+            token,
+            "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
+            buildListNotesPayload(notebookGuid),
+        )
+        val firstPage = parseSearchNotesPage(firstRaw).getOrThrow()
+        val collected = LinkedHashMap<String, YinxiangNoteItem>()
+        firstPage.items.forEach { collected[it.noteGuid] = it }
+
+        val expectedTotal = firstPage.total
+        // 单次接口上限为 100 篇；若总数未超 100 且返回不足 100，直接返回即可
+        if (expectedTotal <= collected.size && firstPage.items.size < 100) {
+            return collected.values.toList()
+        }
+
+        // 0.41.2：突破单次 100 篇上限——按官方支持的创建时间范围 [startTime, endTime] 二分切分窗口，合并去重
+        val minEpochMs = 1199145600000L // 2008-01-01T00:00:00Z
+        val maxEpochMs = System.currentTimeMillis() + 86_400_000L
+        val midInit = minEpochMs + (maxEpochMs - minEpochMs) / 2L
+        val stack = ArrayDeque<Pair<Long, Long>>()
+        stack.addLast(minEpochMs to midInit)
+        stack.addLast((midInit + 1L) to maxEpochMs)
+
+        var apiCalls = 0
+        val maxSplitCalls = 120
+        while (stack.isNotEmpty() && apiCalls < maxSplitCalls) {
+            if (expectedTotal > 0 && collected.size >= expectedTotal) break
+            val (winStart, winEnd) = stack.removeLast()
+            if (winStart >= winEnd) continue
+            apiCalls += 1
+            delay(60L)
+            val page = runCatching {
+                val raw = postRaw(
+                    token,
+                    "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
+                    buildListNotesPayload(notebookGuid, startTimeMs = winStart, endTimeMs = winEnd),
+                )
+                parseSearchNotesPage(raw).getOrThrow()
+            }.getOrNull() ?: continue
+
+            page.items.forEach { collected[it.noteGuid] = it }
+            val totalHint = if (expectedTotal > collected.size) "/$expectedTotal" else ""
+            onProgress(
+                (0.06f + 0.08f * (collected.size.toFloat() / expectedTotal.coerceAtLeast(100))).coerceAtMost(0.14f),
+                "正在分页扫描印象笔记列表（已发现 ${collected.size}$totalHint 篇）…",
+            )
+
+            // 该时间窗口内仍有超过 100 篇，继续二分（最小粒度 1 秒）
+            if ((page.total > page.items.size || page.items.size >= 100) && (winEnd - winStart > 1000L)) {
+                val mid = winStart + (winEnd - winStart) / 2L
+                if (mid > winStart && mid < winEnd) {
+                    stack.addLast(winStart to mid)
+                    stack.addLast((mid + 1L) to winEnd)
+                }
+            }
+        }
+        return collected.values.toList()
+    }
+
     private suspend fun listRemoteNotes(
         token: String,
         notebookGuid: String,
         notebookName: String,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): List<YinxiangNoteItem> {
         val isAll = isAllNotebooksKey(notebookGuid)
         if (isAll) {
-            val raw = postRaw(
-                token,
-                "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
-                buildListNotesPayload(null),
-            )
-            return parseSearchNotesResponse(raw).getOrThrow()
+            return listAllRemoteNotesForScope(token, null, onProgress)
         }
 
         // 指定笔记本：优先按官方规范仅传 notebookGuid + source="skill" + resultSpec
         val scopedResult = runCatching {
-            val raw = postRaw(
-                token,
-                "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
-                buildListNotesPayload(notebookGuid),
-            )
-            parseSearchNotesResponse(raw).getOrThrow()
+            listAllRemoteNotesForScope(token, notebookGuid, onProgress)
         }
         if (scopedResult.isSuccess) {
             return scopedResult.getOrThrow()
@@ -812,12 +931,7 @@ object YinxiangSyncService {
         }
 
         // 若按 notebookGuid 查询出现非鉴权异常，回退拉取全量列表再在客户端按笔记本过滤
-        val rawAll = postRaw(
-            token,
-            "/third/ai-chat-note/grpc-api/search/searchNotesByFilter",
-            buildListNotesPayload(null),
-        )
-        val all = parseSearchNotesResponse(rawAll).getOrThrow()
+        val all = listAllRemoteNotesForScope(token, null, onProgress)
         val cleanNbName = notebookName.removeSuffix(" [默认]").trim()
         return all.filter { item ->
             item.notebookGuid == notebookGuid ||
@@ -825,16 +939,22 @@ object YinxiangSyncService {
         }
     }
 
-    private fun downloadImageBytes(url: String, token: String): ByteArray? {
+    private fun downloadImageBytes(url: String, token: String): Pair<ByteArray, String?>? {
         return runCatching {
-            val reqBuilder = Request.Builder().url(url).get()
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", "Mozilla/5.0 (Android; WantNote)")
+                .get()
             if (url.contains("yinxiang.com", ignoreCase = true) && token.isNotBlank()) {
-                reqBuilder.addHeader("auth", token.trim())
+                val clean = token.trim()
+                reqBuilder.addHeader("auth", clean)
+                reqBuilder.addHeader("Cookie", "auth=$clean")
             }
             http.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
+                val contentType = resp.header("Content-Type")
                 val bytes = resp.body?.bytes() ?: return@use null
-                if (bytes.isEmpty() || bytes.size > 25 * 1024 * 1024) null else bytes
+                if (bytes.isEmpty() || bytes.size > 25 * 1024 * 1024) null else (bytes to contentType)
             }
         }.getOrNull()
     }
@@ -849,13 +969,17 @@ object YinxiangSyncService {
         val arr = detail.optJSONArray("resources")
             ?: detail.optJSONArray("resourceList")
             ?: detail.optJSONArray("attachments")
+            ?: detail.optJSONArray("mediaList")
+            ?: detail.optJSONArray("images")
             ?: data.optJSONArray("resources")
             ?: data.optJSONArray("resourceList")
+            ?: data.optJSONArray("attachments")
             ?: root.optJSONArray("resources")
             ?: return emptyMap<String, String>() to emptyList()
 
         val hashToRef = LinkedHashMap<String, String>()
         val orderedImages = ArrayList<Pair<String, String>>()
+        val shardId = extractShardIdFromToken(token)
 
         for (i in 0 until arr.length()) {
             val res = arr.optJSONObject(i) ?: continue
@@ -868,6 +992,9 @@ object YinxiangSyncService {
             val fileName = attrObj?.optString("fileName")?.trim().orEmpty()
                 .ifBlank { res.optString("fileName").trim() }
                 .ifBlank { res.optString("name").trim() }
+            val guid = res.optString("guid")
+                .ifBlank { res.optString("resourceGuid") }
+                .trim()
 
             val rawHash = dataObj?.optString("bodyHash").orEmpty()
                 .ifBlank { res.optString("bodyHash") }
@@ -877,14 +1004,19 @@ object YinxiangSyncService {
             var normHash = normalizeResourceHash(rawHash)
 
             val rawB64 = dataObj?.optString("body").orEmpty()
+                .ifBlank { if (dataObj == null) res.optString("data") else "" }
                 .ifBlank { res.optString("body") }
                 .ifBlank { res.optString("content") }
                 .ifBlank { res.optString("base64") }
                 .ifBlank { res.optString("dataBase64") }
             val remoteUrl = res.optString("url")
+                .ifBlank { res.optString("resourceUrl") }
                 .ifBlank { res.optString("src") }
                 .ifBlank { res.optString("downloadUrl") }
                 .ifBlank { res.optString("imageUrl") }
+                .ifBlank { res.optString("imgUrl") }
+                .ifBlank { res.optString("cdnUrl") }
+                .ifBlank { res.optString("fileUrl") }
                 .ifBlank { res.optString("webUrl") }
                 .ifBlank { attrObj?.optString("sourceURL").orEmpty() }
                 .trim()
@@ -896,25 +1028,65 @@ object YinxiangSyncService {
             if (decodedBytes != null && decodedBytes.isNotEmpty() && extFromBytes != null) {
                 if (normHash.isBlank()) normHash = md5Hex(decodedBytes)
                 savedRef = saveImageBytes(decodedBytes, extFromBytes)
-            } else if (remoteUrl.startsWith("http://", ignoreCase = true) || remoteUrl.startsWith("https://", ignoreCase = true)) {
-                val downloaded = downloadImageBytes(remoteUrl, token)
-                val extFromDl = guessImageExtension(mime, fileName.ifBlank { remoteUrl.substringBefore('?') }, downloaded)
-                if (downloaded != null && downloaded.isNotEmpty() && extFromDl != null) {
-                    if (normHash.isBlank()) normHash = md5Hex(downloaded)
-                    savedRef = saveImageBytes(downloaded, extFromDl) ?: remoteUrl
-                } else if (extFromDl != null || mime.startsWith("image/", ignoreCase = true)) {
-                    savedRef = remoteUrl
+            } else {
+                val candidateUrls = buildList {
+                    if (remoteUrl.startsWith("http://", ignoreCase = true) || remoteUrl.startsWith("https://", ignoreCase = true)) {
+                        add(remoteUrl)
+                    }
+                    // 0.41.2：若 getNoteDetail 未内联返回 data.body，兜底通过印象笔记 shard 资源地址拉取真实图片
+                    if (guid.isNotBlank() && shardId.isNotBlank()) {
+                        add("$BASE_URL/shard/$shardId/res/$guid")
+                    }
+                }
+                for (u in candidateUrls) {
+                    val dl = downloadImageBytes(u, token)
+                    if (dl != null) {
+                        val (bytes, respMime) = dl
+                        val extFromDl = guessImageExtension(
+                            mime.ifBlank { respMime.orEmpty() },
+                            fileName.ifBlank { u.substringBefore('?') },
+                            bytes,
+                        )
+                        if (extFromDl != null) {
+                            if (normHash.isBlank()) normHash = md5Hex(bytes)
+                            savedRef = saveImageBytes(bytes, extFromDl) ?: u
+                            break
+                        }
+                    }
+                }
+                if (savedRef.isNullOrBlank() && remoteUrl.startsWith("http", ignoreCase = true)) {
+                    val extHint = guessImageExtension(mime, fileName.ifBlank { remoteUrl.substringBefore('?') }, null)
+                    if (extHint != null || mime.startsWith("image/", ignoreCase = true)) {
+                        savedRef = remoteUrl
+                    }
                 }
             }
 
             if (!savedRef.isNullOrBlank()) {
                 if (normHash.isNotBlank()) hashToRef[normHash] = savedRef
-                val guid = res.optString("guid").trim().lowercase()
-                if (guid.isNotBlank()) hashToRef[guid] = savedRef
+                if (guid.isNotBlank()) hashToRef[guid.lowercase()] = savedRef
                 orderedImages += (fileName.ifBlank { "图片" } to savedRef)
             }
         }
         return hashToRef to orderedImages
+    }
+
+    internal fun selectRichestNoteContent(detail: JSONObject): String {
+        val candidates = listOf(
+            detail.optString("enml"),
+            detail.optString("contentEnml"),
+            detail.optString("contentHtml"),
+            detail.optString("htmlContent"),
+            detail.optString("rawContent"),
+            detail.optString("noteContent"),
+            detail.optString("content"),
+            detail.optString("body"),
+            detail.optString("contentText"),
+        ).map { it.trim() }.filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) return ""
+        val markupRegex = Regex("(?i)(?:<|&lt;)(?:en-note|en-media|en-todo|img|div|p|h[1-6]|ul|ol|table|pre|blockquote)\\b")
+        return candidates.firstOrNull { markupRegex.containsMatchIn(it) }
+            ?: candidates.first()
     }
 
     private suspend fun fetchNoteDetailContent(
@@ -962,20 +1134,32 @@ object YinxiangSyncService {
         if (raw.isBlank()) return ""
         val root = JSONObject(raw)
         val data = root.optJSONObject("data") ?: return ""
-        val detail = data.optJSONObject("dataDetail") ?: data
+        val detail = data.optJSONObject("dataDetail")
+            ?: data.optJSONObject("noteDetail")
+            ?: data.optJSONObject("note")
+            ?: data
         val mediaStorage = com.davidzhu.wantnote.data.MediaStorage(context)
         val saveImageBytes: (ByteArray, String) -> String? = { bytes, ext ->
             runCatching { mediaStorage.saveBytes(bytes, ext) }.getOrNull()
         }
+        val downloadAndLocalize: (String) -> String? = { imgUrl ->
+            val dl = downloadImageBytes(imgUrl, token)
+            if (dl != null) {
+                val (bytes, respMime) = dl
+                val ext = guessImageExtension(respMime, imgUrl.substringBefore('?'), bytes)
+                if (ext != null) saveImageBytes(bytes, ext) else null
+            } else {
+                null
+            }
+        }
         val (resourceMap, orderedImages) = extractResourcesFromDetail(root, data, detail, token, saveImageBytes)
-        val rawContent = detail.optString("content")
-            .ifBlank { detail.optString("contentText") }
-            .ifBlank { detail.optString("body") }
+        val rawContent = selectRichestNoteContent(detail)
         return enmlToMarkdown(
             raw = rawContent,
             resourceMap = resourceMap,
             orderedResourceImages = orderedImages,
             saveImageBytes = saveImageBytes,
+            downloadRemoteImage = downloadAndLocalize,
         )
     }
 
@@ -1032,8 +1216,8 @@ object YinxiangSyncService {
 
             // 阶段 A：拉取（印象笔记 → 想记）
             if (rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL) {
-                onProgress(0.10f, "正在拉取印象笔记「${rule.remoteSpaceName.ifBlank { "全部笔记本" }}」列表…")
-                val remoteNotes = listRemoteNotes(cfg.authToken, spaceKey, rule.remoteSpaceName)
+                onProgress(0.06f, "正在拉取印象笔记「${rule.remoteSpaceName.ifBlank { "全部笔记本" }}」列表…")
+                val remoteNotes = listRemoteNotes(cfg.authToken, spaceKey, rule.remoteSpaceName, onProgress)
                 remoteNotes.forEach { n ->
                     remoteCandidates += SyncDeduplicator.RemoteDocCandidate(n.noteGuid, n.title, n.content)
                 }
@@ -1044,14 +1228,17 @@ object YinxiangSyncService {
                     onProgress(ratio, "正在拉取印象笔记 (${idx + 1}/${remoteNotes.size})：${item.title.take(18)}")
 
                     val existing = byRemote[item.noteGuid]
-                    if (existing != null && item.updatedMs > 0L && item.updatedMs <= existing.lastSyncedRemoteUpdatedMs) {
+                    val existingLocalNote = existing?.let { localById[it.localNoteId] }
+                    if (existing != null && existingLocalNote != null && item.updatedMs > 0L && item.updatedMs <= existing.lastSyncedRemoteUpdatedMs) {
                         skipped += 1
                         return@forEachIndexed
                     }
 
-                    val body = item.content.ifBlank {
-                        runCatching { fetchNoteDetailContent(context, cfg.authToken, item.noteGuid) }.getOrDefault("")
-                    }
+                    // 0.41.2：始终优先调用 getNoteDetail 拉取完整富文本与附件图片，仅在详情为空时回退列表摘要
+                    val detailBody = runCatching {
+                        fetchNoteDetailContent(context, cfg.authToken, item.noteGuid)
+                    }.getOrDefault("")
+                    val body = detailBody.ifBlank { item.content }
                     if (item.title.isBlank() && body.isBlank()) {
                         skipped += 1
                         return@forEachIndexed

@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -106,6 +107,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalWindowInfo
 import com.davidzhu.wantnote.transfer.WebClipperHistoryStore
 import com.davidzhu.wantnote.transfer.WebClipperService
+import com.davidzhu.wantnote.sync.EcosystemSyncTaskRecord
+import com.davidzhu.wantnote.sync.EcosystemTaskManager
+import com.davidzhu.wantnote.sync.EcosystemTaskStatus
 import com.davidzhu.wantnote.transfer.WebClipperTaskQueue
 import com.davidzhu.wantnote.ui.components.WantLinearProgressIndicator
 import com.davidzhu.wantnote.ui.settings.BoxManagementScreen
@@ -236,11 +240,17 @@ fun WantNoteApp(
     var creatingNote by remember { mutableStateOf(false) }
     val clipperSettings by ClipperSettingsStore.observe(context).collectAsStateWithLifecycle()
     val clipperQueueState by WebClipperTaskQueue.state.collectAsStateWithLifecycle()
+    val ecosystemTasks by EcosystemTaskManager.observe(context).collectAsStateWithLifecycle()
+    val runningEcosystemTasks = remember(ecosystemTasks) {
+        ecosystemTasks.filter { it.status == EcosystemTaskStatus.RUNNING }
+    }
+    val lastEcosystemNotice by EcosystemTaskManager.lastFinishedNotice.collectAsStateWithLifecycle()
     var plusMenuOpen by remember { mutableStateOf(false) }
     var recorderDialogOpen by remember { mutableStateOf(false) }
     var clipperDialogOpen by remember { mutableStateOf(false) }
     var autoClipPromptUrl by remember { mutableStateOf<String?>(null) }
     var handledClipperResultId by remember { mutableStateOf(0L) }
+    var handledEcosystemNoticeId by remember { mutableStateOf(0L) }
     val historyStore = remember(context) { WebClipperHistoryStore(context) }
     val windowInfo = LocalWindowInfo.current
     var clipboardChangeTick by remember { mutableStateOf(0) }
@@ -293,6 +303,14 @@ fun WantNoteApp(
         if (id > 0L && id != handledClipperResultId && !msg.isNullOrBlank()) {
             handledClipperResultId = id
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(lastEcosystemNotice?.eventId) {
+        val notice = lastEcosystemNotice ?: return@LaunchedEffect
+        if (notice.eventId > 0L && notice.eventId != handledEcosystemNoticeId && notice.message.isNotBlank()) {
+            handledEcosystemNoticeId = notice.eventId
+            Toast.makeText(context, notice.message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -581,6 +599,22 @@ fun WantNoteApp(
             ) {
                 ClipperQueueProgressBanner(state = clipperQueueState)
             }
+            AnimatedVisibility(
+                visible = runningEcosystemTasks.isNotEmpty(),
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+            ) {
+                EcosystemGlobalProgressBanner(
+                    runningTasks = runningEcosystemTasks,
+                    onClick = {
+                        if (currentRoute != "settings/ecosystem") {
+                            nav.navigate("settings/ecosystem") {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                )
+            }
         }
         }
     }
@@ -698,6 +732,74 @@ private fun ClipperQueueProgressBanner(state: ClipperQueueState) {
         } else {
             WantLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
+    }
+}
+
+/**
+ * 0.41.2：生态互联后台任务全局悬浮进度 Toast（参考剪藏进度条样式，跨页面实时悬浮显示）。
+ */
+@Composable
+private fun EcosystemGlobalProgressBanner(
+    runningTasks: List<EcosystemSyncTaskRecord>,
+    onClick: () -> Unit,
+) {
+    val active = runningTasks.firstOrNull() ?: return
+    val pct = (active.progress * 100f).toInt().coerceIn(1, 99)
+    val extraSuffix = if (runningTasks.size > 1) " 等 ${runningTasks.size} 项任务" else ""
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                role = LiquidGlassSurfaceRole.CARD,
+                baseColor = MaterialTheme.colorScheme.surface,
+                elevationOverride = 10.dp,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Sync,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "${active.platformLabel} · ${active.title}$extraSuffix",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$pct%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (active.stageMessage.isNotBlank()) {
+            Text(
+                text = active.stageMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        WantLinearProgressIndicator(
+            progress = { active.progress.coerceIn(0.04f, 0.99f) },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
