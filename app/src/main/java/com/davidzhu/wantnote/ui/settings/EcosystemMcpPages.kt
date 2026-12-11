@@ -613,7 +613,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
-                        leadingIcon = Icons.Outlined.History,
+                        leadingColorIcon = SettingsIcons.EcoHistory,
                         onClick = { page = EcosystemPage.HISTORY },
                     )
                 }
@@ -717,7 +717,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
-                        leadingIcon = Icons.Outlined.SwapHoriz,
+                        leadingColorIcon = SettingsIcons.EcoBridge,
                         configured = bridgeCfg.rules.isNotEmpty(),
                         onClick = { page = EcosystemPage.BRIDGE },
                     )
@@ -1161,51 +1161,25 @@ private fun EcosystemMenuRow(
     titleStyle: androidx.compose.ui.text.TextStyle,
     descSizeSp: androidx.compose.ui.unit.TextUnit,
     @DrawableRes logoRes: Int? = null,
-    leadingIcon: ImageVector? = null,
+    leadingColorIcon: SettingsIconSpec? = null,
     configured: Boolean = false,
     dragHandleModifier: Modifier? = null,
     onClick: () -> Unit,
 ) {
     WantListItem(
-        leadingContent = if (logoRes != null || leadingIcon != null) {
+        leadingContent = if (logoRes != null || leadingColorIcon != null) {
             {
                 if (logoRes != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White)
-                            .border(
-                                0.5.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                                RoundedCornerShape(8.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = painterResource(id = logoRes),
-                            contentDescription = title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(8.dp)),
-                        )
-                    }
-                } else if (leadingIcon != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = leadingIcon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    SettingsLogoIcon(
+                        logoRes = logoRes,
+                        contentDescription = title,
+                        size = 30.dp,
+                    )
+                } else if (leadingColorIcon != null) {
+                    SettingsColorIcon(
+                        spec = leadingColorIcon,
+                        size = 30.dp,
+                    )
                 }
             }
         } else {

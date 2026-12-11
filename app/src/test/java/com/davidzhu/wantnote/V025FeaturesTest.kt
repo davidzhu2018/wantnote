@@ -1990,4 +1990,23 @@ class V025FeaturesTest {
         )
         assertEquals(listOf("LINKO", "DINOX", "YUQUE", "EDGEEVER"), merged)
     }
+
+    @Test
+    fun v0442_settingsColorIconsCoverAllEntriesAndSections() {
+        val entries = com.davidzhu.wantnote.ui.settings.SettingsEntries
+        assertTrue(entries.size >= 14)
+        entries.forEach { entry ->
+            val spec = com.davidzhu.wantnote.ui.settings.SettingsIcons.forRoute(entry.route)
+            assertTrue("Missing dedicated icon for ${entry.route}", spec != com.davidzhu.wantnote.ui.settings.SettingsIcons.DefaultSetting)
+        }
+        assertEquals("theme", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("主题"))
+        assertEquals("daynight", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("日夜"))
+        assertEquals("storage", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("数据存储"))
+        assertEquals("font", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("界面字体"))
+        assertEquals("fontsize", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("字体大小"))
+        assertEquals("toolbar", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("工具栏排序"))
+        assertEquals("webdav", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("WebDAV"))
+        assertEquals("ocr", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("选择 OCR 方案"))
+        assertEquals("stt", com.davidzhu.wantnote.ui.settings.SettingsIcons.resolveSectionIconKey("转录服务提供商"))
+    }
 }

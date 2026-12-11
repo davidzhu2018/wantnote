@@ -145,6 +145,7 @@ fun AboutScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                SettingsColorIcon(spec = SettingsIcons.AutoUpdate, size = 30.dp)
                 WantCheckbox(
                     checked = settings.autoCheckUpdate,
                     onCheckedChange = { checked ->

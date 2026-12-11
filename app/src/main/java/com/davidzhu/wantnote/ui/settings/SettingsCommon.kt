@@ -27,8 +27,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun SectionTitle(text: String) {
-    WantSectionTitle(text = text)
+fun SectionTitle(text: String, icon: SettingsIconSpec? = null) {
+    Row(
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsColorIcon(
+            spec = icon ?: SettingsIcons.forSectionTitle(text),
+            size = 22.dp,
+        )
+        WantSectionTitle(text = text)
+    }
 }
 
 @Composable
@@ -72,11 +81,17 @@ fun UiStyleDropdownRow(
         modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
     ) {
-        top.yukonga.miuix.kmp.basic.Text(
-            text = "UI 风格",
-            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
-            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsColorIcon(spec = SettingsIcons.UiStyleIcon, size = 22.dp)
+            top.yukonga.miuix.kmp.basic.Text(
+                text = "UI 风格",
+                style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         androidx.compose.foundation.layout.Box {
             com.davidzhu.wantnote.ui.components.WantTextButton(
                 onClick = { expanded = !expanded },

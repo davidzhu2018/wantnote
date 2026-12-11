@@ -134,6 +134,12 @@ fun SettingsScreen(onOpen: (String) -> Unit) {
                     ) {
                         group.entries.forEachIndexed { idx, entry ->
                             WantListItem(
+                                leadingContent = {
+                                    SettingsColorIcon(
+                                        spec = SettingsIcons.forRoute(entry.route),
+                                        size = 32.dp,
+                                    )
+                                },
                                 headlineContent = {
                                     Text(
                                         text = entry.title,

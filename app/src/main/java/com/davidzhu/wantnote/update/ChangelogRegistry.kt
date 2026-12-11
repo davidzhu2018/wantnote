@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.44.2",
+            date = "2026-12-11",
+            items = listOf(
+                "设置页全面视觉升级：为一级设置页全部 14 项入口及所有二级、三级子设置项（AI 设置与 8 项 AI 能力开关、导入导出、剪藏管理 7 项开关、附件压缩开关、生态互联历史与桥接、关于自动更新及全部子页分组标题）配上语义匹配的全彩渐变圆角图标与官方平台彩色 Logo，并自动适配浅色/深色主题与不同 UI 风格圆角",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.44.1",
             date = "2026-12-11",
             items = listOf(

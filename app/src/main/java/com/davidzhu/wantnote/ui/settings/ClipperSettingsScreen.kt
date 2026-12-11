@@ -52,6 +52,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
             ClipperSectionCard(title = "剪藏总开关") {
                 ClipperSwitchRow(
                     title = "开启网页剪藏",
+                    icon = SettingsIcons.ClipperMaster,
                     subtitle = "关闭后将禁止剪藏，隐藏长按加号菜单与桌面快捷方式中的剪藏入口，下方设置项同步置灰",
                     checked = settings.enabled,
                     enabled = true,
@@ -68,6 +69,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
             ) {
                 ClipperSwitchRow(
                     title = "自动监听剪贴板链接",
+                    icon = SettingsIcons.ClipperClipboard,
                     subtitle = "进入应用时自动检测剪贴板中支持剪藏的链接并弹窗提示；点击取消或已剪藏过的链接不再重复提示",
                     checked = settings.autoWatchClipboard,
                     enabled = masterOn,
@@ -84,6 +86,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
             ) {
                 ClipperSwitchRow(
                     title = "剪藏图片",
+                    icon = SettingsIcons.ClipperImage,
                     subtitle = "保存网页与多图图集中的图片（默认开启）",
                     checked = settings.clipImages,
                     enabled = masterOn,
@@ -94,6 +97,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
                 ClipperSwitchRow(
                     title = "剪藏视频",
+                    icon = SettingsIcons.ClipperVideo,
                     subtitle = "保存网页内嵌视频与短视频文件（默认开启）",
                     checked = settings.clipVideos,
                     enabled = masterOn,
@@ -104,6 +108,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
                 ClipperSwitchRow(
                     title = "剪藏音频",
+                    icon = SettingsIcons.ClipperAudio,
                     subtitle = "保存播客音频、微信语音等音频文件（默认开启）",
                     checked = settings.clipAudios,
                     enabled = masterOn,
@@ -120,6 +125,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
             ) {
                 ClipperSwitchRow(
                     title = "音频自动转录",
+                    icon = SettingsIcons.ClipperTranscribeAudio,
                     subtitle = "剪藏到音频后自动调用语音转录服务，并将文本追加到笔记正文",
                     checked = settings.autoTranscribeAudio,
                     enabled = masterOn,
@@ -130,6 +136,7 @@ fun ClipperSettingsScreen(onBack: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
                 ClipperSwitchRow(
                     title = "视频自动转录",
+                    icon = SettingsIcons.ClipperTranscribeVideo,
                     subtitle = "剪藏到视频后自动提取音轨并转录，将文本追加到笔记正文",
                     checked = settings.autoTranscribeVideo,
                     enabled = masterOn,
@@ -179,6 +186,7 @@ private fun ClipperSectionCard(
 private fun ClipperSwitchRow(
     title: String,
     subtitle: String,
+    icon: SettingsIconSpec,
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -188,9 +196,10 @@ private fun ClipperSwitchRow(
             .fillMaxWidth()
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        SettingsColorIcon(spec = icon, size = 30.dp)
+        Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.titleSmall)
             Text(
                 text = subtitle,

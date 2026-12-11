@@ -277,9 +277,10 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    SettingsColorIcon(spec = SettingsIcons.CompressImage, size = 30.dp)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("图片压缩", style = MaterialTheme.typography.titleMedium)
                         Text("开启后，从相册插入的图片会缩小并转成 JPEG。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -294,9 +295,10 @@ fun AttachmentSettingsScreen(onBack: () -> Unit) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    SettingsColorIcon(spec = SettingsIcons.CompressVideo, size = 30.dp)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("视频压缩", style = MaterialTheme.typography.titleMedium)
                         Text("开关会保存在本机。本包导入视频时仍按原文件保存（完整转码未接入）。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

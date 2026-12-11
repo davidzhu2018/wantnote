@@ -139,6 +139,34 @@ private fun ImportHubTab(snackbar: SnackbarHostState) {
             ) {
                 entries.forEachIndexed { idx, (m, title, subtitle) ->
                     WantListItem(
+                        leadingContent = {
+                            when (m) {
+                                ImportSourceMode.GENERAL -> SettingsColorIcon(
+                                    spec = SettingsIcons.GeneralImport,
+                                    size = 32.dp,
+                                )
+                                ImportSourceMode.FLOMO_ZIP -> SettingsLogoIcon(
+                                    logoRes = com.davidzhu.wantnote.R.drawable.eco_logo_flomo,
+                                    contentDescription = title,
+                                    size = 32.dp,
+                                )
+                                ImportSourceMode.DEDAO_ZIP -> SettingsLogoIcon(
+                                    logoRes = com.davidzhu.wantnote.R.drawable.eco_logo_get_note,
+                                    contentDescription = title,
+                                    size = 32.dp,
+                                )
+                                ImportSourceMode.MIAOJIDUO_ZIP -> SettingsLogoIcon(
+                                    logoRes = com.davidzhu.wantnote.R.drawable.eco_logo_catnote,
+                                    contentDescription = title,
+                                    size = 32.dp,
+                                )
+                                ImportSourceMode.SEEDS_ZIP -> SettingsLogoIcon(
+                                    logoRes = com.davidzhu.wantnote.R.drawable.eco_logo_seeds,
+                                    contentDescription = title,
+                                    size = 32.dp,
+                                )
+                            }
+                        },
                         headlineContent = {
                             Text(
                                 text = title,

@@ -167,6 +167,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                 ) {
                     AiMenuRow(
                         title = "AI提供商配置",
+                        icon = SettingsIcons.AiProviders,
                         subtitle = if (providers.isEmpty()) {
                             "尚未添加提供商，点击查看或新增"
                         } else {
@@ -179,6 +180,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     AiMenuRow(
                         title = "AI模型选择",
+                        icon = SettingsIcons.AiModels,
                         subtitle = "提炼：$summaryModelLabel · 标题/标签：$titleTagModelLabel",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
@@ -187,6 +189,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     AiMenuRow(
                         title = "AI能力选择",
+                        icon = SettingsIcons.AiCapabilities,
                         subtitle = "已开启 $enabledCapabilityCount/5 项 AI 能力（标题、标签、卡片盒、提炼、洞察）",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
@@ -195,6 +198,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                     AiMenuRow(
                         title = "语音转录提供商配置",
+                        icon = SettingsIcons.SpeechToText,
                         subtitle = sttConfig.summaryLabel(),
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
@@ -204,6 +208,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     val ocrCfg by com.davidzhu.wantnote.ai.OcrSettingsStore.observe(context).collectAsStateWithLifecycle()
                     AiMenuRow(
                         title = "OCR方案设置",
+                        icon = SettingsIcons.Ocr,
                         subtitle = "${ocrCfg.provider.label} · ${ocrCfg.resolvedModel()}${if (ocrCfg.isConfigured()) "" else "（未填 Key）"}",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
@@ -214,6 +219,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     val imgVerifiedCount = imgGenCfg.verifiedProviders().size
                     AiMenuRow(
                         title = "图像生成模型设置",
+                        icon = SettingsIcons.ImageGen,
                         subtitle = "${imgGenCfg.activeProvider.shortLabel} · ${imgGenCfg.resolvedModel()}${if (imgVerifiedCount > 0) "（已验证 $imgVerifiedCount 个厂商）" else "（未通过连通性测试）"}",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
@@ -489,6 +495,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI生成标题",
+                        icon = SettingsIcons.CapTitle,
                         subtitle = "保存笔记、编辑器 AI 按钮或长按菜单自动生成标题",
                         checked = settings.aiEnableTitle,
                         titleStyle = titleStyle,
@@ -499,6 +506,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI生成标签",
+                        icon = SettingsIcons.CapTag,
                         subtitle = "保存笔记、编辑器 AI 按钮或长按菜单自动生成标签",
                         checked = settings.aiEnableTag,
                         titleStyle = titleStyle,
@@ -509,6 +517,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI分配卡片盒",
+                        icon = SettingsIcons.CapBox,
                         subtitle = "保存笔记、编辑器 AI 按钮或长按菜单自动归入已有卡片盒",
                         checked = settings.aiEnableBox,
                         titleStyle = titleStyle,
@@ -519,6 +528,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI提炼",
+                        icon = SettingsIcons.CapSummary,
                         subtitle = "在洞察 → 总结中用 AI 提炼指定范围的笔记要点",
                         checked = settings.aiEnableSummary,
                         titleStyle = titleStyle,
@@ -529,6 +539,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI洞察",
+                        icon = SettingsIcons.CapInsight,
                         subtitle = "在洞察 → 总结中跨笔记发掘关联主题、趋势与行动建议",
                         checked = settings.aiEnableInsight,
                         titleStyle = titleStyle,
@@ -539,6 +550,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "语音转录",
+                        icon = SettingsIcons.CapAudio,
                         subtitle = "笔记详情页音频附件转文字及网页剪藏自动转录",
                         checked = settings.aiEnableSpeechToText,
                         titleStyle = titleStyle,
@@ -549,6 +561,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "OCR识别",
+                        icon = SettingsIcons.CapOcr,
                         subtitle = "编辑器工具栏 OCR 识别与全屏图片文字识别",
                         checked = settings.aiEnableOcr,
                         titleStyle = titleStyle,
@@ -559,6 +572,7 @@ fun AiSettingsScreen(onBack: () -> Unit) {
                     )
                     CapabilityToggleRow(
                         title = "AI生图",
+                        icon = SettingsIcons.CapImage,
                         subtitle = "卡片长按 AI 生成插图、编辑器工具栏及多选 AI 生图",
                         checked = settings.aiEnableImageGen,
                         titleStyle = titleStyle,
@@ -578,11 +592,15 @@ fun AiSettingsScreen(onBack: () -> Unit) {
 private fun AiMenuRow(
     title: String,
     subtitle: String,
+    icon: SettingsIconSpec,
     titleStyle: androidx.compose.ui.text.TextStyle,
     descSizeSp: androidx.compose.ui.unit.TextUnit,
     onClick: () -> Unit,
 ) {
     WantListItem(
+        leadingContent = {
+            SettingsColorIcon(spec = icon, size = 32.dp)
+        },
         headlineContent = {
             Text(
                 text = title,
@@ -613,6 +631,7 @@ private fun AiMenuRow(
 private fun CapabilityToggleRow(
     title: String,
     subtitle: String,
+    icon: SettingsIconSpec,
     checked: Boolean,
     titleStyle: androidx.compose.ui.text.TextStyle,
     descSizeSp: androidx.compose.ui.unit.TextUnit,
@@ -629,6 +648,7 @@ private fun CapabilityToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        SettingsColorIcon(spec = icon, size = 30.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
