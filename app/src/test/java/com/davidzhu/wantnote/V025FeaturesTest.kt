@@ -1846,4 +1846,25 @@ class V025FeaturesTest {
             blocks.getJSONObject(7).getJSONObject("data").getJSONObject("external").getString("url"),
         )
     }
+
+    @Test
+    fun v0438_flowUsBlocksIncludeObjectAndFullAnnotations() {
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(
+            "## 标题\n包含 **重点** 的段落\n![](https://img.example.com/pic.png)",
+        )
+        assertEquals(3, blocks.length())
+        for (i in 0 until blocks.length()) {
+            assertEquals("block", blocks.getJSONObject(i).getString("object"))
+            assertTrue(blocks.getJSONObject(i).has("data"))
+        }
+        val rt = blocks.getJSONObject(1).getJSONObject("data").getJSONArray("rich_text")
+        val boldItem = rt.getJSONObject(1)
+        val ann = boldItem.getJSONObject("annotations")
+        assertTrue(ann.getBoolean("bold"))
+        assertFalse(ann.getBoolean("italic"))
+        assertFalse(ann.getBoolean("strikethrough"))
+        assertFalse(ann.getBoolean("underline"))
+        assertFalse(ann.getBoolean("code"))
+        assertEquals("default", ann.getString("color"))
+    }
 }

@@ -1132,7 +1132,7 @@ object FlowUsSyncService {
             topBlockKey?.let { findSubObjectSchema(propSchemas?.optJSONObject(it)?.optJSONObject("items")) }
         }
         val itemProps = itemSchema?.optJSONObject("properties")
-        val includeObject = itemProps?.has("object") == true
+        var includeObject = itemProps == null || itemProps.has("object")
         var useDataKey = forceUseDataKey ?: (itemProps == null || itemProps.has("data") || !itemProps.has("paragraph"))
 
         val baseArgs = buildWriteArguments(
@@ -1246,12 +1246,21 @@ object FlowUsSyncService {
                     if (useDataKey) put("data", JSONObject().put("rich_text", rtCopy)) else put("paragraph", JSONObject().put("rich_text", rtCopy))
                 }
             }
-            // 最终兜底：纯文本段落（不含 annotations / link）
+            // 尝试保留原块类型但翻转 object 字段（兼容 strict schema 要求或禁止 object:"block"）
+            val flippedObj = JSONObject(block.toString()).apply {
+                if (has("object")) remove("object") else put("object", "block")
+            }
+            out += flippedObj
+            // 最终兜底：纯文本段落（不含 annotations / link，同时覆盖带/不带 object 字段）
             val plain = extractBlockPlainText(block).trim()
             if (plain.isNotBlank()) {
                 val plainRt = buildPlainRichTextArray(plain)
                 out += JSONObject().put("type", "paragraph").apply {
                     if (includeObject) put("object", "block")
+                    if (useDataKey) put("data", JSONObject().put("rich_text", plainRt)) else put("paragraph", JSONObject().put("rich_text", plainRt))
+                }
+                out += JSONObject().put("type", "paragraph").apply {
+                    if (!includeObject) put("object", "block")
                     if (useDataKey) put("data", JSONObject().put("rich_text", plainRt)) else put("paragraph", JSONObject().put("rich_text", plainRt))
                 }
             }
@@ -1288,16 +1297,49 @@ object FlowUsSyncService {
             }
         }
 
-        val allBlocksArr = markdownToFlowUsBlocks(
-            markdown = markdown,
-            itemSchema = itemSchema,
-            forceUseDataKey = useDataKey,
-            forceIncludeObject = includeObject,
-        )
-        val allBlocks = List(allBlocksArr.length()) { allBlocksArr.getJSONObject(it) }
+        // 0.43.8：先尝试整批写入；若首个批次整体被拒，自动探测 (includeObject, useDataKey) 组合，
+        // 避免 schema 未声明 object/data 时因块壳不匹配而误判，仍保留全部富文本与图片块再走二分隔离。
+        fun buildAllBlocks(incObj: Boolean, dataKey: Boolean): List<JSONObject> {
+            val arr = markdownToFlowUsBlocks(
+                markdown = markdown,
+                itemSchema = itemSchema,
+                forceUseDataKey = dataKey,
+                forceIncludeObject = incObj,
+            )
+            return List(arr.length()) { arr.getJSONObject(it) }
+        }
+
+        var allBlocks = buildAllBlocks(includeObject, useDataKey)
         if (allBlocks.isEmpty()) return useDataKey
 
-        for (batch in allBlocks.chunked(25)) {
+        val batches = allBlocks.chunked(25)
+        val firstBatch = batches.first()
+        var firstWritten = false
+        try {
+            callTool(session, appendTool.name, buildBatchArgs(firstBatch))
+            firstWritten = true
+        } catch (_: Throwable) {
+            val probeModes = listOf(
+                (!includeObject) to useDataKey,
+                includeObject to (!useDataKey),
+                (!includeObject) to (!useDataKey),
+            )
+            for ((probeInc, probeData) in probeModes) {
+                val probeAll = buildAllBlocks(probeInc, probeData)
+                val probeFirst = probeAll.take(25)
+                if (runCatching { callTool(session, appendTool.name, buildBatchArgs(probeFirst)) }.isSuccess) {
+                    includeObject = probeInc
+                    useDataKey = probeData
+                    allBlocks = probeAll
+                    firstWritten = true
+                    break
+                }
+            }
+        }
+
+        val finalBatches = allBlocks.chunked(25)
+        finalBatches.forEachIndexed { idx, batch ->
+            if (idx == 0 && firstWritten) return@forEachIndexed
             sendBatchResiliently(batch)
         }
         return useDataKey
@@ -1503,11 +1545,12 @@ object FlowUsSyncService {
                     .put("text", textObj)
                 if (bold || italic || strikethrough || code || !color.isNullOrBlank()) {
                     val ann = JSONObject()
-                    if (bold) ann.put("bold", true)
-                    if (italic) ann.put("italic", true)
-                    if (strikethrough) ann.put("strikethrough", true)
-                    if (code) ann.put("code", true)
-                    if (!color.isNullOrBlank()) ann.put("color", color)
+                        .put("bold", bold)
+                        .put("italic", italic)
+                        .put("strikethrough", strikethrough)
+                        .put("underline", false)
+                        .put("code", code)
+                        .put("color", color ?: "default")
                     item.put("annotations", ann)
                 }
                 arr.put(item)
@@ -1878,7 +1921,7 @@ object FlowUsSyncService {
         useDirectImageUrl: Boolean = false,
     ): JSONArray {
         val itemProps = itemSchema?.optJSONObject("properties")
-        val includeObjectField = forceIncludeObject ?: (itemProps?.has("object") == true)
+        val includeObjectField = forceIncludeObject ?: (itemProps == null || itemProps.has("object"))
         val useDataKey = forceUseDataKey ?: (itemProps == null || itemProps.has("data") || !itemProps.has("paragraph"))
         val arr = JSONArray()
         val lines = markdown.replace("\r\n", "\n").split("\n")

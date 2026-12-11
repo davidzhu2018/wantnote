@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.8",
+            date = "2026-12-11",
+            items = listOf(
+                "修复发送到 FlowUs 写入正文报 validation_error：默认按 FlowUs Blocks API 规范在每个块携带 object=\"block\" 与完整 6 字段 annotations（bold/italic/strikethrough/underline/code/color），并在首批写入失败时自动探测 object 与 data 块壳组合，确保全部标题、列表、富文本格式与图片块正常渲染且不再触发 Schema 校验失败",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.7",
             date = "2026-12-11",
             items = listOf(
