@@ -1791,4 +1791,59 @@ class V025FeaturesTest {
         assertEquals("image", blocks.getJSONObject(4).getString("type"))
         assertEquals("https://img.example.com/c.webp", blocks.getJSONObject(4).getJSONObject("data").getJSONObject("external").getString("url"))
     }
+
+    @Test
+    fun v0437_flowUsRichTextAndFullBlockFormatting() {
+        // 1. 行内富文本解析：加粗、斜体、行内代码、删除线、超链接
+        val rt = com.davidzhu.wantnote.sync.FlowUsSyncService.buildRichTextArray(
+            "普通 **加粗** *斜体* `code` ~~删除~~ [官网](https://flowus.cn)",
+        )
+        assertTrue(rt.length() >= 6)
+        var foundBold = false
+        var foundItalic = false
+        var foundCode = false
+        var foundStrike = false
+        var foundLink = false
+        for (i in 0 until rt.length()) {
+            val item = rt.getJSONObject(i)
+            val txt = item.getJSONObject("text")
+            val content = txt.getString("content")
+            val ann = item.optJSONObject("annotations")
+            if (content == "加粗" && ann?.optBoolean("bold") == true) foundBold = true
+            if (content == "斜体" && ann?.optBoolean("italic") == true) foundItalic = true
+            if (content == "code" && ann?.optBoolean("code") == true) foundCode = true
+            if (content == "删除" && ann?.optBoolean("strikethrough") == true) foundStrike = true
+            if (content == "官网" && txt.optJSONObject("link")?.optString("url") == "https://flowus.cn") foundLink = true
+        }
+        assertTrue(foundBold)
+        assertTrue(foundItalic)
+        assertTrue(foundCode)
+        assertTrue(foundStrike)
+        assertTrue(foundLink)
+
+        // 2. 完整块级解析：标题、有序列表、无序列表、待办、引用、围栏代码块、分隔线、带链接图片
+        val fullMd = """
+            ## 二级标题
+            1. 第一项 **重点**
+            - 无序项
+            - [x] 已完成任务
+            > 引用一段话
+            ```kotlin
+            println("hello")
+            ```
+            ---
+            [![封面](https://img.example.com/cover.png)](https://example.com)
+        """.trimIndent()
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(fullMd)
+        val types = List(blocks.length()) { blocks.getJSONObject(it).getString("type") }
+        assertEquals(
+            listOf("heading_2", "numbered_list_item", "bulleted_list_item", "to_do", "quote", "code", "divider", "image"),
+            types,
+        )
+        assertEquals("kotlin", blocks.getJSONObject(5).getJSONObject("data").getString("language"))
+        assertEquals(
+            "https://img.example.com/cover.png",
+            blocks.getJSONObject(7).getJSONObject("data").getJSONObject("external").getString("url"),
+        )
+    }
 }

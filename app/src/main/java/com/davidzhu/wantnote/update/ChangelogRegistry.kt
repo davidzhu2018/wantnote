@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.7",
+            date = "2026-12-11",
+            items = listOf(
+                "彻底修复发送到 FlowUs 时各类 Markdown 格式与图片未渲染的问题：新增行内富文本解析（加粗、斜体、删除线、行内代码、高亮、超链接）与完整块级转换（多级标题、无序/有序列表、待办、引用、围栏代码块、分隔线及各类图片语法），并改用二分隔离单块容错写入，彻底避免因单个块校验失败导致整批正文被降级为纯文本段落；图片块支持 external / url / embed / bookmark 多级自动适配",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.6",
             date = "2026-12-11",
             items = listOf(
