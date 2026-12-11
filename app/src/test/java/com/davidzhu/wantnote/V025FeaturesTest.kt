@@ -1783,13 +1783,13 @@ class V025FeaturesTest {
         val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(mdWithImages)
         assertEquals(5, blocks.length())
         assertEquals("paragraph", blocks.getJSONObject(0).getString("type"))
-        assertEquals("image", blocks.getJSONObject(1).getString("type"))
-        assertEquals("https://img.example.com/a.png", blocks.getJSONObject(1).getJSONObject("data").getJSONObject("external").getString("url"))
+        assertEquals("embed", blocks.getJSONObject(1).getString("type"))
+        assertEquals("https://img.example.com/a.png", blocks.getJSONObject(1).getJSONObject("data").getString("url"))
         assertEquals("paragraph", blocks.getJSONObject(2).getString("type"))
-        assertEquals("image", blocks.getJSONObject(3).getString("type"))
-        assertEquals("https://img.example.com/b.jpg", blocks.getJSONObject(3).getJSONObject("data").getJSONObject("external").getString("url"))
-        assertEquals("image", blocks.getJSONObject(4).getString("type"))
-        assertEquals("https://img.example.com/c.webp", blocks.getJSONObject(4).getJSONObject("data").getJSONObject("external").getString("url"))
+        assertEquals("embed", blocks.getJSONObject(3).getString("type"))
+        assertEquals("https://img.example.com/b.jpg", blocks.getJSONObject(3).getJSONObject("data").getString("url"))
+        assertEquals("embed", blocks.getJSONObject(4).getString("type"))
+        assertEquals("https://img.example.com/c.webp", blocks.getJSONObject(4).getJSONObject("data").getString("url"))
     }
 
     @Test
@@ -1837,13 +1837,13 @@ class V025FeaturesTest {
         val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(fullMd)
         val types = List(blocks.length()) { blocks.getJSONObject(it).getString("type") }
         assertEquals(
-            listOf("heading_2", "numbered_list_item", "bulleted_list_item", "to_do", "quote", "code", "divider", "image"),
+            listOf("heading_2", "numbered_list_item", "bulleted_list_item", "to_do", "quote", "code", "divider", "embed"),
             types,
         )
         assertEquals("kotlin", blocks.getJSONObject(5).getJSONObject("data").getString("language"))
         assertEquals(
             "https://img.example.com/cover.png",
-            blocks.getJSONObject(7).getJSONObject("data").getJSONObject("external").getString("url"),
+            blocks.getJSONObject(7).getJSONObject("data").getString("url"),
         )
     }
 
@@ -1938,5 +1938,25 @@ class V025FeaturesTest {
         assertFalse(b0.has("object"))
         assertEquals("default", b0.getJSONObject("data").getString("text_color"))
         assertEquals("default", b0.getJSONObject("data").getString("background_color"))
+    }
+
+    @Test
+    fun v0440_flowUsEmbedImageAndRoundTrip() {
+        val md = "说明段落\n![示例](https://cdn.example.com/photo.png)"
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(
+            md,
+            forceUseDataKey = true,
+            forceIncludeObject = false,
+        )
+        assertEquals(2, blocks.length())
+        val imgBlock = blocks.getJSONObject(1)
+        assertEquals("embed", imgBlock.getString("type"))
+        assertEquals("https://cdn.example.com/photo.png", imgBlock.getJSONObject("data").getString("url"))
+
+        val roundTrip = com.davidzhu.wantnote.sync.FlowUsSyncService.blocksPayloadToMarkdown(
+            org.json.JSONObject().put("results", blocks),
+        )
+        assertTrue(roundTrip.contains("说明段落"))
+        assertTrue(roundTrip.contains("![](https://cdn.example.com/photo.png)"))
     }
 }

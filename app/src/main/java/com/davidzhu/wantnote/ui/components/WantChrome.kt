@@ -96,7 +96,7 @@ import java.util.Calendar
  */
 
 /** 弹窗按钮是否撑满一行（由 [WantAlertDialog] 提供）。 */
-private val LocalFillDialogButtons = staticCompositionLocalOf { false }
+internal val LocalFillDialogButtons = staticCompositionLocalOf { false }
 
 /** Miuix 版 Scaffold：负责状态栏 / 导航栏 inset、Snackbar 与 overlay 弹层宿主。 */
 @Composable

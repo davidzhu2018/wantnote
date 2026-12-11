@@ -818,12 +818,18 @@ private fun DeleteTaskOverlayHost() {
     val context = LocalContext.current
     val deleteTaskState by NoteDeleteTaskManager.state.collectAsStateWithLifecycle()
     var handledDeleteResultId by remember { mutableStateOf(0L) }
+    var activeToast by remember { mutableStateOf<Toast?>(null) }
     LaunchedEffect(deleteTaskState.lastResultId) {
         val id = deleteTaskState.lastResultId
         val msg = deleteTaskState.lastResultMessage
         if (id > 0L && id != handledDeleteResultId && !msg.isNullOrBlank()) {
             handledDeleteResultId = id
-            runCatching { Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show() }
+            runCatching {
+                activeToast?.cancel()
+                val toast = Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT)
+                activeToast = toast
+                toast.show()
+            }
         }
     }
     if (deleteTaskState.isRunning && deleteTaskState.showBanner) {

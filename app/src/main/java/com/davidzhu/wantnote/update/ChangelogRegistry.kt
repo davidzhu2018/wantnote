@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.44.0",
+            date = "2026-12-11",
+            items = listOf(
+                "修复发送到 FlowUs 时外链图片显示「该类型块暂不支持Image」的问题：改用 FlowUs 官方块规范支持的内嵌块（type=embed）渲染公网图床图片，并在拉取同步时完整还原为 Markdown 图片语法，同时保留书签/超链接兜底",
+                "彻底修复主页删除一条笔记后马上删除另一条发生闪退的问题：将主页笔记操作菜单与单条/批量删除确认重构为纯同窗口 Compose 浮层（消除连续删除时高频创建销毁独立 Dialog Window 与列表重组竞态），并增加删除乐观隐藏与 Toast 队列合并防冲突",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.9",
             date = "2026-12-11",
             items = listOf(

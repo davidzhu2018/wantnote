@@ -881,6 +881,13 @@ object FlowUsSyncService {
                         ?: data.optString("url")
                     if (!url.isNullOrBlank()) lines += "![](${url.trim()})"
                 }
+                "embed" -> {
+                    val url = data.optString("url").trim()
+                    if (url.isNotBlank()) {
+                        if (flowUsBareImageUrlRegex.matches(url)) lines += "![]($url)"
+                        else lines += "[$url]($url)"
+                    }
+                }
                 "bookmark" -> {
                     val url = data.optString("url").trim()
                     if (url.isNotBlank()) lines += "[$url]($url)"
@@ -1228,7 +1235,10 @@ object FlowUsSyncService {
         }
 
         fun extractImageUrlFromBlock(block: JSONObject): String {
-            val dataObj = block.optJSONObject("data") ?: block.optJSONObject("image") ?: return ""
+            val dataObj = block.optJSONObject("data")
+                ?: block.optJSONObject("embed")
+                ?: block.optJSONObject("image")
+                ?: return ""
             return dataObj.optJSONObject("external")?.optString("url").orEmpty()
                 .ifBlank { dataObj.optString("url") }
                 .trim()
@@ -1248,29 +1258,18 @@ object FlowUsSyncService {
         fun buildSingleBlockFallbacks(block: JSONObject): List<JSONObject> {
             val type = block.optString("type")
             val out = mutableListOf<JSONObject>()
-            if (type == "image") {
+            if (type == "embed" || type == "image") {
                 val url = extractImageUrlFromBlock(block)
                 if (url.isNotBlank()) {
-                    // 1. data.url 直链格式
-                    out += buildFlowUsImageBlock(url, includeObject, useDataKey, useDirectImageUrl = true)
-                    // 2. data.external.url（不带内层 type 字段）
-                    val extOnly = JSONObject().put("external", JSONObject().put("url", url))
-                    out += JSONObject().put("type", "image").apply {
-                        if (includeObject) put("object", "block")
-                        if (useDataKey) put("data", extOnly) else put("image", extOnly)
-                    }
-                    // 3. 切换 data <-> image 键
-                    out += buildFlowUsImageBlock(url, includeObject, !useDataKey, useDirectImageUrl = false)
-                    // 4. FlowUs embed / bookmark 卡片
-                    out += JSONObject().put("type", "embed").apply {
-                        if (includeObject) put("object", "block")
-                        if (useDataKey) put("data", JSONObject().put("url", url)) else put("embed", JSONObject().put("url", url))
-                    }
+                    // 1. 切换 data <-> embed 键或翻转 object 字段
+                    out += buildFlowUsImageBlock(url, includeObject, !useDataKey)
+                    out += buildFlowUsImageBlock(url, !includeObject, useDataKey)
+                    // 2. FlowUs bookmark 卡片
                     out += JSONObject().put("type", "bookmark").apply {
                         if (includeObject) put("object", "block")
                         if (useDataKey) put("data", JSONObject().put("url", url)) else put("bookmark", JSONObject().put("url", url))
                     }
-                    // 5. 最终兜底：可点击的图片超链接段落
+                    // 3. 最终兜底：可点击的图片超链接段落
                     val linkRt = JSONArray().put(
                         JSONObject()
                             .put("type", "text")
@@ -1433,7 +1432,7 @@ object FlowUsSyncService {
             .url(url)
             .header("Authorization", "Bearer ${apiToken.trim()}")
             .header("Accept", JSON_MIME)
-            .header("User-Agent", "WantNote-Android/0.43.9")
+            .header("User-Agent", "WantNote-Android/0.44.0")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -1475,7 +1474,7 @@ object FlowUsSyncService {
                 .header("Authorization", "Bearer ${apiToken.trim()}")
                 .header("Content-Type", JSON_MIME)
                 .header("Accept", JSON_MIME)
-                .header("User-Agent", "WantNote-Android/0.43.9")
+                .header("User-Agent", "WantNote-Android/0.44.0")
                 .patch(bodyJson.toRequestBody(JSON_MIME.toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
@@ -1499,16 +1498,12 @@ object FlowUsSyncService {
         fun restSingleFallbacks(block: JSONObject): List<JSONObject> {
             val type = block.optString("type")
             val out = mutableListOf<JSONObject>()
-            if (type == "image") {
+            if (type == "embed" || type == "image") {
                 val dataObj = block.optJSONObject("data")
-                val url = dataObj?.optJSONObject("external")?.optString("url").orEmpty()
-                    .ifBlank { dataObj?.optString("url").orEmpty() }
+                val url = dataObj?.optString("url").orEmpty()
+                    .ifBlank { dataObj?.optJSONObject("external")?.optString("url").orEmpty() }
                     .trim()
                 if (url.isNotBlank()) {
-                    out += buildFlowUsImageBlock(url, includeObjectField = false, useDataKey = true, useDirectImageUrl = true)
-                    out += JSONObject().put("type", "image")
-                        .put("data", JSONObject().put("external", JSONObject().put("url", url)))
-                    out += JSONObject().put("type", "embed").put("data", JSONObject().put("url", url))
                     out += JSONObject().put("type", "bookmark").put("data", JSONObject().put("url", url))
                     val linkRt = JSONArray().put(
                         JSONObject()
@@ -2077,23 +2072,22 @@ object FlowUsSyncService {
         else -> "plain text"
     }
 
+    /**
+     * 0.44.0：FlowUs OpenAPI 对外链 type="image" 块虽返回 200，但在 FlowUs 客户端会渲染为
+     * 「该类型块暂不支持Image」占位符；改用 FlowUs 官方块对象规范支持的内嵌块 type="embed"（data.url），
+     * 可直接在页面内嵌渲染外链图片并保留跳转原图入口，彻底消除「该类型块暂不支持Image」。
+     */
     private fun buildFlowUsImageBlock(
         url: String,
         includeObjectField: Boolean,
         useDataKey: Boolean,
-        useDirectImageUrl: Boolean,
+        @Suppress("UNUSED_PARAMETER") useDirectImageUrl: Boolean = false,
     ): JSONObject {
         val cleanUrl = url.trim().replace(" ", "%20")
-        val imgData = if (useDirectImageUrl) {
-            JSONObject().put("url", cleanUrl)
-        } else {
-            JSONObject()
-                .put("type", "external")
-                .put("external", JSONObject().put("url", cleanUrl))
-        }
-        val block = JSONObject().put("type", "image")
+        val embedData = JSONObject().put("url", cleanUrl)
+        val block = JSONObject().put("type", "embed")
         if (includeObjectField) block.put("object", "block")
-        if (useDataKey) block.put("data", imgData) else block.put("image", imgData)
+        if (useDataKey) block.put("data", embedData) else block.put("embed", embedData)
         return block
     }
 

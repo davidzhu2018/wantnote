@@ -20,7 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.zIndex
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -143,6 +148,8 @@ fun HomeScreen(
     var pageLimit by remember(filter) { mutableIntStateOf(50) }
     var isLoadingMore by remember(filter) { mutableStateOf(false) }
     var items by remember(filter) { mutableStateOf<List<NoteWithDetails>>(emptyList()) }
+    // 0.44.0：乐观隐藏已提交后台删除的笔记 ID，避免连续删除多条笔记时旧卡片仍可被点击或与列表更新竞态
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val totalAllNotesCount by repository.observeTotalCount().collectAsStateWithLifecycle(initialValue = 0)
     LaunchedEffect(filter, pageLimit) {
         val flow = when (val f = filter) {
@@ -160,7 +167,15 @@ fun HomeScreen(
             .conflate()
             .catch { /* 忽略删除或筛选切换瞬间的 Room 瞬态异常 */ }
             .collect { latest ->
-                items = latest.distinctBy { it.note.id }
+                val deduped = latest.distinctBy { it.note.id }
+                items = deduped
+                if (pendingDeleteIds.isNotEmpty()) {
+                    val existingIds = deduped.mapTo(HashSet()) { it.note.id }
+                    val stillPresent = pendingDeleteIds.filterTo(HashSet()) { it in existingIds }
+                    if (stillPresent.size != pendingDeleteIds.size) {
+                        pendingDeleteIds = stillPresent
+                    }
+                }
                 isLoadingMore = false
             }
     }
@@ -182,7 +197,6 @@ fun HomeScreen(
     var attachmentSourceNote by remember { mutableStateOf<NoteWithDetails?>(null) }
     val imageHost = com.davidzhu.wantnote.ui.LocalImageHost.current
     val mediaStorage = com.davidzhu.wantnote.ui.LocalMedia.current
-    var deleteTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var sendTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var dinoxLocalWarningTarget by remember { mutableStateOf<NoteWithDetails?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -205,7 +219,9 @@ fun HomeScreen(
     var sendQueue by remember { mutableStateOf<SendQueueProgress?>(null) }
 
 
-    val filtered = items
+    val filtered = remember(items, pendingDeleteIds) {
+        if (pendingDeleteIds.isEmpty()) items else items.filterNot { it.note.id in pendingDeleteIds }
+    }
 
     val selectedNotes = remember(items, selectedIds) {
         items.filter { it.note.id in selectedIds }
@@ -333,6 +349,7 @@ fun HomeScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     WantScaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -581,7 +598,7 @@ fun HomeScreen(
                                 }
                             },
                             onOpenNote = onOpenNote,
-                            onLongPressNote = { id -> menuNote = items.firstOrNull { it.note.id == id } },
+                            onLongPressNote = { id -> if (id !in pendingDeleteIds) menuNote = filtered.firstOrNull { it.note.id == id } },
                             onClickImage = { imgs, idx -> if (imgs.isNotEmpty()) galleryPreview = imgs to idx },
                             profileNickname = settings.profileNickname,
                             profileAvatarPath = settings.profileAvatarPath,
@@ -1310,8 +1327,12 @@ fun HomeScreen(
             "DELETE_CONFIRM" -> "确认删除笔记？"
             else -> SearchText.displayTitle(target.note)
         }
-        WantAlertDialog(
-            onDismissRequest = { if (!busy) menuNote = null },
+        HomeInWindowModalCard(
+            onDismissRequest = {
+                if (!busy) {
+                    if (activeSubMenu.isNotEmpty()) activeSubMenu = "" else menuNote = null
+                }
+            },
             title = { Text(subMenuTitle, maxLines = 2) },
             text = {
                 Column(
@@ -1327,7 +1348,7 @@ fun HomeScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (activeSubMenu.isNotEmpty()) {
+                    if (activeSubMenu.isNotEmpty() && activeSubMenu != "DELETE_CONFIRM") {
                         HomeMenuAction("← 返回上一级", enabled = !busy) {
                             activeSubMenu = ""
                         }
@@ -1354,12 +1375,7 @@ fun HomeScreen(
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
-                                val chosen = target
-                                menuNote = null
-                                scope.launch {
-                                    kotlinx.coroutines.delay(60L)
-                                    deleteTarget = chosen
-                                }
+                                activeSubMenu = "DELETE_CONFIRM"
                             }
                         }
 
@@ -1797,17 +1813,53 @@ fun HomeScreen(
                                 }
                             }
                         }
+
+                        "DELETE_CONFIRM" -> {
+                            Text(
+                                text = "「${SearchText.displayTitle(target.note)}」及其所有内容、标签关联和笔记链接都会被永久删除，无法撤销。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             },
+            dismissButton = if (activeSubMenu == "DELETE_CONFIRM") {
+                {
+                    WantTextButton(
+                        onClick = { activeSubMenu = "" },
+                        enabled = !busy,
+                    ) { Text("取消") }
+                }
+            } else {
+                null
+            },
             confirmButton = {
-                WantTextButton(
-                    onClick = {
-                        if (activeSubMenu.isNotEmpty()) activeSubMenu = "" else menuNote = null
-                    },
-                    enabled = !busy,
-                ) {
-                    Text(if (activeSubMenu.isNotEmpty()) "返回" else "取消")
+                if (activeSubMenu == "DELETE_CONFIRM") {
+                    WantTextButton(
+                        onClick = {
+                            val id = target.note.id
+                            val title = SearchText.displayTitle(target.note)
+                            pendingDeleteIds = pendingDeleteIds + id
+                            menuNote = null
+                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
+                                repository = repository,
+                                noteId = id,
+                                noteTitle = title,
+                            )
+                        },
+                        enabled = !busy,
+                    ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+                } else {
+                    WantTextButton(
+                        onClick = {
+                            if (activeSubMenu.isNotEmpty()) activeSubMenu = "" else menuNote = null
+                        },
+                        enabled = !busy,
+                    ) {
+                        Text(if (activeSubMenu.isNotEmpty()) "返回" else "取消")
+                    }
                 }
             },
         )
@@ -1977,7 +2029,7 @@ fun HomeScreen(
 
     if (showBatchDeleteDialog) {
         val targetIds = selectedIds.toList()
-        WantAlertDialog(
+        HomeInWindowModalCard(
             onDismissRequest = { showBatchDeleteDialog = false },
             title = { Text("删除选中的 ${targetIds.size} 篇笔记？") },
             text = {
@@ -1988,16 +2040,12 @@ fun HomeScreen(
                     onClick = {
                         showBatchDeleteDialog = false
                         if (targetIds.isNotEmpty()) {
-                            scope.launch {
-                                // 0.43.2：分帧关闭弹窗 -> 退出多选模式 -> 启动后台删除，避免 Dialog/BackHandler/Checkbox 同帧卸载引发闪退
-                                kotlinx.coroutines.delay(80L)
-                                exitMultiSelect()
-                                kotlinx.coroutines.delay(120L)
-                                com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
-                                    repository = repository,
-                                    noteIds = targetIds,
-                                )
-                            }
+                            pendingDeleteIds = pendingDeleteIds + targetIds
+                            exitMultiSelect()
+                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
+                                repository = repository,
+                                noteIds = targetIds,
+                            )
                         }
                     },
                 ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -2052,35 +2100,98 @@ fun HomeScreen(
         )
     }
 
-    deleteTarget?.let { target ->
-        WantAlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除这条笔记？") },
-            text = {
-                Text("「${SearchText.displayTitle(target.note)}」及其所有内容、标签关联和笔记链接都会被永久删除，无法撤销。")
-            },
-            confirmButton = {
-                WantTextButton(
-                    onClick = {
-                        val id = target.note.id
-                        val title = SearchText.displayTitle(target.note)
-                        deleteTarget = null
-                        menuNote = null
-                        scope.launch {
-                            kotlinx.coroutines.delay(180L)
-                            com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
-                                repository = repository,
-                                noteId = id,
-                                noteTitle = title,
-                            )
+    }
+}
+
+/**
+ * 0.44.0：纯同窗口 Compose 模态浮层（不创建独立 Android Dialog Window），
+ * 彻底消除连续单条/批量删除笔记时高频创建销毁 native Dialog Window 与列表重组竞态导致的闪退。
+ */
+@Composable
+private fun HomeInWindowModalCard(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+) {
+    val dialogShape = RoundedCornerShape(26.dp)
+    val bgColor = MiuixTheme.colorScheme.surface
+    BackHandler(onBack = onDismissRequest)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .background(Color.Black.copy(alpha = 0.46f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismissRequest,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 420.dp)
+                .clip(dialogShape)
+                .background(bgColor)
+                .border(
+                    width = 0.8.dp,
+                    color = MiuixTheme.colorScheme.outline.copy(alpha = 0.35f),
+                    shape = dialogShape,
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                if (title != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides MiuixTheme.colorScheme.onSurface,
+                        ) {
+                            title()
                         }
-                    },
-                ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                WantTextButton(onClick = { deleteTarget = null }) { Text("取消") }
-            },
-        )
+                    }
+                }
+                if (text != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides MiuixTheme.colorScheme.onSurface,
+                        ) {
+                            text()
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                CompositionLocalProvider(com.davidzhu.wantnote.ui.components.LocalFillDialogButtons provides true) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (dismissButton != null) {
+                            Box(modifier = Modifier.weight(1f)) { dismissButton() }
+                        }
+                        Box(modifier = Modifier.weight(1f)) { confirmButton() }
+                    }
+                }
+            }
+        }
     }
 }
 
