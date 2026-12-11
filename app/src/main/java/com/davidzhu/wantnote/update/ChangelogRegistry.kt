@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.9",
+            date = "2026-12-10",
+            items = listOf(
+                "生态互联新增 Seeds（与 Flomo 相同 Webhook API URL 协议）：支持按卡片盒单向推送（想记 → Seeds）、主页卡片长按「发送到 Seeds」及接入跨平台「桥接互联」平台池",
+                "生态互联新增 CatNote（与 Flomo 相同 Webhook API URL 协议）：支持按卡片盒单向推送（想记 → CatNote）、主页卡片长按「发送到 CatNote」及接入跨平台「桥接互联」平台池",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.8",
             date = "2026-12-10",
             items = listOf(

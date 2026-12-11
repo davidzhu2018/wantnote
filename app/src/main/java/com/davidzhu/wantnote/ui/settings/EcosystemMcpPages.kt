@@ -67,6 +67,8 @@ private enum class EcosystemPage(val title: String) {
     MENU("生态互联"),
     DINOX("Dinox"),
     FLOMO("Flomo"),
+    SEEDS("Seeds"),
+    CATNOTE("CatNote"),
     READWISE("Readwise"),
     WEREAD("微信读书"),
     INBOX("inBox 笔记"),
@@ -168,6 +170,8 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ntCfg by com.davidzhu.wantnote.sync.NotionConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val inboxCfg by com.davidzhu.wantnote.sync.InboxConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val seedsUrl by com.davidzhu.wantnote.sync.SeedsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val catNoteUrl by com.davidzhu.wantnote.sync.CatNoteConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val bridgeCfg by com.davidzhu.wantnote.sync.BridgeConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val taskRecords by com.davidzhu.wantnote.sync.EcosystemTaskManager.observe(ecoCtx).collectAsStateWithLifecycle()
             val runningTaskCount = taskRecords.count { it.status == com.davidzhu.wantnote.sync.EcosystemTaskStatus.RUNNING }
@@ -484,6 +488,30 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     EcosystemMenuRow(
+                        title = "Seeds",
+                        subtitle = if (seedsUrl.isNotBlank()) {
+                            "已配置 Seeds API URL，支持单向推送、卡片长按发送与跨平台桥接"
+                        } else {
+                            "配置 Seeds API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.SEEDS },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
+                        title = "CatNote",
+                        subtitle = if (catNoteUrl.isNotBlank()) {
+                            "已配置 CatNote API URL，支持单向推送、卡片长按发送与跨平台桥接"
+                        } else {
+                            "配置 CatNote API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.CATNOTE },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    EcosystemMenuRow(
                         title = "Readwise",
                         subtitle = if (settings.readwiseToken.isNotBlank()) {
                             "已配置 Token · 支持按类别单向拉取到不同卡片盒"
@@ -588,6 +616,32 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize()) {
                 SubPageBackBar(title = "Flomo", onBack = { page = EcosystemPage.MENU })
                 FlomoApiSubPage(snackbar = snackbar)
+            }
+        }
+        EcosystemPage.SEEDS -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                SubPageBackBar(title = "Seeds", onBack = { page = EcosystemPage.MENU }, platformKey = "seeds", onOpenHistory = { page = EcosystemPage.HISTORY })
+                FlomoCompatibleWebhookSubPage(
+                    platformName = "Seeds",
+                    platformKey = "seeds",
+                    placeholderUrl = "https://...",
+                    loadSavedUrl = { com.davidzhu.wantnote.sync.SeedsConfigStore.load(it) },
+                    saveUrl = { ctx, url -> com.davidzhu.wantnote.sync.SeedsConfigStore.save(ctx, url) },
+                    snackbar = snackbar,
+                )
+            }
+        }
+        EcosystemPage.CATNOTE -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                SubPageBackBar(title = "CatNote", onBack = { page = EcosystemPage.MENU }, platformKey = "catnote", onOpenHistory = { page = EcosystemPage.HISTORY })
+                FlomoCompatibleWebhookSubPage(
+                    platformName = "CatNote",
+                    platformKey = "catnote",
+                    placeholderUrl = "https://...",
+                    loadSavedUrl = { com.davidzhu.wantnote.sync.CatNoteConfigStore.load(it) },
+                    saveUrl = { ctx, url -> com.davidzhu.wantnote.sync.CatNoteConfigStore.save(ctx, url) },
+                    snackbar = snackbar,
+                )
             }
         }
 
@@ -932,6 +986,120 @@ private fun FlomoApiSubPage(snackbar: SnackbarHostState) {
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("获取 API URL") }
+        }
+    }
+}
+
+/** 0.42.9：Flomo 兼容 Webhook 平台（Seeds / CatNote）配置与单向推送子页面。 */
+@Composable
+private fun FlomoCompatibleWebhookSubPage(
+    platformName: String,
+    platformKey: String,
+    placeholderUrl: String,
+    loadSavedUrl: (android.content.Context) -> String,
+    saveUrl: (android.content.Context, String) -> Unit,
+    snackbar: SnackbarHostState,
+) {
+    val context = LocalContext.current
+    val repository = LocalNotes.current
+    val boxes by repository.observeBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+
+    var webhookUrl by remember(platformKey) { mutableStateOf(loadSavedUrl(context)) }
+    var selectedBoxId by remember(platformKey) { mutableStateOf("") }
+    var selectedBoxName by remember(platformKey) { mutableStateOf("全部笔记") }
+
+    val boxOptions = remember(boxes) {
+        listOf("" to "全部笔记") + boxes.map { it.id to it.name }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "输入你的 $platformName 专属 API URL（与 Flomo 相同的 Incoming Webhook 协议）后，支持单向推送卡片盒、主页卡片长按「发送到 $platformName」及加入跨平台「桥接互联」。URL 仅保存在本机。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        WantTextField(
+            value = webhookUrl,
+            onValueChange = { webhookUrl = it },
+            label = "$platformName API URL",
+            placeholder = placeholderUrl,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        WantButton(
+            onClick = {
+                val clean = webhookUrl.trim()
+                saveUrl(context, clean)
+                webhookUrl = clean
+                scope.launch {
+                    snackbar.showSnackbar(if (clean.isNotBlank()) "$platformName API URL 已保存" else "已清空 $platformName API URL")
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("保存配置") }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "单向推送（想记 → $platformName）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            EcosystemOptionDropdown(
+                label = "选择要推送的本地卡片盒",
+                options = boxOptions,
+                selectedKey = selectedBoxId,
+                onSelect = { id, label ->
+                    selectedBoxId = id
+                    selectedBoxName = label
+                },
+                placeholder = "全部笔记",
+            )
+            WantButton(
+                onClick = {
+                    val clean = webhookUrl.trim()
+                    if (clean.isBlank()) {
+                        scope.launch { snackbar.showSnackbar("请先填写并保存 $platformName API URL") }
+                        return@WantButton
+                    }
+                    saveUrl(context, clean)
+                    com.davidzhu.wantnote.sync.EcosystemTaskManager.submitTask(
+                        context = context,
+                        platformKey = platformKey,
+                        platformLabel = platformName,
+                        taskType = "单向推送",
+                        title = "推送「$selectedBoxName」到 $platformName",
+                        direction = "单向推送（想记 → $platformName）",
+                        contentSummary = "想记「$selectedBoxName」 → $platformName",
+                        initialStage = "正在后台推送笔记到 $platformName…",
+                    ) { onProgress ->
+                        com.davidzhu.wantnote.sync.ExternalReadingSyncService.pushBoxToFlomoCompatibleWebhook(
+                            platformName = platformName,
+                            webhookUrl = clean,
+                            repository = repository,
+                            sourceBoxId = selectedBoxId,
+                            onProgress = onProgress,
+                        )
+                    }
+                    scope.launch { snackbar.showSnackbar("已提交后台任务：推送到 $platformName，离开页面仍会继续执行") }
+                },
+                enabled = webhookUrl.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("立即单向推送（想记 → $platformName）") }
         }
     }
 }

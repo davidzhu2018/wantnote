@@ -12,8 +12,13 @@ import androidx.work.WorkerParameters
 import com.davidzhu.wantnote.WantNoteApplication
 import com.davidzhu.wantnote.data.Note
 import com.davidzhu.wantnote.data.NoteRepository
+import com.davidzhu.wantnote.data.NoteTabCompanions
 import com.davidzhu.wantnote.data.Tag
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -68,20 +73,44 @@ object ExternalReadingSyncService {
         "supplementals" to "补充 (supplementals)",
     )
 
-    // ==================== 1. Flomo Webhook ====================
+    // ==================== 1. Flomo / Seeds / CatNote Webhook ====================
 
     suspend fun sendNoteToFlomo(
+        webhookUrl: String,
+        note: Note,
+        tags: List<Tag> = emptyList(),
+    ): Result<Unit> = sendNoteToFlomoCompatibleWebhook("Flomo", webhookUrl, note, tags)
+
+    suspend fun sendNoteToSeeds(
+        webhookUrl: String,
+        note: Note,
+        tags: List<Tag> = emptyList(),
+    ): Result<Unit> = sendNoteToFlomoCompatibleWebhook("Seeds", webhookUrl, note, tags)
+
+    suspend fun sendNoteToCatNote(
+        webhookUrl: String,
+        note: Note,
+        tags: List<Tag> = emptyList(),
+    ): Result<Unit> = sendNoteToFlomoCompatibleWebhook("CatNote", webhookUrl, note, tags)
+
+    suspend fun sendNoteToFlomoCompatibleWebhook(
+        platformName: String,
         webhookUrl: String,
         note: Note,
         tags: List<Tag> = emptyList(),
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val url = webhookUrl.trim()
         if (url.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("请先在「设置 → 数据管理 → 生态互联 → Flomo」填写 Flomo API URL"))
+            return@withContext Result.failure(IllegalStateException("请先在「设置 → 生态互联 → $platformName」填写 $platformName API URL"))
         }
-        val content = formatFlomoPayload(note, tags)
+        val expandedNote = if (note.body.contains("```gallery")) {
+            note.copy(body = SyncImageResolver.expandGalleryBlocksToMarkdown(note.body))
+        } else {
+            note
+        }
+        val content = formatFlomoPayload(expandedNote, tags)
         if (content.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("空笔记无需发送到 Flomo"))
+            return@withContext Result.failure(IllegalStateException("空笔记无需发送到 $platformName"))
         }
         runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -90,7 +119,7 @@ object ExternalReadingSyncService {
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "WantNote-Android/0.20.0")
+                setRequestProperty("User-Agent", "WantNote-Android/0.42.9")
             }
             try {
                 OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use {
@@ -101,10 +130,65 @@ object ExternalReadingSyncService {
                     val err = conn.errorStream?.let { s ->
                         BufferedReader(InputStreamReader(s, StandardCharsets.UTF_8)).use { it.readText() }
                     }.orEmpty().take(120)
-                    throw IllegalStateException("Flomo 发送失败（HTTP $code）$err")
+                    throw IllegalStateException("$platformName 发送失败（HTTP $code）$err")
                 }
             } finally {
                 conn.disconnect()
+            }
+        }
+    }
+
+    /**
+     * 0.42.9：从想记指定卡片盒（或全部笔记）单向推送到 Flomo 兼容 Webhook 平台（Seeds / CatNote）。
+     */
+    suspend fun pushBoxToFlomoCompatibleWebhook(
+        platformName: String,
+        webhookUrl: String,
+        repository: NoteRepository,
+        sourceBoxId: String = "",
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanUrl = webhookUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("请先填写 $platformName API URL"))
+        }
+        runCatching {
+            onProgress(0.05f, "正在读取待推送笔记…")
+            val candidates = repository.getAllNotes()
+                .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                .filter { sourceBoxId.isBlank() || it.boxId == sourceBoxId }
+            if (candidates.isEmpty()) {
+                return@runCatching "所选范围内暂无可推送的笔记"
+            }
+            var ok = 0
+            var fail = 0
+            var lastErr = ""
+            candidates.forEachIndexed { idx, note ->
+                val fullMd = repository.loadContent(note).ifBlank { note.body }
+                val tags = repository.getTagsForNote(note.id)
+                val res = sendNoteToFlomoCompatibleWebhook(
+                    platformName = platformName,
+                    webhookUrl = cleanUrl,
+                    note = note.copy(body = fullMd),
+                    tags = tags,
+                )
+                if (res.isSuccess) {
+                    ok += 1
+                } else {
+                    fail += 1
+                    lastErr = res.exceptionOrNull()?.message.orEmpty()
+                }
+                delay(120L)
+                onProgress(
+                    0.08f + 0.90f * (idx + 1).toFloat() / candidates.size,
+                    "正在推送至 $platformName (${idx + 1}/${candidates.size})",
+                )
+            }
+            onProgress(1.0f, "推送完成")
+            if (fail == 0) {
+                "已单向推送 $ok 篇笔记到 $platformName"
+            } else {
+                "推送至 $platformName 完成：成功 $ok 篇，失败 $fail 篇${if (lastErr.isNotBlank()) "（$lastErr）" else ""}"
             }
         }
     }
@@ -724,4 +808,63 @@ class ExternalReadingAutoSyncWorker(
             manager.enqueueUniquePeriodicWork(workName, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
     }
+}
+
+
+/** 0.42.9：Seeds Webhook API URL 本地持久化（与 Flomo 同协议）。 */
+object SeedsConfigStore {
+    private const val PREF_NAME = "wantnote_seeds_prefs"
+    private const val KEY_URL = "seeds_webhook_url"
+    private val stateFlow = MutableStateFlow<String?>(null)
+
+    fun observe(context: Context): StateFlow<String> {
+        if (stateFlow.value == null) stateFlow.value = load(context)
+        @Suppress("UNCHECKED_CAST")
+        return stateFlow.asStateFlow() as StateFlow<String>
+    }
+
+    fun load(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val v = sp.getString(KEY_URL, "").orEmpty().trim()
+        stateFlow.value = v
+        return v
+    }
+
+    fun save(context: Context, webhookUrl: String) {
+        val clean = webhookUrl.trim()
+        val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        sp.edit().putString(KEY_URL, clean).apply()
+        stateFlow.value = clean
+    }
+
+    fun isConfigured(context: Context): Boolean = load(context).isNotBlank()
+}
+
+/** 0.42.9：CatNote Webhook API URL 本地持久化（与 Flomo 同协议）。 */
+object CatNoteConfigStore {
+    private const val PREF_NAME = "wantnote_catnote_prefs"
+    private const val KEY_URL = "catnote_webhook_url"
+    private val stateFlow = MutableStateFlow<String?>(null)
+
+    fun observe(context: Context): StateFlow<String> {
+        if (stateFlow.value == null) stateFlow.value = load(context)
+        @Suppress("UNCHECKED_CAST")
+        return stateFlow.asStateFlow() as StateFlow<String>
+    }
+
+    fun load(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val v = sp.getString(KEY_URL, "").orEmpty().trim()
+        stateFlow.value = v
+        return v
+    }
+
+    fun save(context: Context, webhookUrl: String) {
+        val clean = webhookUrl.trim()
+        val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        sp.edit().putString(KEY_URL, clean).apply()
+        stateFlow.value = clean
+    }
+
+    fun isConfigured(context: Context): Boolean = load(context).isNotBlank()
 }

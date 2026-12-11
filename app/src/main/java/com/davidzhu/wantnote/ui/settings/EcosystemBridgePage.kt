@@ -83,7 +83,9 @@ internal fun BridgeSyncSubPage(snackbar: SnackbarHostState) {
     var editingRule by remember { mutableStateOf<BridgeRule?>(null) }
     var showRuleEditor by remember { mutableStateOf(false) }
 
-    val configuredCount = remember(settings, cfg.lastSyncAt) {
+    val seedsUrl by com.davidzhu.wantnote.sync.SeedsConfigStore.observe(context).collectAsStateWithLifecycle()
+    val catNoteUrl by com.davidzhu.wantnote.sync.CatNoteConfigStore.observe(context).collectAsStateWithLifecycle()
+    val configuredCount = remember(settings, cfg.lastSyncAt, seedsUrl, catNoteUrl) {
         VISIBLE_BRIDGE_PLATFORMS.count { BridgeSyncService.isPlatformConfigured(context, settings, it) }
     }
 

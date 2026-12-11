@@ -1313,7 +1313,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（19 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（25 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1449,6 +1449,52 @@ fun HomeScreen(
                                         onSuccess = { snackbar.showSnackbar("已发送到 Flomo") },
                                         onFailure = { error ->
                                             snackbar.showSnackbar(error.message ?: "发送到 Flomo 失败")
+                                        },
+                                    )
+                                }
+                            }
+                            HomeMenuAction("发送到 Seeds", enabled = !busy) {
+                                menuNote = null
+                                busy = true
+                                busyLabel = "正在发送到 Seeds…"
+                                scope.launch {
+                                    val fullMd = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        repository.loadContent(target.note).ifBlank { target.note.body }
+                                    }
+                                    val result = ExternalReadingSyncService.sendNoteToSeeds(
+                                        webhookUrl = com.davidzhu.wantnote.sync.SeedsConfigStore.load(context),
+                                        note = target.note.copy(body = fullMd),
+                                        tags = target.tags,
+                                    )
+                                    busy = false
+                                    busyLabel = ""
+                                    result.fold(
+                                        onSuccess = { snackbar.showSnackbar("已发送到 Seeds") },
+                                        onFailure = { error ->
+                                            snackbar.showSnackbar(error.message ?: "发送到 Seeds 失败")
+                                        },
+                                    )
+                                }
+                            }
+                            HomeMenuAction("发送到 CatNote", enabled = !busy) {
+                                menuNote = null
+                                busy = true
+                                busyLabel = "正在发送到 CatNote…"
+                                scope.launch {
+                                    val fullMd = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        repository.loadContent(target.note).ifBlank { target.note.body }
+                                    }
+                                    val result = ExternalReadingSyncService.sendNoteToCatNote(
+                                        webhookUrl = com.davidzhu.wantnote.sync.CatNoteConfigStore.load(context),
+                                        note = target.note.copy(body = fullMd),
+                                        tags = target.tags,
+                                    )
+                                    busy = false
+                                    busyLabel = ""
+                                    result.fold(
+                                        onSuccess = { snackbar.showSnackbar("已发送到 CatNote") },
+                                        onFailure = { error ->
+                                            snackbar.showSnackbar(error.message ?: "发送到 CatNote 失败")
                                         },
                                     )
                                 }

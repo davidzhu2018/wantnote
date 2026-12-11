@@ -2167,4 +2167,46 @@ class V025FeaturesTest {
         assertTrue(opts.any { it.first == "default" })
         assertTrue(opts.any { it.first == "sp_work" && it.second.contains("工作空间") })
     }
+
+    @Test
+    fun v0429_seedsAndCatNote_flomoCompatiblePushAndBridgePool() {
+        // 1. Seeds 与 CatNote 已加入桥接平台池且为单向推送（与 Flomo 一致）
+        val seeds = com.davidzhu.wantnote.sync.BridgePlatform.fromId("seeds")
+        val catNote = com.davidzhu.wantnote.sync.BridgePlatform.fromId("catnote")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.SEEDS, seeds)
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.CATNOTE, catNote)
+        assertFalse(seeds!!.canPull)
+        assertTrue(seeds.canPush)
+        assertFalse(catNote!!.canPull)
+        assertTrue(catNote.canPush)
+
+        val visible = com.davidzhu.wantnote.ui.settings.VISIBLE_BRIDGE_PLATFORMS
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.SEEDS in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.CATNOTE in visible)
+
+        // 2. 桥接规则校验：允许任意可拉取平台 -> Seeds / CatNote，禁止双向或作为拉取源
+        val toSeeds = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.DINOX,
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.SEEDS,
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.A_TO_B,
+        )
+        assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(toSeeds))
+        assertTrue(
+            com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(
+                toSeeds.copy(direction = com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL),
+            ) != null,
+        )
+        val fromCatNote = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.CATNOTE,
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN,
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.A_TO_B,
+        )
+        assertTrue(com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(fromCatNote) != null)
+        assertEquals(
+            null,
+            com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(
+                fromCatNote.copy(direction = com.davidzhu.wantnote.sync.BridgeDirection.B_TO_A),
+            ),
+        )
+    }
 }

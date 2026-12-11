@@ -64,6 +64,8 @@ enum class BridgePlatform(
     WORKFLOWY("workflowy", "Workflowy", false, true, "目标节点"),
     NOTION("notion", "Notion", false, true, "总页面数据库"),
     FLOMO("flomo", "Flomo", false, true, "API 通道"),
+    SEEDS("seeds", "Seeds", false, true, "API 通道"),
+    CATNOTE("catnote", "CatNote", false, true, "API 通道"),
     INBOX("inbox", "inBox 笔记", false, true, "API 通道"),
     READWISE("readwise", "Readwise", true, false, "高亮与摘录"),
     WEREAD("weread", "微信读书", true, false, "划线与高亮");
@@ -353,6 +355,8 @@ object BridgeSyncService {
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).isConfigured()
         BridgePlatform.NOTION -> NotionConfigStore.load(context).isConfigured()
         BridgePlatform.FLOMO -> settings.flomoWebhookUrl.isNotBlank()
+        BridgePlatform.SEEDS -> SeedsConfigStore.isConfigured(context)
+        BridgePlatform.CATNOTE -> CatNoteConfigStore.isConfigured(context)
         BridgePlatform.INBOX -> InboxConfigStore.load(context).isConfigured()
         BridgePlatform.READWISE -> settings.readwiseToken.isNotBlank()
         BridgePlatform.WEREAD -> settings.wereadApiKey.isNotBlank()
@@ -428,6 +432,8 @@ object BridgeSyncService {
             WorkflowySyncService.availableSpaceOptions(WorkflowyConfigStore.load(context))
         BridgePlatform.NOTION -> listOf("NOTION_ROOT" to "Notion 总页面（按卡片盒分库）")
         BridgePlatform.FLOMO -> listOf("FLOMO_WEBHOOK" to "Flomo API 通道")
+        BridgePlatform.SEEDS -> listOf("SEEDS_WEBHOOK" to "Seeds API 通道")
+        BridgePlatform.CATNOTE -> listOf("CATNOTE_WEBHOOK" to "CatNote API 通道")
         BridgePlatform.INBOX -> listOf("INBOX_API" to "inBox 笔记 API 通道")
         BridgePlatform.READWISE -> listOf("READWISE_ALL" to "Readwise 全部高亮")
         BridgePlatform.WEREAD -> listOf("WEREAD_ALL" to "微信读书划线与高亮")
@@ -933,7 +939,7 @@ object BridgeSyncService {
                 ).getOrThrow()
                 ExternalSyncReport(pulledNew = res.imported, skipped = res.skipped)
             }
-            BridgePlatform.NOTION, BridgePlatform.FLOMO, BridgePlatform.INBOX, BridgePlatform.MUSES, BridgePlatform.WORKFLOWY ->
+            BridgePlatform.NOTION, BridgePlatform.FLOMO, BridgePlatform.SEEDS, BridgePlatform.CATNOTE, BridgePlatform.INBOX, BridgePlatform.MUSES, BridgePlatform.WORKFLOWY ->
                 error("${platform.displayName} 不支持拉取")
         }
     }
@@ -1061,7 +1067,7 @@ object BridgeSyncService {
                 ).getOrThrow()
                 ExternalSyncReport(pushedNew = rep.createdNotes, pushedUpdated = rep.updatedNotes, skipped = rep.skippedNotes)
             }
-            BridgePlatform.FLOMO, BridgePlatform.INBOX -> {
+            BridgePlatform.FLOMO, BridgePlatform.SEEDS, BridgePlatform.CATNOTE, BridgePlatform.INBOX -> {
                 val boxNotes = repository.getAllNotes()
                     .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
                     .filter { it.boxId == hubBox.id }
@@ -1077,11 +1083,16 @@ object BridgeSyncService {
                         return@forEachIndexed
                     }
                     val tags = repository.getTagsForNote(note.id)
-                    if (platform == BridgePlatform.FLOMO) {
-                        ExternalReadingSyncService.sendNoteToFlomo(settings.flomoWebhookUrl, note, tags).getOrThrow()
-                    } else {
-                        val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note))
-                        InboxNoteService.sendNote(context, note, md, tags).getOrThrow()
+                    val fullMd = repository.loadContent(note).ifBlank { note.body }
+                    val noteWithBody = note.copy(body = fullMd)
+                    when (platform) {
+                        BridgePlatform.FLOMO -> ExternalReadingSyncService.sendNoteToFlomo(settings.flomoWebhookUrl, noteWithBody, tags).getOrThrow()
+                        BridgePlatform.SEEDS -> ExternalReadingSyncService.sendNoteToSeeds(SeedsConfigStore.load(context), noteWithBody, tags).getOrThrow()
+                        BridgePlatform.CATNOTE -> ExternalReadingSyncService.sendNoteToCatNote(CatNoteConfigStore.load(context), noteWithBody, tags).getOrThrow()
+                        else -> {
+                            val md = SyncImageResolver.expandGalleryBlocksToMarkdown(fullMd)
+                            InboxNoteService.sendNote(context, note, md, tags).getOrThrow()
+                        }
                     }
                     pushedKeys += dedupKey
                     pushed += 1
