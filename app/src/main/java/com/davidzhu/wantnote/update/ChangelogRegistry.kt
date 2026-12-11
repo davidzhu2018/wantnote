@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.3",
+            date = "2026-12-11",
+            items = listOf(
+                "彻底加固单删笔记链路防闪退：将单条删除从菜单内嵌子页拆回独立确认弹窗（与稳定的批量删除路径完全对齐），隔离 NoteDeleteTaskManager 状态订阅避免触发全局根节点高频重组，单删不再发送中间状态更新，弹窗容器去除 Miuix Surface 依赖，并在「设置 → 关于」新增最近崩溃日志查看与一键复制入口",
+                "按 FlowUs 官方 Developer API 规范修复发送到 FlowUs 无内容与看不到子页面：parent 对象仅传 page_id（非必填时不附带多余 type），改为先建子页面再显式写入正文两步法并默认采用 FlowUs 原生 data 块结构，写入后支持自动回读校验并在块结构不匹配时自动切换重试",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.2",
             date = "2026-12-10",
             items = listOf(

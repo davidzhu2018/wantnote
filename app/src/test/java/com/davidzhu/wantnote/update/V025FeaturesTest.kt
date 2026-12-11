@@ -2304,7 +2304,7 @@ class V025FeaturesTest {
             isUpdate = false,
             includeContent = true,
         )
-        assertEquals("page_id", args1.getJSONObject("parent").getString("type"))
+        assertFalse(args1.getJSONObject("parent").has("type"))
         assertEquals("page-uuid-001", args1.getJSONObject("parent").getString("page_id"))
         assertEquals("测试笔记", args1.getString("title"))
         assertEquals("# 标题\n正文内容", args1.getString("markdown"))
@@ -2389,5 +2389,53 @@ class V025FeaturesTest {
         val opts = com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(cfg)
         assertEquals("parent-a", opts.first().first)
         assertEquals("我的知识库", opts.first().second)
+    }
+
+    @Test
+    fun v0433_flowUsParentFormatDataBlocksAndReadback() {
+        // 1. FlowUs API 规范：parent 仅在 schema 显式要求 type 时才附带 type，否则仅传 {"page_id": "..."}
+        val schema = org.json.JSONObject(
+            """{"type":"object","properties":{"parent":{"type":"object","properties":{"type":{"type":"string"},"page_id":{"type":"string"}}},"properties":{"type":"object"}},"required":["properties"]}""",
+        )
+        val tool = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_create_page",
+            description = "create page",
+            propertyKeys = setOf("parent", "properties"),
+            requiredKeys = setOf("properties"),
+            inputSchema = schema,
+        )
+        val args = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = tool,
+            targetPageId = null,
+            parentSpaceId = "parent-uuid-999",
+            title = "子页面标题",
+            markdown = "正文内容",
+            isUpdate = false,
+            includeContent = false,
+        )
+        val parentObj = args.getJSONObject("parent")
+        assertEquals("parent-uuid-999", parentObj.getString("page_id"))
+        assertFalse(parentObj.has("type"))
+        assertTrue(args.has("properties"))
+
+        // 2. 默认块结构使用 FlowUs 原生 data 字段，且 blocksPayloadToMarkdown 可正确回读 data.rich_text
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks("# 标题\n正文一行")
+        assertEquals(2, blocks.length())
+        assertTrue(blocks.getJSONObject(0).has("data"))
+        assertEquals("heading_1", blocks.getJSONObject(0).getString("type"))
+        val md = com.davidzhu.wantnote.sync.FlowUsSyncService.blocksPayloadToMarkdown(
+            org.json.JSONObject().put("results", blocks),
+        )
+        assertTrue(md.contains("# 标题"))
+        assertTrue(md.contains("正文一行"))
+
+        // 3. extractPageIdFromResponse 排除父页面 ID，避免误把父页面当成新建子页面
+        val respWithParent = org.json.JSONObject(
+            """{"page_id":"parent-uuid-999","data":{"id":"new-child-uuid-123"}}""",
+        )
+        assertEquals(
+            "new-child-uuid-123",
+            com.davidzhu.wantnote.sync.FlowUsSyncService.extractPageIdFromResponse(respWithParent, excludeId = "parent-uuid-999"),
+        )
     }
 }

@@ -249,8 +249,6 @@ fun WantNoteApp(
         ecosystemTasks.filter { it.status == EcosystemTaskStatus.RUNNING }
     }
     val lastEcosystemNotice by EcosystemTaskManager.lastFinishedNotice.collectAsStateWithLifecycle()
-    val deleteTaskState by NoteDeleteTaskManager.state.collectAsStateWithLifecycle()
-    var handledDeleteResultId by remember { mutableStateOf(0L) }
     var plusMenuOpen by remember { mutableStateOf(false) }
     var recorderDialogOpen by remember { mutableStateOf(false) }
     var clipperDialogOpen by remember { mutableStateOf(false) }
@@ -317,15 +315,6 @@ fun WantNoteApp(
         if (notice.eventId > 0L && notice.eventId != handledEcosystemNoticeId && notice.message.isNotBlank()) {
             handledEcosystemNoticeId = notice.eventId
             Toast.makeText(context, notice.message, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    LaunchedEffect(deleteTaskState.lastResultId) {
-        val id = deleteTaskState.lastResultId
-        val msg = deleteTaskState.lastResultMessage
-        if (id > 0L && id != handledDeleteResultId && !msg.isNullOrBlank()) {
-            handledDeleteResultId = id
-            runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -630,10 +619,8 @@ fun WantNoteApp(
                     },
                 )
             }
-            // 0.43.2：取消删除进度横幅的 AnimatedVisibility 退出动画，避免最后一条笔记删除完毕瞬间与列表清空并发触发卸载竞态闪退
-            if (deleteTaskState.isRunning && deleteTaskState.showBanner) {
-                NoteDeleteGlobalProgressBanner(state = deleteTaskState)
-            }
+            // 0.43.3：将删除状态订阅完全隔离到子组件，避免单删/批删触发 WantNoteApp 根节点重组
+            DeleteTaskOverlayHost()
         }
         }
     }
@@ -819,6 +806,28 @@ private fun EcosystemGlobalProgressBanner(
             progress = { active.progress.coerceIn(0.04f, 0.99f) },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+/**
+ * 0.43.3：隔离的删除任务状态宿主——独立订阅 [NoteDeleteTaskManager.state]，
+ * 彻底避免删除状态变更引起 [WantNoteApp] 根节点及首页列表重组。
+ */
+@Composable
+private fun DeleteTaskOverlayHost() {
+    val context = LocalContext.current
+    val deleteTaskState by NoteDeleteTaskManager.state.collectAsStateWithLifecycle()
+    var handledDeleteResultId by remember { mutableStateOf(0L) }
+    LaunchedEffect(deleteTaskState.lastResultId) {
+        val id = deleteTaskState.lastResultId
+        val msg = deleteTaskState.lastResultMessage
+        if (id > 0L && id != handledDeleteResultId && !msg.isNullOrBlank()) {
+            handledDeleteResultId = id
+            runCatching { Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show() }
+        }
+    }
+    if (deleteTaskState.isRunning && deleteTaskState.showBanner) {
+        NoteDeleteGlobalProgressBanner(state = deleteTaskState)
     }
 }
 

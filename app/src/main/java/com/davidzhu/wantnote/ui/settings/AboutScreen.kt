@@ -72,6 +72,8 @@ fun AboutScreen(
     var checking by remember { mutableStateOf(false) }
     var prompt by remember { mutableStateOf<UpdateInfo?>(null) }
     var showChangelog by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf<String?>(null) }
+    var showCrashLog by remember { mutableStateOf(false) }
 
     fun openUrl(url: String) {
         runCatching {
@@ -200,7 +202,56 @@ fun AboutScreen(
             ) {
                 Text("更新日志")
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            WantTextButton(
+                onClick = {
+                    crashLogText = com.davidzhu.wantnote.data.CrashLogStore.readLastCrash(context)
+                    if (crashLogText.isNullOrBlank()) {
+                        scope.launch { snackbar.showSnackbar("暂无最近崩溃日志") }
+                    } else {
+                        showCrashLog = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("查看最近崩溃日志")
+            }
         }
+    }
+
+    if (showCrashLog && !crashLogText.isNullOrBlank()) {
+        val logText = crashLogText.orEmpty()
+        WantAlertDialog(
+            onDismissRequest = { showCrashLog = false },
+            title = { Text("最近崩溃日志") },
+            text = {
+                Text(
+                    text = logText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            confirmButton = {
+                WantTextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("想记崩溃日志", logText))
+                        showCrashLog = false
+                        scope.launch { snackbar.showSnackbar("已复制崩溃日志") }
+                    },
+                ) { Text("复制日志") }
+            },
+            dismissButton = {
+                WantTextButton(
+                    onClick = {
+                        com.davidzhu.wantnote.data.CrashLogStore.clear(context)
+                        crashLogText = null
+                        showCrashLog = false
+                        scope.launch { snackbar.showSnackbar("已清空崩溃日志") }
+                    },
+                ) { Text("清空") }
+            },
+        )
     }
 
     if (showChangelog) {

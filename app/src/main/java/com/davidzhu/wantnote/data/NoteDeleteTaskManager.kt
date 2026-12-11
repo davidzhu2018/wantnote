@@ -121,22 +121,23 @@ object NoteDeleteTaskManager {
     private suspend fun runJob(job: DeleteJob) {
         val total = job.noteIds.size
         val immediateBanner = total > 1
-        _state.update { cur ->
-            cur.copy(
-                isRunning = true,
-                showBanner = immediateBanner,
-                current = 0,
-                total = total,
-                stageLabel = job.label,
-            )
+        // 0.43.3：单条删除不发送中间状态更新（避免短时间内连续 3 次触发全局 Compose 状态重组），仅在删除完成后发一次完成提示
+        if (immediateBanner) {
+            _state.update { cur ->
+                cur.copy(
+                    isRunning = true,
+                    showBanner = true,
+                    current = 0,
+                    total = total,
+                    stageLabel = job.label,
+                )
+            }
         }
-        // 0.42.6：单条删除全程不展示全局顶部悬浮条（仅弹完成 Toast），彻底消除单条删除时 AnimatedVisibility 瞬态竞态
         val delayedBannerJob: Job? = null
 
         val (deletedCount, failedCount) = try {
             if (total == 1) {
                 val ok = job.repository.deleteNote(job.noteIds.first())
-                _state.update { cur -> cur.copy(current = 1, total = 1) }
                 if (ok) (1 to 0) else (0 to 0)
             } else {
                 job.repository.deleteNotes(job.noteIds) { done, all ->

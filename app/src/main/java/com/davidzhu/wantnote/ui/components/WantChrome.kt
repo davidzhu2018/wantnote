@@ -194,18 +194,18 @@ fun WantAlertDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .widthIn(max = 420.dp)
+                .clip(dialogShape)
+                .background(bgColor)
                 .border(
                     width = 0.8.dp,
                     color = MiuixTheme.colorScheme.outline.copy(alpha = 0.35f),
                     shape = dialogShape,
                 ),
-            shape = dialogShape,
-            color = bgColor,
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 if (title != null) {

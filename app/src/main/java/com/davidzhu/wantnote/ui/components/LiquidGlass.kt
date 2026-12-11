@@ -211,6 +211,9 @@ private fun Modifier.liquidGlassAgslSheen(
     strength: Float,
     isDark: Boolean,
 ): Modifier = drawWithCache {
+    if (size.width <= 0f || size.height <= 0f) {
+        return@drawWithCache onDrawBehind {}
+    }
     val shader = runCatching {
         RuntimeShader(LIQUID_GLASS_AGSL).apply {
             setFloatUniform("uSize", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))

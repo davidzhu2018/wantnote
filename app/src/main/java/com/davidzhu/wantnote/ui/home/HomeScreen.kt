@@ -1256,7 +1256,8 @@ fun HomeScreen(
                                 repository = repository,
                                 note = target.note,
                                 spaceId = spaceId,
-                            ).map { "已发送到 FlowUs「$spaceName」" }
+                                spaceName = spaceName,
+                            )
                     }
                     busy = false
                     busyLabel = ""
@@ -1329,37 +1330,12 @@ fun HomeScreen(
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
-                                activeSubMenu = "DELETE_CONFIRM"
-                            }
-                        }
-
-                        "DELETE_CONFIRM" -> {
-                            Text(
-                                text = "笔记「${SearchText.displayTitle(target.note)}」及其内容、标签关联和双链都会被永久删除，无法撤销。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            WantTextButton(
-                                onClick = {
-                                    val deleteId = target.note.id
-                                    val deleteTitle = SearchText.displayTitle(target.note)
-                                    menuNote = null
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(150L)
-                                        com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
-                                            repository = repository,
-                                            noteId = deleteId,
-                                            noteTitle = deleteTitle,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "永久删除",
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                val chosen = target
+                                menuNote = null
+                                scope.launch {
+                                    kotlinx.coroutines.delay(60L)
+                                    deleteTarget = chosen
+                                }
                             }
                         }
 
@@ -2040,7 +2016,7 @@ fun HomeScreen(
                         deleteTarget = null
                         menuNote = null
                         scope.launch {
-                            kotlinx.coroutines.delay(60L)
+                            kotlinx.coroutines.delay(180L)
                             com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueSingle(
                                 repository = repository,
                                 noteId = id,
