@@ -594,6 +594,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新节点",
         unconfiguredHint = "尚未配置 Workflowy，请先前往「设置 → 生态互联 → Workflowy」填写 API Key。",
     ),
+    FLOWUS(
+        displayName = "FlowUs",
+        spaceLabel = "目标页面/空间",
+        refreshLabel = "刷新页面",
+        unconfiguredHint = "尚未配置 FlowUs，请先前往「设置 → 生态互联 → FlowUs（息流）」填写 MCP 密钥。",
+    ),
 }
 
 /**
@@ -628,6 +634,7 @@ fun GenericEcosystemSendTargetDialog(
     val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(context).collectAsStateWithLifecycle()
     val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(context).collectAsStateWithLifecycle()
     val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(context).collectAsStateWithLifecycle()
+    val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -648,6 +655,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.YOUDAO -> ydCfg.isConfigured()
         EcosystemSendPlatform.MUSES -> musesCfg.isConfigured()
         EcosystemSendPlatform.WORKFLOWY -> wfCfg.isConfigured()
+        EcosystemSendPlatform.FLOWUS -> fuCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -677,6 +685,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.YOUDAO -> com.davidzhu.wantnote.sync.YoudaoSyncService.availableSpaceOptions(ydCfg)
         EcosystemSendPlatform.MUSES -> com.davidzhu.wantnote.sync.MusesSyncService.availableSpaceOptions(musesCfg)
         EcosystemSendPlatform.WORKFLOWY -> com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(wfCfg)
+        EcosystemSendPlatform.FLOWUS -> com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(fuCfg)
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -810,6 +819,12 @@ fun GenericEcosystemSendTargetDialog(
                     com.davidzhu.wantnote.sync.WorkflowySyncService.verifyAndFetchTargets(context, wfCfg.apiKey).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 Workflowy 节点失败" },
+                    )
+                }
+                EcosystemSendPlatform.FLOWUS -> {
+                    com.davidzhu.wantnote.sync.FlowUsSyncService.verifyAndFetchSpaces(context, fuCfg.resolvedEndpoint(), fuCfg.apiToken).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取 FlowUs 授权页面失败" },
                     )
                 }
             }

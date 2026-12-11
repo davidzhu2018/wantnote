@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.0",
+            date = "2026-12-10",
+            items = listOf(
+                "生态互联新增 FlowUs（息流）双向同步：采用官方 MCP + 密钥方式接入（https://mcp.flowus.cn/message?token=密钥），支持手动单向拉取到指定或新建卡片盒、自定义拉取/推送/双向同步规则，并同步加入跨平台桥接平台池与卡片长按「发送到 FlowUs」",
+                "修正首页卡片长按「发送到…」菜单的平台数量文案，准确显示当前已支持的 26 个平台",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.9",
             date = "2026-12-10",
             items = listOf(

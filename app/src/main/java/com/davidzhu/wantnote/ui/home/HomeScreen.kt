@@ -1245,6 +1245,13 @@ fun HomeScreen(
                                 tags = tagPaths,
                                 targetId = spaceId,
                             ).map { "已发送到 Workflowy「$spaceName」" }
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.FLOWUS ->
+                            com.davidzhu.wantnote.sync.FlowUsSyncService.sendSingleNote(
+                                context = context,
+                                repository = repository,
+                                note = target.note,
+                                spaceId = spaceId,
+                            ).map { "已发送到 FlowUs「$spaceName」" }
                     }
                     busy = false
                     busyLabel = ""
@@ -1313,7 +1320,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（25 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（26 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1746,6 +1753,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Workflowy」中填写 API Key") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.WORKFLOWY to target
+                                }
+                            }
+                            HomeMenuAction("发送到 FlowUs", enabled = !busy) {
+                                menuNote = null
+                                val fuCfg = com.davidzhu.wantnote.sync.FlowUsConfigStore.load(context)
+                                if (!fuCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → FlowUs（息流）」中填写 MCP 密钥") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.FLOWUS to target
                                 }
                             }
                         }

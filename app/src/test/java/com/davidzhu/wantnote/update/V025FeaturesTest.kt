@@ -2209,4 +2209,60 @@ class V025FeaturesTest {
             ),
         )
     }
+
+    @Test
+    fun v0430_flowUsMcp_parsingBlockConversionAndBridgePool() {
+        // 1. 解析 MCP URL / 原始密钥 / mcpServers JSON
+        val (ep1, tok1) = com.davidzhu.wantnote.sync.FlowUsSyncService.parseEndpointAndToken(
+            "",
+            "https://mcp.flowus.cn/message?token=fu_secret_123",
+        )
+        assertEquals("https://mcp.flowus.cn/message", ep1)
+        assertEquals("fu_secret_123", tok1)
+
+        val (ep2, tok2) = com.davidzhu.wantnote.sync.FlowUsSyncService.parseEndpointAndToken(
+            "",
+            """{"mcpServers":{"flowus":{"url":"https://mcp.flowus.cn/message?token=fu_json_456"}}}""",
+        )
+        assertEquals("https://mcp.flowus.cn/message", ep2)
+        assertEquals("fu_json_456", tok2)
+
+        assertEquals(
+            "https://mcp.flowus.cn/message?token=fu_secret_123",
+            com.davidzhu.wantnote.sync.FlowUsSyncService.buildRequestUrl(ep1, tok1),
+        )
+
+        // 2. 页面列表解析与块转 Markdown
+        val searchPayload = org.json.JSONObject(
+            """{"results":[{"id":"pg-001","object":"page","properties":{"title":{"title":[{"plain_text":"FlowUs 测试页"}]}}}]}""",
+        )
+        val pages = com.davidzhu.wantnote.sync.FlowUsSyncService.parsePagesFromPayload(searchPayload)
+        assertEquals(1, pages.size)
+        assertEquals("pg-001", pages.first().id)
+        assertEquals("FlowUs 测试页", pages.first().title)
+
+        val blocksPayload = org.json.JSONObject(
+            """{"results":[
+                {"type":"heading_2","heading_2":{"rich_text":[{"plain_text":"小节标题"}]}},
+                {"type":"paragraph","paragraph":{"rich_text":[{"plain_text":"正文段落"}]}},
+                {"type":"to_do","to_do":{"checked":true,"rich_text":[{"plain_text":"已完成项"}]}}
+            ]}""",
+        )
+        val md = com.davidzhu.wantnote.sync.FlowUsSyncService.blocksPayloadToMarkdown(blocksPayload)
+        assertTrue(md.contains("## 小节标题"))
+        assertTrue(md.contains("正文段落"))
+        assertTrue(md.contains("- [x] 已完成项"))
+
+        // 3. 桥接平台池包含 FlowUs 且支持双向
+        val fu = com.davidzhu.wantnote.sync.BridgePlatform.FLOWUS
+        assertTrue(fu.canPull)
+        assertTrue(fu.canPush)
+        assertTrue(fu in com.davidzhu.wantnote.ui.settings.VISIBLE_BRIDGE_PLATFORMS)
+        val bidir = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = fu,
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.OBSIDIAN,
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL,
+        )
+        assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(bidir))
+    }
 }
