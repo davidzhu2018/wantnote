@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.5",
+            date = "2026-12-11",
+            items = listOf(
+                "修复发送到 FlowUs 时 flowus_create_page 报 validation_error（required=[body]）：全面兼容 OpenAPI 风格 MCP 工具的顶层 body 请求体包裹结构，将 parent 与 properties.title 正确嵌套写入 body 对象内，不再误将请求体容器 body 判定为必填纯文本正文",
+                "生态互联新增 Memos（自托管开源轻笔记）双向同步：支持填写服务器地址与 Access Token，兼容 Memos API v1（自动降级兼容 v0），支持标签扫描、手动单向拉取、创建双向同步规则、单笔记发送（发送菜单更新为 27 个平台），并已加入跨平台桥接平台池",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.4",
             date = "2026-12-11",
             items = listOf(

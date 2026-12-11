@@ -1623,4 +1623,112 @@ class V025FeaturesTest {
         assertTrue(hdBridge!!.canPull)
         assertTrue(hdBridge.canPush)
     }
+
+    @Test
+    fun v0435_flowUsCreatePageBodyWrapper_andMemosSync() {
+        // 1. FlowUs flowus_create_page 使用顶层 required=[body] 对象包裹 parent 与 properties
+        val createSchema = org.json.JSONObject(
+            """{
+              "type": "object",
+              "required": ["body"],
+              "properties": {
+                "body": {
+                  "type": "object",
+                  "required": ["parent", "properties"],
+                  "properties": {
+                    "parent": {
+                      "type": "object",
+                      "properties": { "page_id": { "type": "string" } }
+                    },
+                    "properties": { "type": "object" }
+                  }
+                }
+              }
+            }"""
+        )
+        val createTool = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_create_page",
+            description = "",
+            propertyKeys = setOf("body"),
+            requiredKeys = setOf("body"),
+            inputSchema = createSchema,
+        )
+        val createArgs = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = createTool,
+            targetPageId = null,
+            parentSpaceId = "parent-uuid-001",
+            title = "领导力就是调动身边资源",
+            markdown = "正文第一段",
+            isUpdate = false,
+            includeContent = false,
+        )
+        val bodyObj = createArgs.getJSONObject("body")
+        assertEquals("parent-uuid-001", bodyObj.getJSONObject("parent").getString("page_id"))
+        val titleArr = bodyObj.getJSONObject("properties").getJSONObject("title").getJSONArray("title")
+        assertEquals("领导力就是调动身边资源", titleArr.getJSONObject(0).getJSONObject("text").getString("content"))
+        assertFalse(bodyObj.has("children"))
+
+        // 2. FlowUs flowus_create_page 匿名 body: {type: "object"} 也应兜底填充 parent + properties
+        val opaqueCreateTool = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_create_page",
+            description = "",
+            propertyKeys = setOf("body"),
+            requiredKeys = setOf("body"),
+            inputSchema = org.json.JSONObject("""{"type":"object","required":["body"],"properties":{"body":{"type":"object"}}}"""),
+        )
+        val opaqueArgs = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = opaqueCreateTool,
+            targetPageId = null,
+            parentSpaceId = "parent-uuid-002",
+            title = "匿名 Body 子页",
+            markdown = "正文",
+            isUpdate = false,
+            includeContent = false,
+        )
+        assertEquals("parent-uuid-002", opaqueArgs.getJSONObject("body").getJSONObject("parent").getString("page_id"))
+        assertTrue(opaqueArgs.getJSONObject("body").has("properties"))
+
+        // 3. FlowUs flowus_append_block_children 保持顶层 block_id + body.children
+        val appendTool = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_append_block_children",
+            description = "",
+            propertyKeys = setOf("block_id", "body"),
+            requiredKeys = setOf("block_id", "body"),
+            inputSchema = org.json.JSONObject("""{"type":"object","required":["block_id","body"],"properties":{"block_id":{"type":"string"},"body":{"type":"object","properties":{"children":{"type":"array"}}}}}"""),
+        )
+        val appendArgs = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = appendTool,
+            targetPageId = "child-uuid-999",
+            parentSpaceId = "parent-uuid-001",
+            title = "标题",
+            markdown = "第一行\n第二行",
+            isUpdate = true,
+            includeContent = true,
+        )
+        assertEquals("child-uuid-999", appendArgs.getString("block_id"))
+        assertEquals(2, appendArgs.getJSONObject("body").getJSONArray("children").length())
+
+        // 4. Memos 服务基础解析与桥接平台注册
+        assertEquals("https://memos.example.com", com.davidzhu.wantnote.sync.MemosSyncService.normalizeServerUrl("memos.example.com/api/v1/memos/"))
+        val formatted = com.davidzhu.wantnote.sync.MemosSyncService.formatNoteForMemos(
+            title = "周会复盘",
+            markdown = "整理下周重点任务",
+            targetTagSpace = "work",
+        )
+        assertTrue(formatted.contains("# 周会复盘"))
+        assertTrue(formatted.contains("#work"))
+        val (parsedMemos, nextToken) = com.davidzhu.wantnote.sync.MemosSyncService.parseMemosListResponse(
+            """{"memos":[{"name":"memos/42","content":"# 周会复盘\n整理重点 #work","visibility":"PRIVATE","tags":["work"]}],"nextPageToken":"tok_2"}""",
+            "https://memos.example.com",
+        )
+        assertEquals(1, parsedMemos.size)
+        assertEquals("memos/42", parsedMemos.first().id)
+        assertEquals("tok_2", nextToken)
+        assertTrue(parsedMemos.first().tags.contains("work"))
+
+        val memosBridge = com.davidzhu.wantnote.sync.BridgePlatform.fromId("memos")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.MEMOS, memosBridge)
+        assertTrue(memosBridge!!.canPull)
+        assertTrue(memosBridge.canPush)
+    }
 }

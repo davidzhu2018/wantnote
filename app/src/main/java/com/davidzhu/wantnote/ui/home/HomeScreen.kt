@@ -1258,6 +1258,14 @@ fun HomeScreen(
                                 spaceId = spaceId,
                                 spaceName = spaceName,
                             )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.MEMOS ->
+                            com.davidzhu.wantnote.sync.MemosSyncService.sendSingleNote(
+                                context = context,
+                                repository = repository,
+                                note = target.note,
+                                spaceId = spaceId,
+                                spaceName = spaceName,
+                            )
                     }
                     busy = false
                     busyLabel = ""
@@ -1326,7 +1334,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（26 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（27 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1743,6 +1751,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → FlowUs（息流）」中填写 MCP 密钥") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.FLOWUS to target
+                                }
+                            }
+                            HomeMenuAction("发送到 Memos", enabled = !busy) {
+                                menuNote = null
+                                val memosCfg = com.davidzhu.wantnote.sync.MemosConfigStore.load(context)
+                                if (!memosCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Memos（自托管轻笔记）」中填写服务器地址与 Access Token") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.MEMOS to target
                                 }
                             }
                         }

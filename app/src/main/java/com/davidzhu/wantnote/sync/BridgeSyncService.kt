@@ -60,6 +60,7 @@ enum class BridgePlatform(
     TENCENT_DOCS("tencent_docs", "腾讯文档", true, true, "在线文档目录"),
     KDOCS("kdocs", "金山文档", true, true, "在线文档目录"),
     FLOWUS("flowus", "FlowUs", true, true, "页面/空间"),
+    MEMOS("memos", "Memos", true, true, "标签范围"),
     YOUDAO("youdao", "有道云笔记", true, true, "目录"),
     MUSES("muses", "缪斯记（Muses）", false, true, "空间"),
     WORKFLOWY("workflowy", "Workflowy", false, true, "目标节点"),
@@ -289,6 +290,7 @@ object BridgeSyncService {
             BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.normalizeSpaceKey(raw)
             BridgePlatform.KDOCS -> KDocsSyncService.normalizeSpaceKey(raw)
             BridgePlatform.FLOWUS -> FlowUsSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.MEMOS -> MemosSyncService.normalizeSpaceKey(raw)
             BridgePlatform.YOUDAO -> YoudaoSyncService.normalizeSpaceKey(raw)
             BridgePlatform.MUSES -> MusesSyncService.normalizeSpaceKey(raw).ifBlank { MusesSyncService.DEFAULT_SPACE_SENTINEL }
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.normalizeSpaceKey(raw)
@@ -353,6 +355,7 @@ object BridgeSyncService {
         BridgePlatform.TENCENT_DOCS -> TencentDocsConfigStore.load(context).isConfigured()
         BridgePlatform.KDOCS -> KDocsConfigStore.load(context).isConfigured()
         BridgePlatform.FLOWUS -> FlowUsConfigStore.load(context).isConfigured()
+        BridgePlatform.MEMOS -> MemosConfigStore.load(context).isConfigured()
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).isConfigured()
         BridgePlatform.MUSES -> MusesConfigStore.load(context).isConfigured()
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).isConfigured()
@@ -429,6 +432,8 @@ object BridgeSyncService {
             KDocsSyncService.availableSpaceOptions(KDocsConfigStore.load(context))
         BridgePlatform.FLOWUS ->
             FlowUsSyncService.availableSpaceOptions(FlowUsConfigStore.load(context))
+        BridgePlatform.MEMOS ->
+            MemosSyncService.availableSpaceOptions(MemosConfigStore.load(context))
         BridgePlatform.YOUDAO ->
             YoudaoSyncService.availableSpaceOptions(YoudaoConfigStore.load(context))
         BridgePlatform.MUSES ->
@@ -655,6 +660,7 @@ object BridgeSyncService {
         BridgePlatform.TENCENT_DOCS -> TencentDocsConfigStore.load(context).mappings
         BridgePlatform.KDOCS -> KDocsConfigStore.load(context).mappings
         BridgePlatform.FLOWUS -> FlowUsConfigStore.load(context).mappings
+        BridgePlatform.MEMOS -> MemosConfigStore.load(context).mappings
         BridgePlatform.YOUDAO -> YoudaoConfigStore.load(context).mappings
         BridgePlatform.MUSES -> MusesConfigStore.load(context).mappings
         BridgePlatform.WORKFLOWY -> WorkflowyConfigStore.load(context).mappings
@@ -788,6 +794,11 @@ object BridgeSyncService {
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
                 if (filtered.size != c.mappings.size) FlowUsConfigStore.save(context, c.copy(mappings = filtered))
             }
+            BridgePlatform.MEMOS -> {
+                val c = MemosConfigStore.load(context)
+                val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
+                if (filtered.size != c.mappings.size) MemosConfigStore.save(context, c.copy(mappings = filtered))
+            }
             BridgePlatform.YOUDAO -> {
                 val c = YoudaoConfigStore.load(context)
                 val filtered = c.mappings.filterNot { it.localNoteId in deletedNoteIds }
@@ -919,6 +930,7 @@ object BridgeSyncService {
             BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.KDOCS -> KDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.FLOWUS -> FlowUsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.MEMOS -> MemosSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.READWISE -> {
                 val boxMapJson = JSONObject().apply {
@@ -1067,6 +1079,7 @@ object BridgeSyncService {
             BridgePlatform.TENCENT_DOCS -> TencentDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.KDOCS -> KDocsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.FLOWUS -> FlowUsSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
+            BridgePlatform.MEMOS -> MemosSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YOUDAO -> YoudaoSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.MUSES -> MusesSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.WORKFLOWY -> WorkflowySyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()

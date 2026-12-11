@@ -93,6 +93,7 @@ private enum class EcosystemPage(val title: String) {
     TENCENT_DOCS("腾讯文档"),
     KDOCS("金山文档"),
     FLOWUS("FlowUs"),
+    MEMOS("Memos"),
     YOUDAO("有道云笔记"),
     MUSES("缪斯记（Muses）"),
     WORKFLOWY("Workflowy"),
@@ -167,6 +168,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val tdCfg by com.davidzhu.wantnote.sync.TencentDocsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val kdCfg by com.davidzhu.wantnote.sync.KDocsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val memosCfg by com.davidzhu.wantnote.sync.MemosConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -456,6 +458,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.FLOWUS },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "Memos（自托管轻笔记）",
+                        subtitle = if (memosCfg.isConfigured()) {
+                            "已连接 ${memosCfg.resolvedBaseUrl().removePrefix("https://").removePrefix("http://")} · 标签 ${memosCfg.cachedTags.size} 个 · 同步规则 ${memosCfg.rules.size} 条"
+                        } else {
+                            "通过服务器地址 + Access Token 连接开源 Memos，支持双向同步规则、单笔记发送与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.MEMOS },
                     )
 
                 }
@@ -824,6 +838,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "FlowUs（息流）", onBack = { page = EcosystemPage.MENU }, platformKey = "flowus", onOpenHistory = { page = EcosystemPage.HISTORY })
                 FlowUsSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.MEMOS -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Memos（自托管轻笔记）", onBack = { page = EcosystemPage.MENU }, platformKey = "memos", onOpenHistory = { page = EcosystemPage.HISTORY })
+                MemosSyncSubPage(snackbar = snackbar)
             }
         }
 

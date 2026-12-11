@@ -952,7 +952,7 @@ object FlowUsSyncService {
             isUpdate = false,
             includeContent = mustInlineBody,
         )
-        var sentBodyInline = mustInlineBody && hasBodyArgument(initialArgs)
+        var sentBodyInline = mustInlineBody && hasBodyArgument(initialArgs, createTool)
         val resp = try {
             callTool(session, createTool.name, initialArgs)
         } catch (firstErr: Throwable) {
@@ -962,11 +962,14 @@ object FlowUsSyncService {
                 msg.contains("参数") ||
                 msg.contains("schema", ignoreCase = true) ||
                 msg.contains("invalid", ignoreCase = true)
-            // 若带 parent.page_id 被拒且 schema 同时含 type，补一次带 type:"page_id" 的 parent 重试
-            val parentObj = initialArgs.optJSONObject("parent")
+            // 若带 parent.page_id 被拒且 schema 同时含 type，补一次带 type:"page_id" 的 parent 重试（兼容顶层 parent 与 body.parent）
+            val retryBodyKey = findRequestBodyContainerKey(createTool, createTool.inputSchema?.optJSONObject("properties"))
+            val parentHolder = if (retryBodyKey != null) initialArgs.optJSONObject(retryBodyKey) else initialArgs
+            val parentObj = parentHolder?.optJSONObject("parent")
             if (isValidation && parentObj != null && !parentObj.has("type") && effectiveParent != ALL_PAGES_SENTINEL) {
                 val retryArgs = JSONObject(initialArgs.toString())
-                retryArgs.optJSONObject("parent")?.put("type", "page_id")
+                val retryHolder = if (retryBodyKey != null) retryArgs.optJSONObject(retryBodyKey) else retryArgs
+                retryHolder?.optJSONObject("parent")?.put("type", "page_id")
                 try {
                     callTool(session, createTool.name, retryArgs)
                 } catch (secondErr: Throwable) {
@@ -1082,7 +1085,7 @@ object FlowUsSyncService {
         if (lines.isEmpty()) return null
 
         val propSchemas = appendTool.inputSchema?.optJSONObject("properties")
-        val bodyContainerKey = findBlockBodyContainerKey(appendTool, propSchemas)
+        val bodyContainerKey = findRequestBodyContainerKey(appendTool, propSchemas)
         val nestedBlockKey = if (bodyContainerKey != null) {
             val subProps = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey), "children")?.optJSONObject("properties")
             listOf("children", "blocks").firstOrNull { subProps?.has(it) == true } ?: "children"
@@ -1200,33 +1203,99 @@ object FlowUsSyncService {
         return arr
     }
 
-    /** 识别如 flowus_append_block_children(block_id, body={children:[...]}) 的嵌套对象容器键。 */
-    private fun findBlockBodyContainerKey(tool: FlowUsMcpTool, propSchemas: JSONObject?): String? {
-        val isBlockTool = tool.name.contains("block", ignoreCase = true) || tool.name.contains("append", ignoreCase = true)
+    /**
+     * 0.43.5：识别 OpenAPI 风格 MCP 工具的顶层请求体包裹键（如 flowus_create_page(body={parent,properties})
+     * 或 flowus_append_block_children(block_id, body={children:[...]})）。
+     */
+    private fun findRequestBodyContainerKey(tool: FlowUsMcpTool, propSchemas: JSONObject?): String? {
+        val lowerName = tool.name.lowercase()
+        val isStructuredWriteTool = lowerName.contains("block") ||
+            lowerName.contains("append") ||
+            lowerName.contains("create_page") ||
+            lowerName.contains("update_page") ||
+            lowerName.contains("edit_page") ||
+            lowerName.contains("create_doc")
         return listOf("body", "payload", "data").firstOrNull { k ->
             if (k !in tool.propertyKeys) return@firstOrNull false
             val schema = propSchemas?.optJSONObject(k)
             val types = schemaTypes(schema)
-            val subProps = findSubObjectSchema(schema, "children")?.optJSONObject("properties")
-            val hasNestedBlocks = subProps?.has("children") == true || subProps?.has("blocks") == true
-            hasNestedBlocks || ("object" in types && "string" !in types) || (isBlockTool && k == "body" && "string" !in types)
+            val subProps = findSubObjectSchema(schema)?.optJSONObject("properties")
+            val hasNestedStructuredKeys = subProps?.has("children") == true ||
+                subProps?.has("blocks") == true ||
+                subProps?.has("parent") == true ||
+                subProps?.has("properties") == true
+            hasNestedStructuredKeys ||
+                ("object" in types && "string" !in types) ||
+                (isStructuredWriteTool && k == "body" && "string" !in types)
         }
     }
 
-    private fun hasBodyArgument(args: JSONObject): Boolean =
-        args.has("markdown") || args.has("content") || args.has("body") ||
-            args.has("text") || args.has("children") || args.has("blocks")
+    private fun extractRequiredSet(schema: JSONObject?): Set<String> = buildSet {
+        val reqArr = schema?.optJSONArray("required") ?: return@buildSet
+        for (i in 0 until reqArr.length()) {
+            val k = reqArr.optString(i).trim()
+            if (k.isNotBlank()) add(k)
+        }
+    }
 
-    private fun bodyArgIsRequired(tool: FlowUsMcpTool): Boolean =
-        tool.requiredKeys.any { it.lowercase() in setOf("markdown", "content", "body", "text", "children", "blocks") }
+    private fun hasBodyArgument(args: JSONObject, tool: FlowUsMcpTool): Boolean {
+        if (args.has("markdown") || args.has("content") || args.has("text") ||
+            args.has("children") || args.has("blocks")
+        ) {
+            return true
+        }
+        val bodyContainerKey = findRequestBodyContainerKey(tool, tool.inputSchema?.optJSONObject("properties"))
+        if (bodyContainerKey != null) {
+            val nested = args.optJSONObject(bodyContainerKey) ?: return false
+            return nested.has("markdown") || nested.has("content") || nested.has("text") ||
+                nested.has("children") || nested.has("blocks")
+        }
+        return args.opt("body") is String
+    }
+
+    private fun bodyArgIsRequired(tool: FlowUsMcpTool): Boolean {
+        val propSchemas = tool.inputSchema?.optJSONObject("properties")
+        val bodyContainerKey = findRequestBodyContainerKey(tool, propSchemas)
+        if (bodyContainerKey != null) {
+            val subSchema = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey))
+            val innerRequired = extractRequiredSet(subSchema)
+            return innerRequired.any { it.lowercase() in setOf("markdown", "content", "text", "children", "blocks") }
+        }
+        return tool.requiredKeys.any { it.lowercase() in setOf("markdown", "content", "body", "text", "children", "blocks") }
+    }
 
     private fun toolNeedsParentId(tool: FlowUsMcpTool): Boolean {
-        val parentKey = tool.propertyKeys.firstOrNull {
+        val propSchemas = tool.inputSchema?.optJSONObject("properties")
+        val bodyContainerKey = findRequestBodyContainerKey(tool, propSchemas)
+        val effectivePropSchemas = if (bodyContainerKey != null) {
+            findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey))?.optJSONObject("properties") ?: propSchemas
+        } else {
+            propSchemas
+        }
+        val effectiveKeys = if (effectivePropSchemas != null) {
+            buildSet {
+                val it = effectivePropSchemas.keys()
+                while (it.hasNext()) add(it.next())
+            }
+        } else {
+            tool.propertyKeys
+        }
+        val effectiveRequired = if (bodyContainerKey != null) {
+            val subSchema = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey))
+            val innerReq = extractRequiredSet(subSchema)
+            // 若 body 是无详细子属性的匿名 object，flowus_create_page 默认需要 parent.page_id
+            if (subSchema?.optJSONObject("properties") == null && tool.name.contains("create", ignoreCase = true)) {
+                return true
+            }
+            innerReq
+        } else {
+            tool.requiredKeys
+        }
+        val parentKey = effectiveKeys.firstOrNull {
             it.lowercase() in setOf("parent", "parent_id", "parentid", "parent_page_id", "parentpageid")
         } ?: return false
-        if (parentKey in tool.requiredKeys) {
-            // 若 parent 明确支持 workspace，则不一定需要 page_id
-            val pSchema = tool.inputSchema?.optJSONObject("properties")?.optJSONObject(parentKey)
+        if (parentKey in effectiveRequired) {
+            val pSchema = effectivePropSchemas?.optJSONObject(parentKey)
             val wsSchema = findSubObjectSchema(pSchema, "workspace")
             if (wsSchema?.optJSONObject("properties")?.has("workspace") == true) return false
             return true
@@ -1317,27 +1386,60 @@ object FlowUsSyncService {
         includeContent: Boolean = true,
     ): JSONObject {
         val args = JSONObject()
-        val props = tool.propertyKeys
-        val propSchemas = tool.inputSchema?.optJSONObject("properties")
+        val topProps = tool.propertyKeys
+        val topPropSchemas = tool.inputSchema?.optJSONObject("properties")
         val resolvedParent = parentSpaceId.takeIf { it.isNotBlank() && it != ALL_PAGES_SENTINEL }.orEmpty()
 
-        // 1. 目标 ID（更新/追加）或父页面（新建）
+        // 1. 路径/目标 ID 参数始终位于顶层（如 block_id / page_id）
         if (isUpdate && !targetPageId.isNullOrBlank()) {
             val preferBlockId = tool.name.contains("block", ignoreCase = true) || "block_id" in tool.requiredKeys
             when {
-                preferBlockId && "block_id" in props -> args.put("block_id", targetPageId)
-                preferBlockId && "blockId" in props -> args.put("blockId", targetPageId)
-                "page_id" in props -> args.put("page_id", targetPageId)
-                "pageId" in props -> args.put("pageId", targetPageId)
-                "block_id" in props -> args.put("block_id", targetPageId)
-                "blockId" in props -> args.put("blockId", targetPageId)
-                "id" in props -> args.put("id", targetPageId)
+                preferBlockId && "block_id" in topProps -> args.put("block_id", targetPageId)
+                preferBlockId && "blockId" in topProps -> args.put("blockId", targetPageId)
+                "page_id" in topProps -> args.put("page_id", targetPageId)
+                "pageId" in topProps -> args.put("pageId", targetPageId)
+                "block_id" in topProps -> args.put("block_id", targetPageId)
+                "blockId" in topProps -> args.put("blockId", targetPageId)
+                "id" in topProps -> args.put("id", targetPageId)
+            }
+        }
+
+        // 2. 判断是否存在顶层请求体包裹键（如 flowus_create_page(body={parent,properties}) / flowus_append_block_children(block_id, body={children})）
+        val bodyContainerKey = findRequestBodyContainerKey(tool, topPropSchemas)
+        val bodyObj = if (bodyContainerKey != null) JSONObject() else args
+        val bodySubSchema = if (bodyContainerKey != null) {
+            findSubObjectSchema(topPropSchemas?.optJSONObject(bodyContainerKey))
+        } else {
+            null
+        }
+        val payloadPropSchemas = if (bodyContainerKey != null) {
+            bodySubSchema?.optJSONObject("properties")
+        } else {
+            topPropSchemas
+        }
+        val payloadProps: Set<String> = if (bodyContainerKey != null) {
+            if (payloadPropSchemas != null) {
+                buildSet {
+                    val it = payloadPropSchemas.keys()
+                    while (it.hasNext()) add(it.next())
+                }
+            } else {
+                emptySet()
             }
         } else {
-            // parent_type / parentType
-            val parentTypeKey = listOf("parent_type", "parentType").firstOrNull { it in props }
+            topProps
+        }
+        val payloadRequired: Set<String> = if (bodyContainerKey != null) {
+            extractRequiredSet(bodySubSchema)
+        } else {
+            tool.requiredKeys
+        }
+
+        // 3. 填充父页面（新建模式）
+        if (!isUpdate) {
+            val parentTypeKey = listOf("parent_type", "parentType").firstOrNull { it in payloadProps }
             if (parentTypeKey != null) {
-                val enums = extractEnum(propSchemas?.optJSONObject(parentTypeKey))
+                val enums = extractEnum(payloadPropSchemas?.optJSONObject(parentTypeKey))
                 val chosen = if (resolvedParent.isNotBlank()) {
                     enums.firstOrNull { it.equals("page_id", ignoreCase = true) || it.equals("page", ignoreCase = true) }
                         ?: enums.firstOrNull()
@@ -1346,30 +1448,21 @@ object FlowUsSyncService {
                     enums.firstOrNull { it.equals("workspace", ignoreCase = true) || it.equals("space", ignoreCase = true) }
                         ?: enums.firstOrNull()
                 }
-                if (!chosen.isNullOrBlank()) args.put(parentTypeKey, chosen)
+                if (!chosen.isNullOrBlank()) bodyObj.put(parentTypeKey, chosen)
             }
 
             // parent 对象或字符串
-            if ("parent" in props) {
-                val pSchema = propSchemas?.optJSONObject("parent")
+            if ("parent" in payloadProps) {
+                val pSchema = payloadPropSchemas?.optJSONObject("parent")
                 val pTypes = schemaTypes(pSchema)
                 if ("string" in pTypes && "object" !in pTypes) {
-                    if (resolvedParent.isNotBlank()) args.put("parent", resolvedParent)
+                    if (resolvedParent.isNotBlank()) bodyObj.put("parent", resolvedParent)
                 } else if (resolvedParent.isNotBlank()) {
                     val objSchema = findSubObjectSchema(pSchema, "page_id")
                     val subProps = objSchema?.optJSONObject("properties")
-                    val subRequired = buildSet {
-                        val reqArr = objSchema?.optJSONArray("required")
-                        if (reqArr != null) {
-                            for (i in 0 until reqArr.length()) {
-                                val k = reqArr.optString(i).trim()
-                                if (k.isNotBlank()) add(k)
-                            }
-                        }
-                    }
+                    val subRequired = extractRequiredSet(objSchema)
                     val parentObj = JSONObject()
                     if (subProps != null) {
-                        // 0.43.3：FlowUs Developer API 规范要求 parent 为 {"page_id":"..."}，仅当 schema 明确将 type 列为必填时才附带 type
                         if (subProps.has("type") && "type" in subRequired) {
                             val typeEnums = extractEnum(subProps.optJSONObject("type"))
                             val typeVal = typeEnums.firstOrNull { it.equals("page_id", ignoreCase = true) || it.equals("page", ignoreCase = true) }
@@ -1388,91 +1481,106 @@ object FlowUsSyncService {
                     } else {
                         parentObj.put("page_id", resolvedParent)
                     }
-                    args.put("parent", parentObj)
-                } else if ("parent" in tool.requiredKeys) {
+                    bodyObj.put("parent", parentObj)
+                } else if ("parent" in payloadRequired) {
                     val wsSchema = findSubObjectSchema(pSchema, "workspace")
                     val subProps = wsSchema?.optJSONObject("properties")
                     if (subProps?.has("workspace") == true) {
                         val wsObj = JSONObject().put("workspace", true)
                         if (subProps.has("type")) wsObj.put("type", "workspace")
-                        args.put("parent", wsObj)
+                        bodyObj.put("parent", wsObj)
                     }
                 }
+            } else if (bodyContainerKey != null && payloadPropSchemas == null && resolvedParent.isNotBlank()) {
+                // 0.43.5：当 body 为无详细 properties 声明的匿名 object 时，按 FlowUs 官方 create_page 规范写入 parent
+                bodyObj.put("parent", JSONObject().put("page_id", resolvedParent))
             }
 
             // parent_id / parentId / parent_page_id / parentPageId / page_id
             if (resolvedParent.isNotBlank()) {
-                val pidKey = listOf("parent_id", "parentId", "parent_page_id", "parentPageId").firstOrNull { it in props }
+                val pidKey = listOf("parent_id", "parentId", "parent_page_id", "parentPageId").firstOrNull { it in payloadProps }
                 if (pidKey != null) {
-                    args.put(pidKey, resolvedParent)
-                } else if (!args.has("parent")) {
-                    val fallbackPageKey = listOf("page_id", "pageId").firstOrNull { it in props }
-                    if (fallbackPageKey != null) args.put(fallbackPageKey, resolvedParent)
+                    bodyObj.put(pidKey, resolvedParent)
+                } else if (!bodyObj.has("parent")) {
+                    val fallbackPageKey = listOf("page_id", "pageId").firstOrNull { it in payloadProps }
+                    if (fallbackPageKey != null) bodyObj.put(fallbackPageKey, resolvedParent)
                 }
             }
         }
 
-        // 2. page_type / pageType（若必填）
-        val pageTypeKey = listOf("page_type", "pageType").firstOrNull { it in tool.requiredKeys }
-        if (pageTypeKey != null && !args.has(pageTypeKey)) {
-            val enums = extractEnum(propSchemas?.optJSONObject(pageTypeKey))
+        // 4. page_type / pageType（若必填）
+        val pageTypeKey = listOf("page_type", "pageType").firstOrNull { it in payloadRequired }
+        if (pageTypeKey != null && !bodyObj.has(pageTypeKey)) {
+            val enums = extractEnum(payloadPropSchemas?.optJSONObject(pageTypeKey))
             val chosen = enums.firstOrNull { it.equals("page", ignoreCase = true) || it.equals("document", ignoreCase = true) }
                 ?: enums.firstOrNull()
                 ?: "page"
-            args.put(pageTypeKey, chosen)
+            bodyObj.put(pageTypeKey, chosen)
         }
 
-        // 3. 标题与 properties（严格按 schema 类型填充）
-        val titleKey = listOf("title", "name").firstOrNull { it in props }
-        if (titleKey != null && (!isUpdate || titleKey in tool.requiredKeys)) {
-            val tTypes = schemaTypes(propSchemas?.optJSONObject(titleKey))
+        // 5. 标题与 properties（严格按 schema 类型填充）
+        val titleKey = listOf("title", "name").firstOrNull { it in payloadProps }
+        if (titleKey != null && (!isUpdate || titleKey in payloadRequired)) {
+            val tTypes = schemaTypes(payloadPropSchemas?.optJSONObject(titleKey))
             if ("array" in tTypes && "string" !in tTypes) {
-                args.put(titleKey, buildRichTextArray(title))
+                bodyObj.put(titleKey, buildRichTextArray(title))
             } else {
-                args.put(titleKey, title)
+                bodyObj.put(titleKey, title)
             }
         }
-        if ("properties" in props && ("properties" in tool.requiredKeys || !isUpdate)) {
-            args.put("properties", buildTitleProperties(title))
+        if ("properties" in payloadProps && ("properties" in payloadRequired || !isUpdate)) {
+            bodyObj.put("properties", buildTitleProperties(title))
+        } else if (!isUpdate && bodyContainerKey != null && payloadPropSchemas == null) {
+            // 0.43.5：当 body 为匿名 object 时，按 FlowUs 官方规范填充 properties.title
+            bodyObj.put("properties", buildTitleProperties(title))
         }
 
-        // 4. 正文内容（兼容嵌套 body.children 对象、顶层 children/blocks 数组以及纯字符串 markdown/content）
+        // 6. 正文内容（兼容嵌套 body.children、顶层 children/blocks 以及纯字符串 markdown/content）
         if (includeContent && markdown.isNotBlank()) {
-            val bodyContainerKey = findBlockBodyContainerKey(tool, propSchemas)
-            val topBlockKey = listOf("children", "blocks").firstOrNull { it in props }
+            val blockKey = listOf("children", "blocks").firstOrNull { it in payloadProps }
             val stringContentKey = listOf("markdown", "content", "body", "text").firstOrNull { k ->
-                k in props && k != bodyContainerKey && run {
-                    val types = schemaTypes(propSchemas?.optJSONObject(k))
+                k in payloadProps && run {
+                    val types = schemaTypes(payloadPropSchemas?.optJSONObject(k))
                     "object" !in types && (types.isEmpty() || "string" in types)
                 }
             }
-            if (bodyContainerKey != null) {
-                val containerSchema = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey), "children")
-                val subProps = containerSchema?.optJSONObject("properties")
-                val nestedBlockKey = listOf("children", "blocks").firstOrNull { subProps?.has(it) == true } ?: "children"
-                val itemSchema = findSubObjectSchema(subProps?.optJSONObject(nestedBlockKey)?.optJSONObject("items"))
-                args.put(
-                    bodyContainerKey,
-                    JSONObject().put(nestedBlockKey, markdownToFlowUsBlocks(markdown, itemSchema)),
-                )
-            } else if (stringContentKey != null) {
-                args.put(stringContentKey, markdown)
-            } else if (topBlockKey != null) {
-                val bSchema = propSchemas?.optJSONObject(topBlockKey)
+            if (stringContentKey != null) {
+                bodyObj.put(stringContentKey, markdown)
+            } else if (blockKey != null) {
+                val bSchema = payloadPropSchemas?.optJSONObject(blockKey)
                 val bTypes = schemaTypes(bSchema)
                 if ("string" in bTypes && "array" !in bTypes) {
-                    args.put(topBlockKey, markdown)
+                    bodyObj.put(blockKey, markdown)
                 } else {
                     val itemSchema = findSubObjectSchema(bSchema?.optJSONObject("items"))
-                    args.put(topBlockKey, markdownToFlowUsBlocks(markdown, itemSchema))
+                    bodyObj.put(blockKey, markdownToFlowUsBlocks(markdown, itemSchema))
                 }
+            } else if (bodyContainerKey != null && payloadPropSchemas == null) {
+                // 匿名 body 容器（如 flowus_append_block_children）默认使用 children
+                bodyObj.put("children", markdownToFlowUsBlocks(markdown, null))
             }
         }
 
-        // 5. 兜底填充其他未覆盖的 required 字段（如带 default / enum 的必填参数）
+        // 7. 兜底填充 body 内未覆盖的 required 字段
+        if (bodyContainerKey != null) {
+            for (rk in payloadRequired) {
+                if (bodyObj.has(rk)) continue
+                val s = payloadPropSchemas?.optJSONObject(rk) ?: continue
+                when {
+                    s.has("default") -> bodyObj.put(rk, s.get("default"))
+                    extractEnum(s).isNotEmpty() -> bodyObj.put(rk, extractEnum(s).first())
+                    "boolean" in schemaTypes(s) -> bodyObj.put(rk, false)
+                    "array" in schemaTypes(s) -> bodyObj.put(rk, JSONArray())
+                    "object" in schemaTypes(s) -> bodyObj.put(rk, JSONObject())
+                }
+            }
+            args.put(bodyContainerKey, bodyObj)
+        }
+
+        // 8. 兜底填充顶层未覆盖的 required 字段
         for (rk in tool.requiredKeys) {
             if (args.has(rk)) continue
-            val s = propSchemas?.optJSONObject(rk) ?: continue
+            val s = topPropSchemas?.optJSONObject(rk) ?: continue
             when {
                 s.has("default") -> args.put(rk, s.get("default"))
                 extractEnum(s).isNotEmpty() -> args.put(rk, extractEnum(s).first())

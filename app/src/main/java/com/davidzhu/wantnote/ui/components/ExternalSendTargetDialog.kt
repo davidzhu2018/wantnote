@@ -600,6 +600,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新页面",
         unconfiguredHint = "尚未配置 FlowUs，请先前往「设置 → 生态互联 → FlowUs（息流）」填写 MCP 密钥。",
     ),
+    MEMOS(
+        displayName = "Memos",
+        spaceLabel = "目标标签范围",
+        refreshLabel = "刷新标签",
+        unconfiguredHint = "尚未配置 Memos，请先前往「设置 → 生态互联 → Memos（自托管轻笔记）」填写服务器地址与 Access Token。",
+    ),
 }
 
 /**
@@ -635,6 +641,7 @@ fun GenericEcosystemSendTargetDialog(
     val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(context).collectAsStateWithLifecycle()
     val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(context).collectAsStateWithLifecycle()
     val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(context).collectAsStateWithLifecycle()
+    val memosCfg by com.davidzhu.wantnote.sync.MemosConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -656,6 +663,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.MUSES -> musesCfg.isConfigured()
         EcosystemSendPlatform.WORKFLOWY -> wfCfg.isConfigured()
         EcosystemSendPlatform.FLOWUS -> fuCfg.isConfigured()
+        EcosystemSendPlatform.MEMOS -> memosCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -686,6 +694,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.MUSES -> com.davidzhu.wantnote.sync.MusesSyncService.availableSpaceOptions(musesCfg)
         EcosystemSendPlatform.WORKFLOWY -> com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(wfCfg)
         EcosystemSendPlatform.FLOWUS -> com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(fuCfg)
+        EcosystemSendPlatform.MEMOS -> com.davidzhu.wantnote.sync.MemosSyncService.availableSpaceOptions(memosCfg)
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -825,6 +834,17 @@ fun GenericEcosystemSendTargetDialog(
                     com.davidzhu.wantnote.sync.FlowUsSyncService.verifyAndFetchSpaces(context, fuCfg.apiToken, fuCfg.resolvedEndpoint()).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 FlowUs 授权页面失败" },
+                    )
+                }
+                EcosystemSendPlatform.MEMOS -> {
+                    com.davidzhu.wantnote.sync.MemosSyncService.verifyAndFetchSpaces(
+                        context = context,
+                        rawServerUrl = memosCfg.serverUrl,
+                        rawToken = memosCfg.accessToken,
+                        defaultVisibility = memosCfg.defaultVisibility,
+                    ).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取 Memos 标签失败" },
                     )
                 }
             }
