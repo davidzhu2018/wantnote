@@ -1867,4 +1867,76 @@ class V025FeaturesTest {
         assertFalse(ann.getBoolean("code"))
         assertEquals("default", ann.getString("color"))
     }
+
+    @Test
+    fun v0439_linkoMcpAndBridgeSupport() {
+        assertEquals("https://mcp.linko.study/mcp", com.davidzhu.wantnote.sync.LinkoSyncService.normalizeEndpoint("https://mcp.linko.study"))
+        assertEquals("https://mcp.linko.study/mcp", com.davidzhu.wantnote.sync.LinkoSyncService.normalizeEndpoint(""))
+        val json = """
+            {
+              "mcpServers": {
+                "linko": {
+                  "url": "https://mcp.linko.study/mcp",
+                  "headers": { "Authorization": "Bearer linko_tok_123" }
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = com.davidzhu.wantnote.sync.LinkoSyncService.parseMcpConfigJson(json)
+        assertTrue(parsed != null)
+        assertEquals("https://mcp.linko.study/mcp", parsed!!.first)
+        assertEquals("linko_tok_123", parsed.second)
+
+        val spacesPayload = org.json.JSONObject("""{"topics":["Reading","AI"],"tags":["#work","swift"]}""")
+        val spaces = com.davidzhu.wantnote.sync.LinkoSyncService.parseSpacesFromPayload(spacesPayload)
+        assertEquals(4, spaces.size)
+        assertTrue(spaces.any { it.id == "topic:Reading" && it.kind == "topic" })
+        assertTrue(spaces.any { it.id == "tag:work" && it.kind == "tag" })
+
+        val noteTool = com.davidzhu.wantnote.sync.LinkoMcpTool(
+            name = "create_note",
+            propertyKeys = setOf("title", "content", "tags", "topic"),
+            requiredKeys = setOf("title", "content"),
+        )
+        val args = com.davidzhu.wantnote.sync.LinkoSyncService.buildNoteWriteArgs(
+            tool = noteTool,
+            noteId = null,
+            title = "测试笔记",
+            markdown = "正文内容",
+            tags = listOf("阅读"),
+            topic = "AI",
+        )
+        assertEquals("测试笔记", args.getString("title"))
+        assertEquals("正文内容", args.getString("content"))
+        assertEquals("AI", args.getString("topic"))
+        assertEquals(1, args.getJSONArray("tags").length())
+
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.entries.any { it.id == "linko" && it.canPull && it.canPush })
+    }
+
+    @Test
+    fun v0439_flowUsDetectsRestErrorsAndEmptyAppendResponses() {
+        val errPayload = org.json.JSONObject("""{"object":"error","status":400,"code":"validation_error","message":"请求参数验证失败"}""")
+        val errMsg = com.davidzhu.wantnote.sync.FlowUsSyncService.extractErrorMessageFromPayload(errPayload)
+        assertTrue(errMsg != null)
+        assertTrue(errMsg!!.contains("validation_error"))
+        assertFalse(com.davidzhu.wantnote.sync.FlowUsSyncService.isAppendResponseNonEmpty(errPayload))
+
+        val emptyResults = org.json.JSONObject("""{"object":"list","results":[]}""")
+        assertFalse(com.davidzhu.wantnote.sync.FlowUsSyncService.isAppendResponseNonEmpty(emptyResults))
+
+        val nonEmptyResults = org.json.JSONObject("""{"object":"list","results":[{"id":"blk-1","type":"paragraph"}]}""")
+        assertTrue(com.davidzhu.wantnote.sync.FlowUsSyncService.isAppendResponseNonEmpty(nonEmptyResults))
+
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(
+            "普通段落",
+            forceUseDataKey = true,
+            forceIncludeObject = false,
+        )
+        assertEquals(1, blocks.length())
+        val b0 = blocks.getJSONObject(0)
+        assertFalse(b0.has("object"))
+        assertEquals("default", b0.getJSONObject("data").getString("text_color"))
+        assertEquals("default", b0.getJSONObject("data").getString("background_color"))
+    }
 }

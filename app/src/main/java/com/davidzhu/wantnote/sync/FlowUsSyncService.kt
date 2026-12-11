@@ -515,13 +515,58 @@ object FlowUsSyncService {
             throw IllegalStateException(readable)
         }
         val payload = unwrapToolPayload(result)
-        if (payload.optString("status").equals("error", ignoreCase = true)) {
-            val msg = payload.optString("message").ifBlank { payload.toString() }
-            val errType = payload.optString("errorType")
-            val detail = if (errType.isNotBlank()) "[$errType] $msg" else msg
-            throw IllegalStateException(detail)
+        extractErrorMessageFromPayload(payload)?.let { errMsg ->
+            throw IllegalStateException(errMsg)
         }
         return payload
+    }
+
+    internal fun extractErrorMessageFromPayload(payload: JSONObject): String? {
+        val statusStr = payload.optString("status").trim()
+        val statusNum = payload.optInt("status", 0)
+        val statusCodeNum = payload.optInt("statusCode", 0)
+        val codeNum = payload.optInt("code", 0)
+        val objectStr = payload.optString("object").trim()
+        val hasFalseSuccess = payload.has("success") && !payload.optBoolean("success", true)
+        val errObj = payload.optJSONObject("error")
+        val errStr = if (errObj != null) {
+            errObj.optString("message").ifBlank { errObj.toString() }
+        } else {
+            payload.optString("error").trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.equals("false", ignoreCase = true) }.orEmpty()
+        }
+        val isError = statusStr.equals("error", ignoreCase = true) ||
+            objectStr.equals("error", ignoreCase = true) ||
+            statusNum >= 400 ||
+            statusCodeNum >= 400 ||
+            codeNum >= 400 ||
+            hasFalseSuccess ||
+            errStr.isNotBlank()
+        if (!isError) return null
+        val errType = payload.optString("errorType").ifBlank { payload.optString("code").takeIf { it.isNotBlank() && it.toIntOrNull() == null }.orEmpty() }.trim()
+        val msg = payload.optString("message").ifBlank { errStr }.ifBlank { payload.toString().take(240) }.trim()
+        return if (errType.isNotBlank() && !msg.contains(errType, ignoreCase = true)) "[$errType] $msg" else msg
+    }
+
+    internal fun isAppendResponseNonEmpty(payload: JSONObject): Boolean {
+        if (extractErrorMessageFromPayload(payload) != null) return false
+        val arr = payload.optJSONArray("results")
+            ?: payload.optJSONArray("blocks")
+            ?: payload.optJSONArray("children")
+            ?: payload.optJSONArray("items")
+            ?: payload.optJSONObject("data")?.let { d ->
+                d.optJSONArray("results") ?: d.optJSONArray("blocks") ?: d.optJSONArray("children")
+            }
+        if (arr != null) return arr.length() > 0
+        if (payload.optString("id").isNotBlank() || payload.optString("block_id").isNotBlank()) return true
+        val raw = payload.optString("rawText").trim()
+        if (raw.isNotBlank()) {
+            if (raw.contains("validation_error", ignoreCase = true) ||
+                raw.contains("未通过", ignoreCase = true) ||
+                raw.contains("\"object\":\"error\"", ignoreCase = true)
+            ) return false
+            return true
+        }
+        return payload.length() > 0
     }
 
     internal fun extractToolText(result: JSONObject): String {
@@ -994,7 +1039,9 @@ object FlowUsSyncService {
             throw IllegalStateException("FlowUs 创建子页面未返回新页面 ID，请检查目标页面是否已添加该应用插件并开启「插入/更新内容」权限（返回：${resp.toString().take(180)}）")
         }
 
-        // 4. 显式写入子页面正文，并在有读取工具时回读校验（防止服务器 200 静默吞掉不匹配的块结构）
+        // 4. 显式写入子页面正文：优先走 MCP 追加工具，若 MCP Schema 校验失败或回读为空，
+        // 自动直连 FlowUs 官方 Blocks REST API（PATCH https://api.flowus.cn/v1/blocks/{id}/children）补写并校验，
+        // 彻底避免因 MCP 代理层静默丢块导致创建出空页面。
         if (markdown.isNotBlank()) {
             val appendTool = session.tools.values.filter { t ->
                 val n = t.name.lowercase()
@@ -1010,30 +1057,44 @@ object FlowUsSyncService {
                 }
             }.firstOrNull()
 
-            if (!sentBodyInline) {
-                if (appendTool == null) {
-                    throw IllegalStateException("子页面「$cleanTitle」已创建，但 FlowUs MCP 未提供写入正文工具，请确认应用插件已勾选「插入/更新内容」权限")
-                }
-                val usedDataKey = appendMarkdownToChildPage(session, appendTool, createdId, effectiveParent, cleanTitle, markdown)
-                // 回读校验：若远端支持读取块且读回为空，自动用另一种块键（data <-> paragraph）补写一次
-                val readBack = runCatching { fetchPageContent(session, FlowUsPageItem(id = createdId, title = cleanTitle)).second }.getOrDefault("")
-                if (readBack.isBlank() && usedDataKey != null) {
-                    runCatching {
-                        appendMarkdownToChildPage(
-                            session = session,
-                            appendTool = appendTool,
-                            childPageId = createdId,
-                            parentSpaceId = effectiveParent,
-                            title = cleanTitle,
-                            markdown = markdown,
-                            forceUseDataKey = !usedDataKey,
-                        )
-                    }
-                }
-            } else if (appendTool != null) {
-                val readBack = runCatching { fetchPageContent(session, FlowUsPageItem(id = createdId, title = cleanTitle)).second }.getOrDefault("")
-                if (readBack.isBlank()) {
+            var mcpErr: Throwable? = null
+            var wroteViaMcp = false
+            if (sentBodyInline) {
+                val inlineReadBack = readChildPageContentAny(session, createdId, cleanTitle)
+                wroteViaMcp = inlineReadBack.isNotBlank()
+            }
+            if (!wroteViaMcp && appendTool != null) {
+                val mcpAttempt = runCatching {
                     appendMarkdownToChildPage(session, appendTool, createdId, effectiveParent, cleanTitle, markdown)
+                }
+                if (mcpAttempt.isSuccess) {
+                    val readBack = readChildPageContentAny(session, createdId, cleanTitle)
+                    // 若回读工具可用且明确返回空内容，判定为 MCP 代理静默丢块，继续走官方 REST API 补写
+                    val canVerifyRead = session.tools.values.any { t ->
+                        val n = t.name.lowercase()
+                        (n.contains("block") && n.contains("child")) || n.contains("read_page") || n.contains("page_content")
+                    } || isOfficialFlowUsEndpoint(session.baseEndpoint)
+                    wroteViaMcp = readBack.isNotBlank() || !canVerifyRead
+                } else {
+                    mcpErr = mcpAttempt.exceptionOrNull()
+                }
+            }
+
+            if (!wroteViaMcp) {
+                if (isOfficialFlowUsEndpoint(session.baseEndpoint)) {
+                    val restAttempt = runCatching {
+                        appendMarkdownViaOfficialRestApi(session.apiToken, createdId, cleanTitle, markdown)
+                    }
+                    if (restAttempt.isFailure) {
+                        val restMsg = restAttempt.exceptionOrNull()?.message.orEmpty()
+                        val mcpMsg = mcpErr?.message.orEmpty()
+                        val combined = listOf(restMsg, mcpMsg).filter { it.isNotBlank() }.distinct().joinToString("；")
+                        throw IllegalStateException("子页面「$cleanTitle」已创建，但写入正文失败：$combined", restAttempt.exceptionOrNull())
+                    }
+                } else if (mcpErr != null) {
+                    throw mcpErr
+                } else if (appendTool == null) {
+                    throw IllegalStateException("子页面「$cleanTitle」已创建，但 FlowUs MCP 未提供写入正文工具，请确认应用插件已勾选「插入/更新内容」权限")
                 }
             }
         }
@@ -1267,10 +1328,17 @@ object FlowUsSyncService {
             return out
         }
 
+        fun callAppendChecked(blocks: List<JSONObject>) {
+            val resp = callTool(session, appendTool.name, buildBatchArgs(blocks))
+            if (!isAppendResponseNonEmpty(resp)) {
+                throw IllegalStateException("FlowUs 追加块返回空结果（服务器未写入内容）")
+            }
+        }
+
         fun sendBatchResiliently(batch: List<JSONObject>) {
             if (batch.isEmpty()) return
             try {
-                callTool(session, appendTool.name, buildBatchArgs(batch))
+                callAppendChecked(batch)
                 return
             } catch (batchErr: Throwable) {
                 if (batch.size > 1) {
@@ -1284,7 +1352,7 @@ object FlowUsSyncService {
                 var lastErr: Throwable = batchErr
                 for (alt in buildSingleBlockFallbacks(single)) {
                     try {
-                        callTool(session, appendTool.name, buildBatchArgs(listOf(alt)))
+                        callAppendChecked(listOf(alt))
                         return
                     } catch (e: Throwable) {
                         lastErr = e
@@ -1316,7 +1384,7 @@ object FlowUsSyncService {
         val firstBatch = batches.first()
         var firstWritten = false
         try {
-            callTool(session, appendTool.name, buildBatchArgs(firstBatch))
+            callAppendChecked(firstBatch)
             firstWritten = true
         } catch (_: Throwable) {
             val probeModes = listOf(
@@ -1327,7 +1395,7 @@ object FlowUsSyncService {
             for ((probeInc, probeData) in probeModes) {
                 val probeAll = buildAllBlocks(probeInc, probeData)
                 val probeFirst = probeAll.take(25)
-                if (runCatching { callTool(session, appendTool.name, buildBatchArgs(probeFirst)) }.isSuccess) {
+                if (runCatching { callAppendChecked(probeFirst) }.isSuccess) {
                     includeObject = probeInc
                     useDataKey = probeData
                     allBlocks = probeAll
@@ -1343,6 +1411,163 @@ object FlowUsSyncService {
             sendBatchResiliently(batch)
         }
         return useDataKey
+    }
+
+    private fun isOfficialFlowUsEndpoint(endpoint: String): Boolean {
+        val low = endpoint.trim().lowercase()
+        return low.isBlank() || low.contains("flowus.cn")
+    }
+
+    private fun readChildPageContentAny(session: McpSession, pageId: String, title: String): String {
+        val mcpRead = runCatching {
+            fetchPageContent(session, FlowUsPageItem(id = pageId, title = title)).second
+        }.getOrDefault("")
+        if (mcpRead.isNotBlank()) return mcpRead
+        if (!isOfficialFlowUsEndpoint(session.baseEndpoint)) return ""
+        return runCatching { fetchBlocksViaOfficialRestApi(session.apiToken, pageId) }.getOrDefault("")
+    }
+
+    private fun fetchBlocksViaOfficialRestApi(apiToken: String, blockId: String): String {
+        val url = "https://api.flowus.cn/v1/blocks/${blockId.trim()}/children?page_size=50"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${apiToken.trim()}")
+            .header("Accept", JSON_MIME)
+            .header("User-Agent", "WantNote-Android/0.43.9")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return ""
+            val body = resp.body?.string().orEmpty().trim()
+            if (!body.startsWith("{")) return ""
+            return blocksPayloadToMarkdown(JSONObject(body))
+        }
+    }
+
+    /**
+     * 0.43.9：直连 FlowUs 官方 Blocks API（PATCH https://api.flowus.cn/v1/blocks/{block_id}/children），
+     * 严格使用官方 {"children":[{"type":...,"data":{...}}]} 结构（无顶层 object 键，带 text_color/background_color），
+     * 并保留完整的二分隔离与单块降级能力，彻底绕开 MCP 代理层 Schema 校验异常或静默丢块。
+     */
+    internal fun appendMarkdownViaOfficialRestApi(
+        apiToken: String,
+        childPageId: String,
+        title: String,
+        markdown: String,
+    ) {
+        val blocksArr = markdownToFlowUsBlocks(
+            markdown = markdown,
+            itemSchema = null,
+            forceUseDataKey = true,
+            forceIncludeObject = false,
+        )
+        val allBlocks = List(blocksArr.length()) { blocksArr.getJSONObject(it) }
+        if (allBlocks.isEmpty()) return
+
+        val endpoint = "https://api.flowus.cn/v1/blocks/${childPageId.trim()}/children"
+
+        fun patchBlocks(blocks: List<JSONObject>) {
+            val childrenArr = JSONArray()
+            blocks.forEach { childrenArr.put(it) }
+            val bodyJson = JSONObject().put("children", childrenArr).toString()
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer ${apiToken.trim()}")
+                .header("Content-Type", JSON_MIME)
+                .header("Accept", JSON_MIME)
+                .header("User-Agent", "WantNote-Android/0.43.9")
+                .patch(bodyJson.toRequestBody(JSON_MIME.toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    val errMsg = if (raw.startsWith("{")) {
+                        runCatching { extractErrorMessageFromPayload(JSONObject(raw)) }.getOrNull()
+                    } else null
+                    throw IllegalStateException("FlowUs Blocks API HTTP ${resp.code}：${errMsg ?: raw.take(200)}")
+                }
+                if (raw.startsWith("{")) {
+                    val parsed = JSONObject(raw)
+                    extractErrorMessageFromPayload(parsed)?.let { throw IllegalStateException(it) }
+                    if (!isAppendResponseNonEmpty(parsed)) {
+                        throw IllegalStateException("FlowUs Blocks API 返回空结果，未写入任何块")
+                    }
+                }
+            }
+        }
+
+        fun restSingleFallbacks(block: JSONObject): List<JSONObject> {
+            val type = block.optString("type")
+            val out = mutableListOf<JSONObject>()
+            if (type == "image") {
+                val dataObj = block.optJSONObject("data")
+                val url = dataObj?.optJSONObject("external")?.optString("url").orEmpty()
+                    .ifBlank { dataObj?.optString("url").orEmpty() }
+                    .trim()
+                if (url.isNotBlank()) {
+                    out += buildFlowUsImageBlock(url, includeObjectField = false, useDataKey = true, useDirectImageUrl = true)
+                    out += JSONObject().put("type", "image")
+                        .put("data", JSONObject().put("external", JSONObject().put("url", url)))
+                    out += JSONObject().put("type", "embed").put("data", JSONObject().put("url", url))
+                    out += JSONObject().put("type", "bookmark").put("data", JSONObject().put("url", url))
+                    val linkRt = JSONArray().put(
+                        JSONObject()
+                            .put("type", "text")
+                            .put("text", JSONObject().put("content", "查看图片：$url").put("link", JSONObject().put("url", url))),
+                    )
+                    out += JSONObject().put("type", "paragraph").put("data", JSONObject().put("rich_text", linkRt))
+                }
+                return out
+            }
+            if (type == "code") {
+                val copy = JSONObject(block.toString())
+                copy.optJSONObject("data")?.put("language", "plain text")
+                out += copy
+            }
+            if (type == "divider") {
+                out += JSONObject().put("type", "paragraph")
+                    .put("data", JSONObject().put("rich_text", buildPlainRichTextArray("────────")))
+                return out
+            }
+            val dataObj = block.optJSONObject("data")
+            val plain = extractRichText(dataObj?.optJSONArray("rich_text")).trim()
+            if (type != "paragraph" && dataObj?.optJSONArray("rich_text") != null) {
+                out += JSONObject().put("type", "paragraph")
+                    .put("data", JSONObject().put("rich_text", JSONArray(dataObj.optJSONArray("rich_text").toString())))
+            }
+            if (plain.isNotBlank()) {
+                out += JSONObject().put("type", "paragraph")
+                    .put("data", JSONObject().put("rich_text", buildPlainRichTextArray(plain)))
+            }
+            return out
+        }
+
+        fun sendRestBatch(batch: List<JSONObject>) {
+            if (batch.isEmpty()) return
+            try {
+                patchBlocks(batch)
+                return
+            } catch (err: Throwable) {
+                if (batch.size > 1) {
+                    val mid = batch.size / 2
+                    sendRestBatch(batch.subList(0, mid))
+                    sendRestBatch(batch.subList(mid, batch.size))
+                    return
+                }
+                var lastErr: Throwable = err
+                for (alt in restSingleFallbacks(batch.first())) {
+                    try {
+                        patchBlocks(listOf(alt))
+                        return
+                    } catch (e: Throwable) {
+                        lastErr = e
+                    }
+                }
+                throw IllegalStateException("子页面「$title」正文写入失败：${lastErr.message}", lastErr)
+            }
+        }
+
+        allBlocks.chunked(50).forEach { sendRestBatch(it) }
     }
 
     /**
@@ -1904,6 +2129,10 @@ object FlowUsSyncService {
         }
         if (text.isBlank()) return null
         val blockData = JSONObject().put("rich_text", buildRichTextArray(text))
+        if (useDataKey) {
+            blockData.put("text_color", "default")
+            blockData.put("background_color", "default")
+        }
         if (type == "to_do") {
             blockData.put("checked", trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] "))
         }

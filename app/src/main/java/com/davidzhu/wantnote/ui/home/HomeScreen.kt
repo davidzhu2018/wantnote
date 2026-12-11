@@ -1274,6 +1274,14 @@ fun HomeScreen(
                                 spaceId = spaceId,
                                 spaceName = spaceName,
                             )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.LINKO ->
+                            com.davidzhu.wantnote.sync.LinkoSyncService.sendSingleNote(
+                                context = context,
+                                repository = repository,
+                                note = target.note,
+                                spaceId = spaceId,
+                                spaceName = spaceName,
+                            )
                     }
                     busy = false
                     busyLabel = ""
@@ -1342,7 +1350,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（28 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（29 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1777,6 +1785,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → EdgeEver（开源知识库）」中配置 Remote MCP") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.EDGEEVER to target
+                                }
+                            }
+                            HomeMenuAction("发送到 Linko", enabled = !busy) {
+                                menuNote = null
+                                val linkoCfg = com.davidzhu.wantnote.sync.LinkoConfigStore.load(context)
+                                if (!linkoCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Linko（知识卡片库）」中完成浏览器一键授权登录") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.LINKO to target
                                 }
                             }
                         }

@@ -612,6 +612,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新笔记本",
         unconfiguredHint = "尚未配置 EdgeEver，请先前往「设置 → 生态互联 → EdgeEver（开源知识库）」配置 Remote MCP。",
     ),
+    LINKO(
+        displayName = "Linko",
+        spaceLabel = "目标主题/标签",
+        refreshLabel = "刷新主题/标签",
+        unconfiguredHint = "尚未连接 Linko，请先前往「设置 → 生态互联 → Linko（知识卡片库）」完成浏览器一键授权登录。",
+    ),
 }
 
 /**
@@ -649,6 +655,7 @@ fun GenericEcosystemSendTargetDialog(
     val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(context).collectAsStateWithLifecycle()
     val memosCfg by com.davidzhu.wantnote.sync.MemosConfigStore.observe(context).collectAsStateWithLifecycle()
     val eeCfg by com.davidzhu.wantnote.sync.EdgeEverConfigStore.observe(context).collectAsStateWithLifecycle()
+    val linkoCfg by com.davidzhu.wantnote.sync.LinkoConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -672,6 +679,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.FLOWUS -> fuCfg.isConfigured()
         EcosystemSendPlatform.MEMOS -> memosCfg.isConfigured()
         EcosystemSendPlatform.EDGEEVER -> eeCfg.isConfigured()
+        EcosystemSendPlatform.LINKO -> linkoCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -704,6 +712,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.FLOWUS -> com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(fuCfg)
         EcosystemSendPlatform.MEMOS -> com.davidzhu.wantnote.sync.MemosSyncService.availableSpaceOptions(memosCfg)
         EcosystemSendPlatform.EDGEEVER -> com.davidzhu.wantnote.sync.EdgeEverSyncService.availableSpaceOptions(eeCfg)
+        EcosystemSendPlatform.LINKO -> com.davidzhu.wantnote.sync.LinkoSyncService.availableSpaceOptions(linkoCfg)
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -864,6 +873,16 @@ fun GenericEcosystemSendTargetDialog(
                     ).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 EdgeEver 笔记本失败" },
+                    )
+                }
+                EcosystemSendPlatform.LINKO -> {
+                    com.davidzhu.wantnote.sync.LinkoSyncService.verifyAndFetchSpaces(
+                        context = context,
+                        rawEndpoint = linkoCfg.mcpEndpoint,
+                        rawToken = linkoCfg.accessToken,
+                    ).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取 Linko 主题/标签失败" },
                     )
                 }
             }

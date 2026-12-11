@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.9",
+            date = "2026-12-11",
+            items = listOf(
+                "生态互联新增 Linko（https://www.linko.study/mcp）Remote MCP 双向同步：支持 OAuth 2.1（DCR + PKCE）浏览器一键安全登录与自动续期、手动单向拉取、单向/双向同步规则、单笔记发送（发送菜单升级至 29 个平台）以及加入跨平台桥接平台池",
+                "彻底修复发送到 FlowUs 仅创建空白子页面无正文的问题：增强 FlowUs 错误响应与空块结果识别，并在 MCP 代理层校验异常或回读为空时自动直连 FlowUs 官方 Blocks API（PATCH /v1/blocks/{id}/children）补写全部富文本格式与图片块",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.8",
             date = "2026-12-11",
             items = listOf(

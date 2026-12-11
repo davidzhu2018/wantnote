@@ -95,6 +95,7 @@ private enum class EcosystemPage(val title: String) {
     FLOWUS("FlowUs"),
     MEMOS("Memos"),
     EDGEEVER("EdgeEver"),
+    LINKO("Linko"),
     YOUDAO("有道云笔记"),
     MUSES("缪斯记（Muses）"),
     WORKFLOWY("Workflowy"),
@@ -171,6 +172,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val memosCfg by com.davidzhu.wantnote.sync.MemosConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val eeCfg by com.davidzhu.wantnote.sync.EdgeEverConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
+            val linkoCfg by com.davidzhu.wantnote.sync.LinkoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val ydCfg by com.davidzhu.wantnote.sync.YoudaoConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
             val musesCfg by com.davidzhu.wantnote.sync.MusesConfigStore.observe(ecoCtx).collectAsStateWithLifecycle()
@@ -484,6 +486,18 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.EDGEEVER },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    EcosystemMenuRow(
+                        title = "Linko（知识卡片库）",
+                        subtitle = if (linkoCfg.isConfigured()) {
+                            "已连接 Remote MCP · 主题/标签 ${linkoCfg.cachedSpaces.size} 个 · 同步规则 ${linkoCfg.rules.size} 条"
+                        } else {
+                            "通过官方 Remote MCP（OAuth 2.1 一键登录）连接 Linko，支持双向同步规则、单笔记发送与跨平台桥接"
+                        },
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        onClick = { page = EcosystemPage.LINKO },
                     )
 
                 }
@@ -866,6 +880,13 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SubPageBackBar(title = "EdgeEver（开源知识库）", onBack = { page = EcosystemPage.MENU }, platformKey = "edgeever", onOpenHistory = { page = EcosystemPage.HISTORY })
                 EdgeEverSyncSubPage(snackbar = snackbar)
+            }
+        }
+
+        EcosystemPage.LINKO -> {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SubPageBackBar(title = "Linko（知识卡片库）", onBack = { page = EcosystemPage.MENU }, platformKey = "linko", onOpenHistory = { page = EcosystemPage.HISTORY })
+                LinkoSyncSubPage(snackbar = snackbar)
             }
         }
 
