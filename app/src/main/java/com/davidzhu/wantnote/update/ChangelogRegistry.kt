@@ -32,6 +32,15 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.1",
+            date = "2026-12-10",
+            items = listOf(
+                "修复单笔记发送到 FlowUs 时 flowus_create_page 触发 validation_error 参数校验报错：改为严格按 MCP 工具的 inputSchema 动态构造父页面、标题/属性与正文块结构，支持默认位置自动匹配已授权父页面并在必要时回退为先建页再追加正文",
+                "修复发送到 FlowUs 弹窗内点击「刷新页面」时参数顺序错误的问题",
+                "修正 FlowUs 配置界面指引文案为「创建应用插件」完整流程（开发者中心创建应用插件 → 复制应用插件密钥 → 页面右上角添加应用插件授权）",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.0",
             date = "2026-12-10",
             items = listOf(

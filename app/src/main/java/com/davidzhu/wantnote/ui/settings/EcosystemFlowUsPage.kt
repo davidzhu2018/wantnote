@@ -143,7 +143,7 @@ internal fun FlowUsSyncSubPage(snackbar: SnackbarHostState) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "在 FlowUs「设置 → 已授权应用 → 开发者中心」创建外部应用（重定向 URI 填 https://flowus.cn，勾选读取/插入/更新权限）并复制客户端密钥，并在需要同步的页面右上角连接该外部应用。",
+                text = "配置步骤：\n1. 在 FlowUs「设置 → 已授权应用 → 开发者中心」点击「创建应用插件」，选择关联工作空间并勾选读取/插入/更新权限，创建后复制应用插件密钥；\n2. 打开需要同步的 FlowUs 页面，点击右上角「··· → 添加应用插件」将该插件授权给目标页面（授权页面及其子页面均支持同步）；\n3. 将密钥粘贴到下方输入框（也可直接粘贴含 ?token= 的完整 MCP 地址），点击「验证并扫描页面」即可。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -168,7 +168,7 @@ internal fun FlowUsSyncSubPage(snackbar: SnackbarHostState) {
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
                 label = "FlowUs 密钥（支持直接粘贴 ?token= 完整地址）",
-                placeholder = "粘贴客户端密钥或完整 MCP 地址",
+                placeholder = "粘贴应用插件密钥或完整 MCP 地址",
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),

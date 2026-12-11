@@ -2265,4 +2265,95 @@ class V025FeaturesTest {
         )
         assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(bidir))
     }
+
+    @Test
+    fun v0431_flowUsMcp_schemaDrivenCreatePageArguments() {
+        // 1. 常见 FlowUs MCP schema: parent(object: page_id) + title(string) + markdown(string)
+        val schema1 = org.json.JSONObject(
+            """{
+                "type": "object",
+                "required": ["parent", "title"],
+                "properties": {
+                    "parent": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["page_id", "database_id"]},
+                            "page_id": {"type": "string"}
+                        },
+                        "required": ["page_id"]
+                    },
+                    "title": {"type": "string"},
+                    "markdown": {"type": "string"},
+                    "children": {"type": "array"}
+                }
+            }""",
+        )
+        val tool1 = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_create_page",
+            description = "create page",
+            propertyKeys = setOf("parent", "title", "markdown", "children"),
+            requiredKeys = setOf("parent", "title"),
+            inputSchema = schema1,
+        )
+        val args1 = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = tool1,
+            targetPageId = null,
+            parentSpaceId = "page-uuid-001",
+            title = "测试笔记",
+            markdown = "# 标题\n正文内容",
+            isUpdate = false,
+            includeContent = true,
+        )
+        assertEquals("page_id", args1.getJSONObject("parent").getString("type"))
+        assertEquals("page-uuid-001", args1.getJSONObject("parent").getString("page_id"))
+        assertEquals("测试笔记", args1.getString("title"))
+        assertEquals("# 标题\n正文内容", args1.getString("markdown"))
+        assertTrue(!args1.has("children"))
+
+        // 2. 严格 schema: parent_id(string) + properties(required) + children(array without object key)
+        val schema2 = org.json.JSONObject(
+            """{
+                "type": "object",
+                "required": ["parent_id", "properties"],
+                "properties": {
+                    "parent_id": {"type": "string"},
+                    "properties": {"type": "object"},
+                    "children": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": {"type": "string"},
+                                "data": {"type": "object"}
+                            }
+                        }
+                    }
+                }
+            }""",
+        )
+        val tool2 = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_create_page",
+            description = "create page v2",
+            propertyKeys = setOf("parent_id", "properties", "children"),
+            requiredKeys = setOf("parent_id", "properties"),
+            inputSchema = schema2,
+        )
+        val args2 = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = tool2,
+            targetPageId = null,
+            parentSpaceId = "page-uuid-002",
+            title = "测试标题2",
+            markdown = "第一段",
+            isUpdate = false,
+            includeContent = true,
+        )
+        assertEquals("page-uuid-002", args2.getString("parent_id"))
+        val titleProp = args2.getJSONObject("properties").getJSONObject("title")
+        assertEquals("title", titleProp.getString("type"))
+        assertEquals("text", titleProp.getJSONArray("title").getJSONObject(0).getString("type"))
+        val firstBlock = args2.getJSONArray("children").getJSONObject(0)
+        assertTrue(!firstBlock.has("object"))
+        assertEquals("paragraph", firstBlock.getString("type"))
+        assertTrue(firstBlock.has("data"))
+    }
 }

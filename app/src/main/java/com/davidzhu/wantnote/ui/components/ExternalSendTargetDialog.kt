@@ -822,7 +822,7 @@ fun GenericEcosystemSendTargetDialog(
                     )
                 }
                 EcosystemSendPlatform.FLOWUS -> {
-                    com.davidzhu.wantnote.sync.FlowUsSyncService.verifyAndFetchSpaces(context, fuCfg.resolvedEndpoint(), fuCfg.apiToken).fold(
+                    com.davidzhu.wantnote.sync.FlowUsSyncService.verifyAndFetchSpaces(context, fuCfg.apiToken, fuCfg.resolvedEndpoint()).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 FlowUs 授权页面失败" },
                     )
