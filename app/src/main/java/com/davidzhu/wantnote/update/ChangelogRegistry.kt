@@ -32,6 +32,13 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.4",
+            date = "2026-12-11",
+            items = listOf(
+                "修复发送到 FlowUs 时 flowus_append_block_children 写入正文失败报错：兼容嵌套 body.children 对象参数格式（不再误将 body 当成空对象或纯字符串），块写入工具优先传入 block_id，并自动轮试带/不带 object 字段的 FlowUs data 与 Notion paragraph 块结构；同时优化 MCP 错误信息解析，直接显示可读原因",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.3",
             date = "2026-12-11",
             items = listOf(

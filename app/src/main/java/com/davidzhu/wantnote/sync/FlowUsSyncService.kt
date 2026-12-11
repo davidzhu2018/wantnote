@@ -494,8 +494,25 @@ object FlowUsSyncService {
         val result = rpcRequest(session, "tools/call", params, expectResponse = true)
             ?: return JSONObject()
         if (result.optBoolean("isError", false)) {
-            val errText = extractToolText(result).ifBlank { "工具 $toolName 调用失败" }
-            throw IllegalStateException(errText)
+            val rawErr = extractToolText(result).ifBlank { "工具 $toolName 调用失败" }
+            val readable = if (rawErr.trim().startsWith("{")) {
+                runCatching {
+                    val obj = JSONObject(rawErr)
+                    val msg = obj.optString("message").trim()
+                    val errType = obj.optString("errorType").trim()
+                    val details = obj.opt("details")?.toString()?.take(180).orEmpty()
+                    buildString {
+                        if (errType.isNotBlank()) append("[$errType] ")
+                        append(msg.ifBlank { rawErr })
+                        if (details.isNotBlank() && details != "null" && !msg.contains(details)) {
+                            append(" · ").append(details)
+                        }
+                    }
+                }.getOrDefault(rawErr)
+            } else {
+                rawErr
+            }
+            throw IllegalStateException(readable)
         }
         val payload = unwrapToolPayload(result)
         if (payload.optString("status").equals("error", ignoreCase = true)) {
@@ -1065,10 +1082,20 @@ object FlowUsSyncService {
         if (lines.isEmpty()) return null
 
         val propSchemas = appendTool.inputSchema?.optJSONObject("properties")
-        val acceptsStringBody = forceUseDataKey == null && listOf("markdown", "content", "body", "text").any { k ->
+        val bodyContainerKey = findBlockBodyContainerKey(appendTool, propSchemas)
+        val nestedBlockKey = if (bodyContainerKey != null) {
+            val subProps = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey), "children")?.optJSONObject("properties")
+            listOf("children", "blocks").firstOrNull { subProps?.has(it) == true } ?: "children"
+        } else {
+            null
+        }
+        val topBlockKey = listOf("children", "blocks").firstOrNull { it in appendTool.propertyKeys }
+        val hasBlockTarget = topBlockKey != null || bodyContainerKey != null
+
+        val acceptsStringBody = forceUseDataKey == null && !hasBlockTarget && listOf("markdown", "content", "body", "text").any { k ->
             k in appendTool.propertyKeys && run {
                 val t = schemaTypes(propSchemas?.optJSONObject(k))
-                t.isEmpty() || "string" in t
+                "object" !in t && (t.isEmpty() || "string" in t)
             }
         }
         val chunks = if (acceptsStringBody) {
@@ -1076,11 +1103,29 @@ object FlowUsSyncService {
         } else {
             lines.chunked(40).map { it.joinToString("\n") }
         }
-        val blockKey = listOf("children", "blocks").firstOrNull { it in appendTool.propertyKeys }
         var effectiveDataKey: Boolean? = forceUseDataKey
 
+        fun putBlocksIntoArgs(args: JSONObject, blocks: JSONArray): JSONObject {
+            val copy = JSONObject(args.toString())
+            if (bodyContainerKey != null && nestedBlockKey != null) {
+                val container = copy.optJSONObject(bodyContainerKey) ?: JSONObject()
+                container.put(nestedBlockKey, blocks)
+                copy.put(bodyContainerKey, container)
+            } else if (topBlockKey != null) {
+                copy.put(topBlockKey, blocks)
+            }
+            return copy
+        }
+
+        fun firstBlockFromArgs(args: JSONObject): JSONObject? {
+            if (bodyContainerKey != null && nestedBlockKey != null) {
+                return args.optJSONObject(bodyContainerKey)?.optJSONArray(nestedBlockKey)?.optJSONObject(0)
+            }
+            return topBlockKey?.let { args.optJSONArray(it)?.optJSONObject(0) }
+        }
+
         for (chunkMd in chunks) {
-            val primaryArgs = buildWriteArguments(
+            var primaryArgs = buildWriteArguments(
                 tool = appendTool,
                 targetPageId = childPageId,
                 parentSpaceId = parentSpaceId,
@@ -1089,31 +1134,34 @@ object FlowUsSyncService {
                 isUpdate = true,
                 includeContent = true,
             )
-            if (forceUseDataKey != null && blockKey != null) {
-                primaryArgs.put(blockKey, buildMinimalParagraphBlocks(chunkMd, includeObject = false, useDataKey = forceUseDataKey))
-            } else if (effectiveDataKey == null && blockKey != null) {
-                effectiveDataKey = primaryArgs.optJSONArray(blockKey)?.optJSONObject(0)?.has("data") == true
+            if (forceUseDataKey != null && hasBlockTarget) {
+                primaryArgs = putBlocksIntoArgs(
+                    primaryArgs,
+                    buildMinimalParagraphBlocks(chunkMd, includeObject = false, useDataKey = forceUseDataKey),
+                )
+            } else if (effectiveDataKey == null && hasBlockTarget) {
+                effectiveDataKey = firstBlockFromArgs(primaryArgs)?.has("data") == true
             }
             try {
                 callTool(session, appendTool.name, primaryArgs)
             } catch (firstErr: Throwable) {
-                if (blockKey == null) {
+                if (!hasBlockTarget) {
                     throw IllegalStateException(
                         "子页面「$title」已创建，但写入正文失败：${firstErr.message}（工具=${appendTool.name}, required=${appendTool.requiredKeys}, props=${appendTool.propertyKeys}）",
                         firstErr,
                     )
                 }
                 val initialDataKey = effectiveDataKey ?: true
-                val hadObject = primaryArgs.optJSONArray(blockKey)?.optJSONObject(0)?.has("object") == true
+                val hadObject = firstBlockFromArgs(primaryArgs)?.has("object") == true
                 val fallbackVariants = listOf(
+                    (!initialDataKey) to buildMinimalParagraphBlocks(chunkMd, includeObject = true, useDataKey = !initialDataKey),
                     (!initialDataKey) to buildMinimalParagraphBlocks(chunkMd, includeObject = false, useDataKey = !initialDataKey),
                     initialDataKey to buildMinimalParagraphBlocks(chunkMd, includeObject = !hadObject, useDataKey = initialDataKey),
-                    (!initialDataKey) to buildMinimalParagraphBlocks(chunkMd, includeObject = true, useDataKey = !initialDataKey),
                 )
                 var lastErr: Throwable = firstErr
                 var wrote = false
                 for ((usedData, variant) in fallbackVariants) {
-                    val retryArgs = JSONObject(primaryArgs.toString()).put(blockKey, variant)
+                    val retryArgs = putBlocksIntoArgs(primaryArgs, variant)
                     try {
                         callTool(session, appendTool.name, retryArgs)
                         effectiveDataKey = usedData
@@ -1150,6 +1198,19 @@ object FlowUsSyncService {
             arr.put(block)
         }
         return arr
+    }
+
+    /** 识别如 flowus_append_block_children(block_id, body={children:[...]}) 的嵌套对象容器键。 */
+    private fun findBlockBodyContainerKey(tool: FlowUsMcpTool, propSchemas: JSONObject?): String? {
+        val isBlockTool = tool.name.contains("block", ignoreCase = true) || tool.name.contains("append", ignoreCase = true)
+        return listOf("body", "payload", "data").firstOrNull { k ->
+            if (k !in tool.propertyKeys) return@firstOrNull false
+            val schema = propSchemas?.optJSONObject(k)
+            val types = schemaTypes(schema)
+            val subProps = findSubObjectSchema(schema, "children")?.optJSONObject("properties")
+            val hasNestedBlocks = subProps?.has("children") == true || subProps?.has("blocks") == true
+            hasNestedBlocks || ("object" in types && "string" !in types) || (isBlockTool && k == "body" && "string" !in types)
+        }
     }
 
     private fun hasBodyArgument(args: JSONObject): Boolean =
@@ -1262,7 +1323,10 @@ object FlowUsSyncService {
 
         // 1. 目标 ID（更新/追加）或父页面（新建）
         if (isUpdate && !targetPageId.isNullOrBlank()) {
+            val preferBlockId = tool.name.contains("block", ignoreCase = true) || "block_id" in tool.requiredKeys
             when {
+                preferBlockId && "block_id" in props -> args.put("block_id", targetPageId)
+                preferBlockId && "blockId" in props -> args.put("blockId", targetPageId)
                 "page_id" in props -> args.put("page_id", targetPageId)
                 "pageId" in props -> args.put("pageId", targetPageId)
                 "block_id" in props -> args.put("block_id", targetPageId)
@@ -1372,27 +1436,35 @@ object FlowUsSyncService {
             args.put("properties", buildTitleProperties(title))
         }
 
-        // 4. 正文内容（优先纯字符串字段，避免无谓构造复杂块数组触发 schema 校验失败）
+        // 4. 正文内容（兼容嵌套 body.children 对象、顶层 children/blocks 数组以及纯字符串 markdown/content）
         if (includeContent && markdown.isNotBlank()) {
+            val bodyContainerKey = findBlockBodyContainerKey(tool, propSchemas)
+            val topBlockKey = listOf("children", "blocks").firstOrNull { it in props }
             val stringContentKey = listOf("markdown", "content", "body", "text").firstOrNull { k ->
-                k in props && run {
+                k in props && k != bodyContainerKey && run {
                     val types = schemaTypes(propSchemas?.optJSONObject(k))
-                    types.isEmpty() || "string" in types
+                    "object" !in types && (types.isEmpty() || "string" in types)
                 }
             }
-            if (stringContentKey != null) {
+            if (bodyContainerKey != null) {
+                val containerSchema = findSubObjectSchema(propSchemas?.optJSONObject(bodyContainerKey), "children")
+                val subProps = containerSchema?.optJSONObject("properties")
+                val nestedBlockKey = listOf("children", "blocks").firstOrNull { subProps?.has(it) == true } ?: "children"
+                val itemSchema = findSubObjectSchema(subProps?.optJSONObject(nestedBlockKey)?.optJSONObject("items"))
+                args.put(
+                    bodyContainerKey,
+                    JSONObject().put(nestedBlockKey, markdownToFlowUsBlocks(markdown, itemSchema)),
+                )
+            } else if (stringContentKey != null) {
                 args.put(stringContentKey, markdown)
-            } else {
-                val blockKey = listOf("children", "blocks").firstOrNull { it in props }
-                if (blockKey != null) {
-                    val bSchema = propSchemas?.optJSONObject(blockKey)
-                    val bTypes = schemaTypes(bSchema)
-                    if ("string" in bTypes && "array" !in bTypes) {
-                        args.put(blockKey, markdown)
-                    } else {
-                        val itemSchema = findSubObjectSchema(bSchema?.optJSONObject("items"))
-                        args.put(blockKey, markdownToFlowUsBlocks(markdown, itemSchema))
-                    }
+            } else if (topBlockKey != null) {
+                val bSchema = propSchemas?.optJSONObject(topBlockKey)
+                val bTypes = schemaTypes(bSchema)
+                if ("string" in bTypes && "array" !in bTypes) {
+                    args.put(topBlockKey, markdown)
+                } else {
+                    val itemSchema = findSubObjectSchema(bSchema?.optJSONObject("items"))
+                    args.put(topBlockKey, markdownToFlowUsBlocks(markdown, itemSchema))
                 }
             }
         }

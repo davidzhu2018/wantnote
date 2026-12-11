@@ -30,12 +30,12 @@ class V021FeaturesTest {
     fun changelogRegistry_containsHistoricalReleasesAndSupportsRecording() {
         val releases = ChangelogRegistry.allReleases()
         assertTrue(releases.size >= 17)
-        assertEquals("0.43.3", releases.first().version)
+        assertEquals("0.43.4", releases.first().version)
         assertTrue(releases.any { it.version == "0.21.2" })
         assertTrue(releases.any { it.version == "0.2.0" })
 
         val md = ChangelogRegistry.formatMarkdown(releases.first())
-        assertTrue(md.startsWith("## 0.43.3"))
+        assertTrue(md.startsWith("## 0.43.4"))
         assertTrue(md.contains("FlowUs"))
     }
 

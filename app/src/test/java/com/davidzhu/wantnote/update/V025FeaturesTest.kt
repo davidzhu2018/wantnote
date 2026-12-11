@@ -2438,4 +2438,57 @@ class V025FeaturesTest {
             com.davidzhu.wantnote.sync.FlowUsSyncService.extractPageIdFromResponse(respWithParent, excludeId = "parent-uuid-999"),
         )
     }
+
+    @Test
+    fun v0434_flowUsAppendBlockChildren_nestedBodyContainer() {
+        val schema = org.json.JSONObject(
+            """{
+                "type": "object",
+                "required": ["block_id", "body"],
+                "properties": {
+                    "block_id": {"type": "string"},
+                    "body": {
+                        "type": "object",
+                        "properties": {
+                            "children": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "object": {"type": "string"},
+                                        "type": {"type": "string"},
+                                        "paragraph": {"type": "object"}
+                                    }
+                                }
+                            }
+                        },
+                        "required": ["children"]
+                    }
+                }
+            }""",
+        )
+        val appendTool = com.davidzhu.wantnote.sync.FlowUsSyncService.FlowUsMcpTool(
+            name = "flowus_append_block_children",
+            description = "append block children",
+            propertyKeys = setOf("block_id", "body"),
+            requiredKeys = setOf("block_id", "body"),
+            inputSchema = schema,
+        )
+        val args = com.davidzhu.wantnote.sync.FlowUsSyncService.buildWriteArguments(
+            tool = appendTool,
+            targetPageId = "child-page-uuid-888",
+            parentSpaceId = "parent-uuid-111",
+            title = "领导力就是调动身边资源",
+            markdown = "第一段内容\n第二段内容",
+            isUpdate = true,
+            includeContent = true,
+        )
+        assertEquals("child-page-uuid-888", args.getString("block_id"))
+        val bodyObj = args.getJSONObject("body")
+        val children = bodyObj.getJSONArray("children")
+        assertEquals(2, children.length())
+        assertEquals("block", children.getJSONObject(0).getString("object"))
+        assertEquals("paragraph", children.getJSONObject(0).getString("type"))
+        assertTrue(children.getJSONObject(0).has("paragraph"))
+    }
 }
