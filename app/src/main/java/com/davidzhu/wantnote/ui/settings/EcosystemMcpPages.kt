@@ -3,9 +3,17 @@ package com.davidzhu.wantnote.ui.settings
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +30,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,7 +48,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -41,7 +66,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.davidzhu.wantnote.R
 import com.davidzhu.wantnote.data.AppSettings
+import com.davidzhu.wantnote.sync.EcosystemPlatformOrderStore
 import com.davidzhu.wantnote.data.Dates
 import com.davidzhu.wantnote.sync.ExternalReadingAutoSyncWorker
 import com.davidzhu.wantnote.sync.ExternalReadingSyncService
@@ -185,14 +212,379 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
             val runningTaskCount = taskRecords.count { it.status == com.davidzhu.wantnote.sync.EcosystemTaskStatus.RUNNING }
             val failedTaskCount = taskRecords.count { it.status == com.davidzhu.wantnote.sync.EcosystemTaskStatus.FAILED }
 
+            val dinoxConfigured = settings.dinoxTokenSealed.isNotBlank() ||
+                settings.dinoxBoxesFetchedAt > 0L ||
+                settings.dinoxLastSyncAt > 0L
+
+            val defaultBidirectionalItems = listOf(
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.DINOX,
+                    title = "Dinox",
+                    subtitle = "卡片盒同步规则、全量/增量同步、定时同步与跨平台桥接",
+                    logoRes = R.drawable.eco_logo_dinox,
+                    configured = dinoxConfigured,
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.WRITEATHON,
+                    title = "写拉松 Writeathon",
+                    subtitle = if (waCfg.isConfigured()) {
+                        "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步、卡片发送与跨平台桥接"
+                    } else {
+                        "配置写拉松集成 Token，支持卡片发送、写拉松 ↔ 想记双向同步与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_writeathon,
+                    configured = waCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.YUQUE,
+                    title = "语雀",
+                    subtitle = if (yqCfg.isConfigured()) {
+                        "已绑定 ${yqCfg.username} · 知识库 ${yqCfg.cachedRepos.size} 个 · 同步规则 ${yqCfg.rules.size} 条"
+                    } else {
+                        "配置语雀 Token，支持知识库单向拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_yuque,
+                    configured = yqCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.GET_NOTE,
+                    title = "得到大脑（Get 笔记）",
+                    subtitle = if (gnCfg.isConfigured()) {
+                        "已配置 OpenAPI · 知识库 ${gnCfg.cachedTopics.size} 个 · 同步规则 ${gnCfg.rules.size} 条"
+                    } else {
+                        "配置得到大脑 API Key 与 Client ID，支持知识库单向拉取与双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_get_note,
+                    configured = gnCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.XINZHI,
+                    title = "新枝",
+                    subtitle = if (xzCfg.isConfigured()) {
+                        "已连上 ${xzCfg.username.ifBlank { "新枝账号" }} · 专辑 ${xzCfg.cachedContainers.size} 个 · 同步规则 ${xzCfg.rules.size} 条"
+                    } else {
+                        "粘贴 CLI AccessToken，支持新枝双向同步与自定义同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_xinzhi,
+                    configured = xzCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.OBSIDIAN,
+                    title = "Obsidian",
+                    subtitle = if (obCfg.isConfigured()) {
+                        "已关联「${obCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${obCfg.rules.size} 条"
+                    } else {
+                        "选择手机本地 Obsidian 仓库目录，支持自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_obsidian,
+                    configured = obCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.ATOMD,
+                    title = "Atomd",
+                    subtitle = if (atCfg.isConfigured()) {
+                        "已关联「${atCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${atCfg.rules.size} 条"
+                    } else {
+                        "选择手机本地 Atomd 仓库目录，支持自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_atomd,
+                    configured = atCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.SIYUAN,
+                    title = "思源笔记",
+                    subtitle = if (syCfg.isConfigured()) {
+                        "已连接 ${syCfg.host}:${syCfg.port} · 笔记本 ${syCfg.cachedNotebooks.size} 个 · 同步规则 ${syCfg.rules.size} 条"
+                    } else {
+                        "配置网络地址、端口（6806）与 API token，支持双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_siyuan,
+                    configured = syCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.IMA,
+                    title = "腾讯 IMA",
+                    subtitle = if (imaCfg.isConfigured()) {
+                        "已连接 OpenAPI · 笔记本 ${imaCfg.cachedNotebooks.size} 个 · 同步规则 ${imaCfg.rules.size} 条"
+                    } else {
+                        "配置 IMA Client ID 与 API Key，支持笔记本拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_ima,
+                    configured = imaCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.YINXIANG,
+                    title = "印象笔记",
+                    subtitle = if (yxCfg.isConfigured()) {
+                        "已授权连接 · 笔记本 ${yxCfg.cachedNotebooks.size} 个 · 同步规则 ${yxCfg.rules.size} 条"
+                    } else {
+                        "配置印象笔记 Skill 授权 Token，支持笔记本拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_yinxiang,
+                    configured = yxCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.IDEASHELL,
+                    title = "闪念贝壳",
+                    subtitle = if (isCfg.isConfigured()) {
+                        "已授权（${isCfg.region.label}）· 文件夹 ${isCfg.cachedFolders.size} 个 · 同步规则 ${isCfg.rules.size} 条"
+                    } else {
+                        "通过官方 MCP + OAuth 连接闪念贝壳，支持文件夹拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_ideashell,
+                    configured = isCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.SNAPNOTE,
+                    title = "闪念笔记（SnapNote）",
+                    subtitle = if (snCfg.isConfigured()) {
+                        "已连接 ${com.davidzhu.wantnote.sync.SnapNoteSyncService.displayEndpoint(snCfg)} · 标签 ${snCfg.cachedTags.size} 个 · 同步规则 ${snCfg.rules.size} 条"
+                    } else {
+                        "通过本地/局域网 HTTP Data Source 接口连接闪念笔记，支持标签拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_snapnote,
+                    configured = snCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.WPS_NOTE,
+                    title = "WPS笔记",
+                    subtitle = if (wpsCfg.isConfigured()) {
+                        "已连接云端 MCP · 标签 ${wpsCfg.cachedTags.size} 个 · 同步规则 ${wpsCfg.rules.size} 条"
+                    } else {
+                        "通过云端 MCP 连接 WPS笔记，支持标签拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_wps_note,
+                    configured = wpsCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.YOUDAO,
+                    title = "有道云笔记",
+                    subtitle = if (ydCfg.isConfigured()) {
+                        "已连接云端 MCP · 目录 ${ydCfg.cachedDirs.size} 个 · 同步规则 ${ydCfg.rules.size} 条"
+                    } else {
+                        "配置有道云笔记 API Key，支持目录拉取与自定义双向同步规则"
+                    },
+                    logoRes = R.drawable.eco_logo_youdao,
+                    configured = ydCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.YIMU_NOTE,
+                    title = "一木笔记",
+                    subtitle = if (yimuCfg.isConfigured()) {
+                        "已连接云端 MCP · 标签/目录 ${yimuCfg.cachedSpaces.size} 个 · 同步规则 ${yimuCfg.rules.size} 条"
+                    } else {
+                        "通过云端 MCP 连接一木笔记，支持拉取、推送、双向同步规则与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_yimu_note,
+                    configured = yimuCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.HUADAI,
+                    title = "话袋",
+                    subtitle = if (hdCfg.isConfigured()) {
+                        "已连接 Open API · 文件夹 ${hdCfg.cachedFolders.size} 个 · 同步规则 ${hdCfg.rules.size} 条"
+                    } else {
+                        "配置话袋 API Key，支持按文件夹拉取、推送、双向同步规则与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_huadai,
+                    configured = hdCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.TENCENT_DOCS,
+                    title = "腾讯文档（在线文档）",
+                    subtitle = if (tdCfg.isConfigured()) {
+                        "已连接云端 MCP（仅在线文档）· 目录 ${tdCfg.cachedFolders.size} 个 · 同步规则 ${tdCfg.rules.size} 条"
+                    } else {
+                        "仅对接腾讯文档在线文档（MCP），支持格式转换、双向同步规则与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_tencent_docs,
+                    configured = tdCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.KDOCS,
+                    title = "金山文档（在线文档）",
+                    subtitle = if (kdCfg.isConfigured()) {
+                        "已连接云端 MCP（仅在线文档）· 目录 ${kdCfg.cachedFolders.size} 个 · 同步规则 ${kdCfg.rules.size} 条"
+                    } else {
+                        "通过官方云端 MCP 连接金山文档在线文档，支持格式转换、双向同步规则与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_kdocs,
+                    configured = kdCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.FLOWUS,
+                    title = "FlowUs（息流）",
+                    subtitle = if (fuCfg.isConfigured()) {
+                        "已连接官方 MCP · 授权页面 ${fuCfg.cachedSpaces.size} 个 · 同步规则 ${fuCfg.rules.size} 条"
+                    } else {
+                        "通过官方 MCP + 密钥连接 FlowUs，支持单向拉取、双向同步规则与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_flowus,
+                    configured = fuCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.MEMOS,
+                    title = "Memos（自托管轻笔记）",
+                    subtitle = if (memosCfg.isConfigured()) {
+                        "已连接 ${memosCfg.resolvedBaseUrl().removePrefix("https://").removePrefix("http://")} · 标签 ${memosCfg.cachedTags.size} 个 · 同步规则 ${memosCfg.rules.size} 条"
+                    } else {
+                        "通过服务器地址 + Access Token 连接开源 Memos，支持双向同步规则、单笔记发送与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_memos,
+                    configured = memosCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.EDGEEVER,
+                    title = "EdgeEver（开源知识库）",
+                    subtitle = if (eeCfg.isConfigured()) {
+                        "已连接 Remote MCP · 笔记本 ${eeCfg.cachedNotebooks.size} 个 · 同步规则 ${eeCfg.rules.size} 条"
+                    } else {
+                        "通过 Remote MCP（支持直接粘贴 mcpServers JSON）连接 EdgeEver，支持双向同步规则、单笔记发送与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_edgeever,
+                    configured = eeCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.LINKO,
+                    title = "Linko（知识卡片库）",
+                    subtitle = if (linkoCfg.isConfigured()) {
+                        "已连接 Remote MCP · 主题/标签 ${linkoCfg.cachedSpaces.size} 个 · 同步规则 ${linkoCfg.rules.size} 条"
+                    } else {
+                        "通过官方 Remote MCP（OAuth 2.1 一键登录）连接 Linko，支持双向同步规则、单笔记发送与跨平台桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_linko,
+                    configured = linkoCfg.isConfigured(),
+                ),
+            )
+
+            val defaultOneWayItems = listOf(
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.NOTION,
+                    title = "Notion",
+                    subtitle = if (ntCfg.isConfigured()) {
+                        "已绑定「${ntCfg.rootPageTitle.ifBlank { "想记总页面" }}」· 卡片盒数据库 ${ntCfg.boxDatabaseIds.size} 个"
+                    } else {
+                        "单向同步至 Notion 总页面，按卡片盒自动创建子页面与笔记数据库"
+                    },
+                    logoRes = R.drawable.eco_logo_notion,
+                    configured = ntCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.FLOMO,
+                    title = "Flomo",
+                    subtitle = if (settings.flomoWebhookUrl.isNotBlank()) {
+                        "已配置 Flomo API URL，可在主页长按或批量发送到 Flomo"
+                    } else {
+                        "配置 Flomo API URL，支持将笔记单向发送到 Flomo"
+                    },
+                    logoRes = R.drawable.eco_logo_flomo,
+                    configured = settings.flomoWebhookUrl.isNotBlank(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.SEEDS,
+                    title = "Seeds",
+                    subtitle = if (seedsUrl.isNotBlank()) {
+                        "已配置 Seeds API URL，支持单向推送、卡片长按发送与跨平台桥接"
+                    } else {
+                        "配置 Seeds API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_seeds,
+                    configured = seedsUrl.isNotBlank(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.CATNOTE,
+                    title = "CatNote",
+                    subtitle = if (catNoteUrl.isNotBlank()) {
+                        "已配置 CatNote API URL，支持单向推送、卡片长按发送与跨平台桥接"
+                    } else {
+                        "配置 CatNote API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
+                    },
+                    logoRes = R.drawable.eco_logo_catnote,
+                    configured = catNoteUrl.isNotBlank(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.READWISE,
+                    title = "Readwise",
+                    subtitle = if (settings.readwiseToken.isNotBlank()) {
+                        "已配置 Token · 支持按类别单向拉取到不同卡片盒"
+                    } else {
+                        "单向同步 Readwise 高亮与摘录，支持按类别归入不同卡片盒"
+                    },
+                    logoRes = R.drawable.eco_logo_readwise,
+                    configured = settings.readwiseToken.isNotBlank(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.WEREAD,
+                    title = "微信读书",
+                    subtitle = if (settings.wereadApiKey.isNotBlank()) {
+                        "已配置 API Key · 支持单向同步划线与高亮到指定卡片盒"
+                    } else {
+                        "输入微信读书 API Key，单向同步划线与高亮到指定卡片盒"
+                    },
+                    logoRes = R.drawable.eco_logo_weread,
+                    configured = settings.wereadApiKey.isNotBlank(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.INBOX,
+                    title = "inBox 笔记",
+                    subtitle = if (inboxCfg.isConfigured()) {
+                        "已配置 API · 支持在主页卡片长按一键发送到 inBox 笔记"
+                    } else {
+                        "配置 inBox 笔记专属 API 地址，支持卡片一键发送到 inBox"
+                    },
+                    logoRes = R.drawable.eco_logo_inbox,
+                    configured = inboxCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.MUSES,
+                    title = "缪斯记（Muses）",
+                    subtitle = if (musesCfg.isConfigured()) {
+                        "已配置 API · 默认空间「${musesCfg.defaultSpace.ifBlank { "不指定" }}」· 规则 ${musesCfg.rules.size} 条"
+                    } else {
+                        "配置 Muses API 地址，支持将想记笔记单向推送到指定空间"
+                    },
+                    logoRes = R.drawable.eco_logo_muses,
+                    configured = musesCfg.isConfigured(),
+                ),
+                EcosystemPlatformRowItem(
+                    page = EcosystemPage.WORKFLOWY,
+                    title = "Workflowy",
+                    subtitle = if (wfCfg.isConfigured()) {
+                        "已连接 API · 目标节点 ${wfCfg.cachedTargets.size} 个 · 规则 ${wfCfg.rules.size} 条"
+                    } else {
+                        "配置 Workflowy API Key，支持将想记笔记单向推送到指定节点"
+                    },
+                    logoRes = R.drawable.eco_logo_workflowy,
+                    configured = wfCfg.isConfigured(),
+                ),
+            )
+
+            val biDefaultKeys = remember { defaultBidirectionalItems.map { it.page.name } }
+            val oneWayDefaultKeys = remember { defaultOneWayItems.map { it.page.name } }
+            var biOrder by remember {
+                mutableStateOf(EcosystemPlatformOrderStore.loadBidirectionalOrder(ecoCtx, biDefaultKeys))
+            }
+            var oneWayOrder by remember {
+                mutableStateOf(EcosystemPlatformOrderStore.loadOneWayOrder(ecoCtx, oneWayDefaultKeys))
+            }
+            var hasCustomOrder by remember {
+                mutableStateOf(EcosystemPlatformOrderStore.hasCustomOrder(ecoCtx))
+            }
+            var isDraggingAny by remember { mutableStateOf(false) }
+
+            val biByKey = defaultBidirectionalItems.associateBy { it.page.name }
+            val oneWayByKey = defaultOneWayItems.associateBy { it.page.name }
+            val orderedBidirectional = biOrder.mapNotNull { biByKey[it] }
+            val orderedOneWay = oneWayOrder.mapNotNull { oneWayByKey[it] }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState(), enabled = !isDraggingAny)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "连接第三方笔记与阅读生态，按双向同步、单向同步与桥接分组管理。所有同步任务均在后台运行并自动留存历史记录。",
+                    text = "连接第三方笔记与阅读生态，按双向同步、单向同步与桥接分组管理。按住平台右侧拖拽图标或长按即可调整顺序。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 12.dp),
@@ -221,412 +613,83 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
+                        leadingIcon = Icons.Outlined.History,
                         onClick = { page = EcosystemPage.HISTORY },
                     )
                 }
 
                 // ================= 分组一：双向同步 =================
-                Text(
-                    text = "双向同步",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                )
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                        .padding(start = 4.dp, end = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    EcosystemMenuRow(
-                        title = "Dinox",
-                        subtitle = "卡片盒同步规则、全量/增量同步、定时同步与跨平台桥接",
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.DINOX },
+                    Text(
+                        text = "双向同步（${orderedBidirectional.count { it.configured }}/${orderedBidirectional.size} 已配置）",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "写拉松 Writeathon",
-                        subtitle = if (waCfg.isConfigured()) {
-                            "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步、卡片发送与跨平台桥接"
-                        } else {
-                            "配置写拉松集成 Token，支持卡片发送、写拉松 ↔ 想记双向同步与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.WRITEATHON },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "语雀",
-                        subtitle = if (yqCfg.isConfigured()) {
-                            "已绑定 ${yqCfg.username} · 知识库 ${yqCfg.cachedRepos.size} 个 · 同步规则 ${yqCfg.rules.size} 条"
-                        } else {
-                            "配置语雀 Token，支持知识库单向拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.YUQUE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "得到大脑（Get 笔记）",
-                        subtitle = if (gnCfg.isConfigured()) {
-                            "已配置 OpenAPI · 知识库 ${gnCfg.cachedTopics.size} 个 · 同步规则 ${gnCfg.rules.size} 条"
-                        } else {
-                            "配置得到大脑 API Key 与 Client ID，支持知识库单向拉取与双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.GET_NOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "新枝",
-                        subtitle = if (xzCfg.isConfigured()) {
-                            "已连上 ${xzCfg.username.ifBlank { "新枝账号" }} · 专辑 ${xzCfg.cachedContainers.size} 个 · 同步规则 ${xzCfg.rules.size} 条"
-                        } else {
-                            "粘贴 CLI AccessToken，支持新枝双向同步与自定义同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.XINZHI },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Obsidian",
-                        subtitle = if (obCfg.isConfigured()) {
-                            "已关联「${obCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${obCfg.rules.size} 条"
-                        } else {
-                            "选择手机本地 Obsidian 仓库目录，支持自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.OBSIDIAN },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Atomd",
-                        subtitle = if (atCfg.isConfigured()) {
-                            "已关联「${atCfg.vaultDisplayName.ifBlank { "本地仓库" }}」· 同步规则 ${atCfg.rules.size} 条"
-                        } else {
-                            "选择手机本地 Atomd 仓库目录，支持自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.ATOMD },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "思源笔记",
-                        subtitle = if (syCfg.isConfigured()) {
-                            "已连接 ${syCfg.host}:${syCfg.port} · 笔记本 ${syCfg.cachedNotebooks.size} 个 · 同步规则 ${syCfg.rules.size} 条"
-                        } else {
-                            "配置网络地址、端口（6806）与 API token，支持双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.SIYUAN },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "腾讯 IMA",
-                        subtitle = if (imaCfg.isConfigured()) {
-                            "已连接 OpenAPI · 笔记本 ${imaCfg.cachedNotebooks.size} 个 · 同步规则 ${imaCfg.rules.size} 条"
-                        } else {
-                            "配置 IMA Client ID 与 API Key，支持笔记本拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.IMA },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "印象笔记",
-                        subtitle = if (yxCfg.isConfigured()) {
-                            "已授权连接 · 笔记本 ${yxCfg.cachedNotebooks.size} 个 · 同步规则 ${yxCfg.rules.size} 条"
-                        } else {
-                            "配置印象笔记 Skill 授权 Token，支持笔记本拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.YINXIANG },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "闪念贝壳",
-                        subtitle = if (isCfg.isConfigured()) {
-                            "已授权（${isCfg.region.label}）· 文件夹 ${isCfg.cachedFolders.size} 个 · 同步规则 ${isCfg.rules.size} 条"
-                        } else {
-                            "通过官方 MCP + OAuth 连接闪念贝壳，支持文件夹拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.IDEASHELL },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "闪念笔记（SnapNote）",
-                        subtitle = if (snCfg.isConfigured()) {
-                            "已连接 ${com.davidzhu.wantnote.sync.SnapNoteSyncService.displayEndpoint(snCfg)} · 标签 ${snCfg.cachedTags.size} 个 · 同步规则 ${snCfg.rules.size} 条"
-                        } else {
-                            "通过本地/局域网 HTTP Data Source 接口连接闪念笔记，支持标签拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.SNAPNOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "WPS笔记",
-                        subtitle = if (wpsCfg.isConfigured()) {
-                            "已连接云端 MCP · 标签 ${wpsCfg.cachedTags.size} 个 · 同步规则 ${wpsCfg.rules.size} 条"
-                        } else {
-                            "通过云端 MCP 连接 WPS笔记，支持标签拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.WPS_NOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "有道云笔记",
-                        subtitle = if (ydCfg.isConfigured()) {
-                            "已连接云端 MCP · 目录 ${ydCfg.cachedDirs.size} 个 · 同步规则 ${ydCfg.rules.size} 条"
-                        } else {
-                            "配置有道云笔记 API Key，支持目录拉取与自定义双向同步规则"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.YOUDAO },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "一木笔记",
-                        subtitle = if (yimuCfg.isConfigured()) {
-                            "已连接云端 MCP · 标签/目录 ${yimuCfg.cachedSpaces.size} 个 · 同步规则 ${yimuCfg.rules.size} 条"
-                        } else {
-                            "通过云端 MCP 连接一木笔记，支持拉取、推送、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.YIMU_NOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "话袋",
-                        subtitle = if (hdCfg.isConfigured()) {
-                            "已连接 Open API · 文件夹 ${hdCfg.cachedFolders.size} 个 · 同步规则 ${hdCfg.rules.size} 条"
-                        } else {
-                            "配置话袋 API Key，支持按文件夹拉取、推送、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.HUADAI },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "腾讯文档（在线文档）",
-                        subtitle = if (tdCfg.isConfigured()) {
-                            "已连接云端 MCP（仅在线文档）· 目录 ${tdCfg.cachedFolders.size} 个 · 同步规则 ${tdCfg.rules.size} 条"
-                        } else {
-                            "仅对接腾讯文档在线文档（MCP），支持格式转换、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.TENCENT_DOCS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "金山文档（在线文档）",
-                        subtitle = if (kdCfg.isConfigured()) {
-                            "已连接云端 MCP（仅在线文档）· 目录 ${kdCfg.cachedFolders.size} 个 · 同步规则 ${kdCfg.rules.size} 条"
-                        } else {
-                            "通过官方云端 MCP 连接金山文档在线文档，支持格式转换、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.KDOCS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "FlowUs（息流）",
-                        subtitle = if (fuCfg.isConfigured()) {
-                            "已连接官方 MCP · 授权页面 ${fuCfg.cachedSpaces.size} 个 · 同步规则 ${fuCfg.rules.size} 条"
-                        } else {
-                            "通过官方 MCP + 密钥连接 FlowUs，支持单向拉取、双向同步规则与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.FLOWUS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "Memos（自托管轻笔记）",
-                        subtitle = if (memosCfg.isConfigured()) {
-                            "已连接 ${memosCfg.resolvedBaseUrl().removePrefix("https://").removePrefix("http://")} · 标签 ${memosCfg.cachedTags.size} 个 · 同步规则 ${memosCfg.rules.size} 条"
-                        } else {
-                            "通过服务器地址 + Access Token 连接开源 Memos，支持双向同步规则、单笔记发送与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.MEMOS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "EdgeEver（开源知识库）",
-                        subtitle = if (eeCfg.isConfigured()) {
-                            "已连接 Remote MCP · 笔记本 ${eeCfg.cachedNotebooks.size} 个 · 同步规则 ${eeCfg.rules.size} 条"
-                        } else {
-                            "通过 Remote MCP（支持直接粘贴 mcpServers JSON）连接 EdgeEver，支持双向同步规则、单笔记发送与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.EDGEEVER },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    EcosystemMenuRow(
-                        title = "Linko（知识卡片库）",
-                        subtitle = if (linkoCfg.isConfigured()) {
-                            "已连接 Remote MCP · 主题/标签 ${linkoCfg.cachedSpaces.size} 个 · 同步规则 ${linkoCfg.rules.size} 条"
-                        } else {
-                            "通过官方 Remote MCP（OAuth 2.1 一键登录）连接 Linko，支持双向同步规则、单笔记发送与跨平台桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.LINKO },
-                    )
-
+                    if (hasCustomOrder) {
+                        Text(
+                            text = "恢复默认排序",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    EcosystemPlatformOrderStore.resetAll(ecoCtx)
+                                    biOrder = biDefaultKeys
+                                    oneWayOrder = oneWayDefaultKeys
+                                    hasCustomOrder = false
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
+                DraggableEcosystemPlatformGroup(
+                    items = orderedBidirectional,
+                    titleStyle = titleStyle,
+                    descSizeSp = descSizeSp,
+                    onClickItem = { page = it.page },
+                    onOrderChanged = { newKeys ->
+                        biOrder = newKeys
+                        hasCustomOrder = true
+                    },
+                    onPersistOrder = { finalKeys ->
+                        EcosystemPlatformOrderStore.saveBidirectionalOrder(ecoCtx, finalKeys)
+                        hasCustomOrder = true
+                    },
+                    onDraggingChanged = { isDraggingAny = it },
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // ================= 分组二：单向同步 =================
                 Text(
-                    text = "单向同步",
+                    text = "单向同步（${orderedOneWay.count { it.configured }}/${orderedOneWay.size} 已配置）",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
-                ) {
-                    EcosystemMenuRow(
-                        title = "Notion",
-                        subtitle = if (ntCfg.isConfigured()) {
-                            "已绑定「${ntCfg.rootPageTitle.ifBlank { "想记总页面" }}」· 卡片盒数据库 ${ntCfg.boxDatabaseIds.size} 个"
-                        } else {
-                            "单向同步至 Notion 总页面，按卡片盒自动创建子页面与笔记数据库"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.NOTION },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Flomo",
-                        subtitle = if (settings.flomoWebhookUrl.isNotBlank()) {
-                            "已配置 Flomo API URL，可在主页长按或批量发送到 Flomo"
-                        } else {
-                            "配置 Flomo API URL，支持将笔记单向发送到 Flomo"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.FLOMO },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Seeds",
-                        subtitle = if (seedsUrl.isNotBlank()) {
-                            "已配置 Seeds API URL，支持单向推送、卡片长按发送与跨平台桥接"
-                        } else {
-                            "配置 Seeds API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.SEEDS },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "CatNote",
-                        subtitle = if (catNoteUrl.isNotBlank()) {
-                            "已配置 CatNote API URL，支持单向推送、卡片长按发送与跨平台桥接"
-                        } else {
-                            "配置 CatNote API URL（与 Flomo 相同接口协议），支持单向推送与桥接"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.CATNOTE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Readwise",
-                        subtitle = if (settings.readwiseToken.isNotBlank()) {
-                            "已配置 Token · 支持按类别单向拉取到不同卡片盒"
-                        } else {
-                            "单向同步 Readwise 高亮与摘录，支持按类别归入不同卡片盒"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.READWISE },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "微信读书",
-                        subtitle = if (settings.wereadApiKey.isNotBlank()) {
-                            "已配置 API Key · 支持单向同步划线与高亮到指定卡片盒"
-                        } else {
-                            "输入微信读书 API Key，单向同步划线与高亮到指定卡片盒"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.WEREAD },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "inBox 笔记",
-                        subtitle = if (inboxCfg.isConfigured()) {
-                            "已配置 API · 支持在主页卡片长按一键发送到 inBox 笔记"
-                        } else {
-                            "配置 inBox 笔记专属 API 地址，支持卡片一键发送到 inBox"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.INBOX },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "缪斯记（Muses）",
-                        subtitle = if (musesCfg.isConfigured()) {
-                            "已配置 API · 默认空间「${musesCfg.defaultSpace.ifBlank { "不指定" }}」· 规则 ${musesCfg.rules.size} 条"
-                        } else {
-                            "配置 Muses API 地址，支持将想记笔记单向推送到指定空间"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.MUSES },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    EcosystemMenuRow(
-                        title = "Workflowy",
-                        subtitle = if (wfCfg.isConfigured()) {
-                            "已连接 API · 目标节点 ${wfCfg.cachedTargets.size} 个 · 规则 ${wfCfg.rules.size} 条"
-                        } else {
-                            "配置 Workflowy API Key，支持将想记笔记单向推送到指定节点"
-                        },
-                        titleStyle = titleStyle,
-                        descSizeSp = descSizeSp,
-                        onClick = { page = EcosystemPage.WORKFLOWY },
-                    )
-                }
+                DraggableEcosystemPlatformGroup(
+                    items = orderedOneWay,
+                    titleStyle = titleStyle,
+                    descSizeSp = descSizeSp,
+                    onClickItem = { page = it.page },
+                    onOrderChanged = { newKeys ->
+                        oneWayOrder = newKeys
+                        hasCustomOrder = true
+                    },
+                    onPersistOrder = { finalKeys ->
+                        EcosystemPlatformOrderStore.saveOneWayOrder(ecoCtx, finalKeys)
+                        hasCustomOrder = true
+                    },
+                    onDraggingChanged = { isDraggingAny = it },
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -654,6 +717,8 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
+                        leadingIcon = Icons.Outlined.SwapHoriz,
+                        configured = bridgeCfg.rules.isNotEmpty(),
                         onClick = { page = EcosystemPage.BRIDGE },
                     )
                 }
@@ -926,22 +991,265 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
     }
 }
 
+private val EcoConfiguredGreenDot = Color(0xFF22C55E)
+private val EcoConfiguredGreenText = Color(0xFF16A34A)
+private val EcoConfiguredGreenBg = Color(0xFF22C55E).copy(alpha = 0.14f)
+
+private data class EcosystemPlatformRowItem(
+    val page: EcosystemPage,
+    val title: String,
+    val subtitle: String,
+    @DrawableRes val logoRes: Int,
+    val configured: Boolean,
+)
+
+@Composable
+private fun DraggableEcosystemPlatformGroup(
+    items: List<EcosystemPlatformRowItem>,
+    titleStyle: androidx.compose.ui.text.TextStyle,
+    descSizeSp: androidx.compose.ui.unit.TextUnit,
+    onClickItem: (EcosystemPlatformRowItem) -> Unit,
+    onOrderChanged: (List<String>) -> Unit,
+    onPersistOrder: (List<String>) -> Unit,
+    onDraggingChanged: (Boolean) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+
+    val latestItems by rememberUpdatedState(items)
+    val latestOnOrderChanged by rememberUpdatedState(onOrderChanged)
+    val latestOnPersistOrder by rememberUpdatedState(onPersistOrder)
+    val latestOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
+
+    fun handleDragStep(itemKey: String, deltaY: Float) {
+        dragOffsetY += deltaY
+        val currentList = latestItems.map { it.page.name }.toMutableList()
+        var currentIdx = currentList.indexOf(itemKey)
+        if (currentIdx == -1) return
+        var moved = false
+        while (dragOffsetY > 0f && currentIdx < currentList.lastIndex) {
+            val nextKey = currentList[currentIdx + 1]
+            val nextHeight = (rowHeights[nextKey] ?: 160).coerceAtLeast(64)
+            if (dragOffsetY > nextHeight / 2f) {
+                currentList[currentIdx] = nextKey
+                currentList[currentIdx + 1] = itemKey
+                dragOffsetY -= nextHeight
+                currentIdx++
+                moved = true
+            } else {
+                break
+            }
+        }
+        while (dragOffsetY < 0f && currentIdx > 0) {
+            val prevKey = currentList[currentIdx - 1]
+            val prevHeight = (rowHeights[prevKey] ?: 160).coerceAtLeast(64)
+            if (dragOffsetY < -prevHeight / 2f) {
+                currentList[currentIdx] = prevKey
+                currentList[currentIdx - 1] = itemKey
+                dragOffsetY += prevHeight
+                currentIdx--
+                moved = true
+            } else {
+                break
+            }
+        }
+        if (moved) {
+            latestOnOrderChanged(currentList)
+        }
+    }
+
+    fun finishDrag() {
+        val finalOrder = latestItems.map { it.page.name }
+        draggingKey = null
+        dragOffsetY = 0f
+        latestOnDraggingChanged(false)
+        latestOnPersistOrder(finalOrder)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+    ) {
+        items.forEachIndexed { index, item ->
+            val itemKey = item.page.name
+            key(itemKey) {
+                val isDragging = draggingKey == itemKey
+                val rowDragModifier = Modifier
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .graphicsLayer {
+                        if (isDragging) {
+                            translationY = dragOffsetY
+                            shadowElevation = 14f
+                            scaleX = 1.015f
+                            scaleY = 1.015f
+                        }
+                    }
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            rowHeights[itemKey] = coords.size.height
+                        }
+                    }
+                    .background(
+                        if (isDragging) MiuixTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+                    )
+                    .pointerInput(itemKey) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggingKey = itemKey
+                                dragOffsetY = 0f
+                                latestOnDraggingChanged(true)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                handleDragStep(itemKey, dragAmount.y)
+                            },
+                            onDragEnd = { finishDrag() },
+                            onDragCancel = { finishDrag() },
+                        )
+                    }
+
+                val handleDragModifier = Modifier.pointerInput(itemKey) {
+                    detectDragGestures(
+                        onDragStart = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draggingKey = itemKey
+                            dragOffsetY = 0f
+                            latestOnDraggingChanged(true)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            handleDragStep(itemKey, dragAmount.y)
+                        },
+                        onDragEnd = { finishDrag() },
+                        onDragCancel = { finishDrag() },
+                    )
+                }
+
+                Column(modifier = rowDragModifier) {
+                    EcosystemMenuRow(
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        titleStyle = titleStyle,
+                        descSizeSp = descSizeSp,
+                        logoRes = item.logoRes,
+                        configured = item.configured,
+                        dragHandleModifier = handleDragModifier,
+                        onClick = { if (draggingKey == null) onClickItem(item) },
+                    )
+                    if (index < items.lastIndex && !isDragging) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun EcosystemMenuRow(
     title: String,
     subtitle: String,
     titleStyle: androidx.compose.ui.text.TextStyle,
     descSizeSp: androidx.compose.ui.unit.TextUnit,
+    @DrawableRes logoRes: Int? = null,
+    leadingIcon: ImageVector? = null,
+    configured: Boolean = false,
+    dragHandleModifier: Modifier? = null,
     onClick: () -> Unit,
 ) {
     WantListItem(
+        leadingContent = if (logoRes != null || leadingIcon != null) {
+            {
+                if (logoRes != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White)
+                            .border(
+                                0.5.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                RoundedCornerShape(8.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(id = logoRes),
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                    }
+                } else if (leadingIcon != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = leadingIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        },
         headlineContent = {
-            Text(
-                text = title,
-                style = titleStyle,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = titleStyle,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (configured) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(EcoConfiguredGreenBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(EcoConfiguredGreenDot),
+                        )
+                        Text(
+                            text = "已配置",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EcoConfiguredGreenText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         },
         supportingContent = {
             Text(
@@ -953,7 +1261,26 @@ private fun EcosystemMenuRow(
             )
         },
         trailingContent = {
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (dragHandleModifier != null) {
+                    Box(
+                        modifier = dragHandleModifier
+                            .size(width = 32.dp, height = 36.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DragHandle,
+                            contentDescription = "拖拽排序",
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null)
+            }
         },
         modifier = Modifier
             .fillMaxWidth()

@@ -1959,4 +1959,35 @@ class V025FeaturesTest {
         assertTrue(roundTrip.contains("说明段落"))
         assertTrue(roundTrip.contains("![](https://cdn.example.com/photo.png)"))
     }
+
+    @Test
+    fun v0441_edgeEverNullDeletedAtAndLinkoSpacesAndOrderMerge() {
+        // 1. EdgeEver: JSON null deletedAt must NOT be treated as deleted
+        val eePayload = org.json.JSONObject(
+            """{"memos":[{"id":"m1","title":"第一条","content":"正文内容","deletedAt":null,"tags":["阅读"]},{"id":"m2","title":"已删","content":"x","deletedAt":"2026-12-01T00:00:00Z"}],"hasMore":false}""",
+        )
+        val (memos, hasMore) = com.davidzhu.wantnote.sync.EdgeEverSyncService.parseMemosResponse(eePayload)
+        assertFalse(hasMore)
+        assertEquals(2, memos.size)
+        assertFalse(memos[0].deleted)
+        assertTrue(memos[1].deleted)
+
+        // 2. Linko: Markdown / nested payload topic & tag extraction
+        val linkoMd = org.json.JSONObject().put(
+            "text",
+            "## Topics\n- 产品思考 (12)\n- AI 研究\n\n## Tags\n- #复盘\n- 效率工具",
+        )
+        val spaces = com.davidzhu.wantnote.sync.LinkoSyncService.parseSpacesFromPayload(linkoMd)
+        assertTrue(spaces.any { it.kind == "topic" && it.name == "产品思考" })
+        assertTrue(spaces.any { it.kind == "topic" && it.name == "AI 研究" })
+        assertTrue(spaces.any { it.kind == "tag" && it.name == "复盘" })
+        assertTrue(spaces.any { it.kind == "tag" && it.name == "效率工具" })
+
+        // 3. EcosystemPlatformOrderStore.mergeOrder
+        val merged = com.davidzhu.wantnote.sync.EcosystemPlatformOrderStore.mergeOrder(
+            saved = listOf("LINKO", "UNKNOWN_OLD", "DINOX"),
+            defaults = listOf("DINOX", "YUQUE", "LINKO", "EDGEEVER"),
+        )
+        assertEquals(listOf("LINKO", "DINOX", "YUQUE", "EDGEEVER"), merged)
+    }
 }

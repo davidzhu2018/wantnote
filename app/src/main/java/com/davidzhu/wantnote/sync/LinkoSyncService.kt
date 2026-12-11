@@ -594,7 +594,7 @@ object LinkoSyncService {
         val initParams = JSONObject()
             .put("protocolVersion", "2025-03-26")
             .put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "wantnote-android").put("version", "0.43.9"))
+            .put("clientInfo", JSONObject().put("name", "wantnote-android").put("version", "0.44.1"))
         rpcRequest(session, "initialize", initParams, expectResponse = true)
         runCatching { rpcRequest(session, "notifications/initialized", JSONObject(), expectResponse = false) }
         val toolsResp = rpcRequest(session, "tools/list", JSONObject(), expectResponse = true)
@@ -648,7 +648,7 @@ object LinkoSyncService {
             setRequestProperty("Content-Type", JSON_MIME)
             setRequestProperty("Accept", "application/json, text/event-stream")
             setRequestProperty("Authorization", "Bearer ${session.token}")
-            setRequestProperty("User-Agent", "WantNote-Android/0.43.9")
+            setRequestProperty("User-Agent", "WantNote-Android/0.44.1")
             session.sessionId?.takeIf { it.isNotBlank() }?.let {
                 setRequestProperty("Mcp-Session-Id", it)
             }
@@ -774,72 +774,228 @@ object LinkoSyncService {
         }
     }
 
-    private fun fetchSpaces(session: McpSession): List<LinkoSpaceItem> {
-        val tool = session.tools["list_tags_and_topics"]
-            ?: session.tools.values.firstOrNull {
-                val n = it.name.lowercase()
-                n.contains("tag") || n.contains("topic")
-            }
-            ?: return emptyList()
-        val payload = runCatching { callTool(session, tool.name, JSONObject()) }.getOrNull() ?: return emptyList()
-        return parseSpacesFromPayload(payload)
+    private fun JSONObject.optSafeString(key: String): String {
+        if (!has(key) || isNull(key)) return ""
+        val v = opt(key) ?: return ""
+        if (v === JSONObject.NULL) return ""
+        val s = v.toString().trim()
+        return if (s.equals("null", ignoreCase = true)) "" else s
     }
 
-    internal fun parseSpacesFromPayload(payload: JSONObject): List<LinkoSpaceItem> {
-        val out = LinkedHashMap<String, LinkoSpaceItem>()
-
-        fun addArr(arr: JSONArray?, kind: String) {
-            if (arr == null) return
-            for (i in 0 until arr.length()) {
-                when (val elem = arr.opt(i)) {
-                    is String -> {
-                        val name = elem.trim().removePrefix("#")
-                        if (name.isNotBlank()) {
-                            val id = "$kind:$name"
-                            out.putIfAbsent(id, LinkoSpaceItem(id = id, name = name, kind = kind))
+    private fun buildDefaultReadArgs(tool: LinkoMcpTool): JSONObject {
+        val args = JSONObject()
+        val props = tool.inputSchema?.optJSONObject("properties")
+        for (rk in tool.requiredKeys) {
+            val ps = props?.optJSONObject(rk)
+            val enumArr = ps?.optJSONArray("enum")
+            when {
+                enumArr != null && enumArr.length() > 0 -> {
+                    var chosen = enumArr.optString(0)
+                    for (i in 0 until enumArr.length()) {
+                        val candidate = enumArr.optString(i)
+                        if (candidate.equals("all", ignoreCase = true) || candidate.equals("both", ignoreCase = true)) {
+                            chosen = candidate
+                            break
                         }
                     }
-                    is JSONObject -> {
-                        val name = elem.optString("name")
-                            .ifBlank { elem.optString("title") }
-                            .ifBlank { elem.optString("label") }
-                            .ifBlank { elem.optString("tag") }
-                            .ifBlank { elem.optString("topic") }
-                            .trim()
-                            .removePrefix("#")
-                        val rawId = elem.optString("id").trim()
-                        if (name.isNotBlank()) {
-                            val id = if (rawId.isNotBlank()) "$kind:$rawId|$name" else "$kind:$name"
-                            out.putIfAbsent(id, LinkoSpaceItem(id = id, name = name, kind = kind))
+                    args.put(rk, chosen)
+                }
+                ps?.optString("type") == "integer" || ps?.optString("type") == "number" -> args.put(rk, 100)
+                ps?.optString("type") == "boolean" -> args.put(rk, false)
+                else -> args.put(rk, "")
+            }
+        }
+        if ("limit" in tool.propertyKeys && !args.has("limit")) args.put("limit", 100)
+        if ("page_size" in tool.propertyKeys && !args.has("page_size")) args.put("page_size", 100)
+        return args
+    }
+
+    /**
+     * 0.44.1：全面增强 Linko 标签与主题发现：
+     * 1. 排除写操作工具（create/add/edit/delete/update/move/set），枚举调用所有只读标签/主题工具（兼容单工具与拆分 list_tags + list_topics）；
+     * 2. 兼容多层嵌套 JSON、{items} 包装以及 Markdown 标题/编号/逗号分隔文本响应；
+     * 3. 若专用工具仍为空，自动从用户笔记列表聚合所有 topic 与 tags，确保授权后稳定展示。
+     */
+    private fun fetchSpaces(session: McpSession): List<LinkoSpaceItem> {
+        val merged = LinkedHashMap<String, LinkoSpaceItem>()
+        val writeKeywords = listOf("create", "add", "edit", "update", "delete", "remove", "move", "assign", "set", "rename", "merge", "save", "restore", "trash")
+
+        val readSpaceTools = session.tools.values.filter { tool ->
+            val n = tool.name.lowercase()
+            val d = tool.description.lowercase()
+            val isWrite = writeKeywords.any { kw ->
+                n.startsWith("${kw}_") || n.contains("_${kw}_") || n.endsWith("_$kw") || n == kw
+            }
+            if (isWrite) return@filter false
+            val matchesName = n.contains("tag") || n.contains("topic") || n.contains("taxonomy") ||
+                n.contains("categor") || n.contains("overview") || n.contains("library")
+            val matchesDesc = (d.contains("tag") || d.contains("topic")) &&
+                (n.startsWith("list") || n.startsWith("get") || n.startsWith("show") || n.startsWith("browse")) &&
+                !n.contains("note")
+            matchesName || matchesDesc
+        }.sortedByDescending { tool ->
+            val n = tool.name.lowercase()
+            when {
+                n == "list_tags_and_topics" || n == "get_tags_and_topics" -> 100
+                n.contains("tag") && n.contains("topic") -> 95
+                n == "list_topics" || n == "get_topics" || n == "list_tags" || n == "get_tags" -> 90
+                n.contains("topic") || n.contains("tag") -> 80
+                else -> 60
+            }
+        }
+
+        for (tool in readSpaceTools) {
+            val n = tool.name.lowercase()
+            val defaultKind = when {
+                n.contains("tag") && !n.contains("topic") -> "tag"
+                else -> "topic"
+            }
+            val args = buildDefaultReadArgs(tool)
+            val payload = runCatching { callTool(session, tool.name, args) }.getOrNull() ?: continue
+            parseSpacesFromPayload(payload, defaultKind = defaultKind).forEach { item ->
+                merged.putIfAbsent(item.id, item)
+            }
+        }
+
+        // 兜底：若专用标签/主题工具未返回结果，尝试从最近笔记中自动聚合全部主题与标签
+        if (merged.isEmpty()) {
+            val notes = runCatching { fetchRemoteNotes(session, ALL_TOPICS_SENTINEL) }.getOrDefault(emptyList())
+            for (note in notes) {
+                val t = note.topic.trim()
+                if (t.isNotBlank()) {
+                    val id = "topic:$t"
+                    merged.putIfAbsent(id, LinkoSpaceItem(id = id, name = t, kind = "topic"))
+                }
+                for (tag in note.tags) {
+                    val clean = tag.trim().removePrefix("#")
+                    if (clean.isNotBlank()) {
+                        val id = "tag:$clean"
+                        merged.putIfAbsent(id, LinkoSpaceItem(id = id, name = clean, kind = "tag"))
+                    }
+                }
+            }
+        }
+
+        return merged.values.toList()
+    }
+
+    internal fun parseSpacesFromPayload(payload: JSONObject, defaultKind: String = "topic"): List<LinkoSpaceItem> {
+        val out = LinkedHashMap<String, LinkoSpaceItem>()
+
+        fun cleanName(raw: String): String = raw
+            .trim()
+            .removePrefix("#")
+            .removePrefix("**").removeSuffix("**")
+            .removePrefix("`").removeSuffix("`")
+            .replace(Regex("""\s*[(\（]\s*\d+[^)\）]*[)\）]\s*$"""), "")
+            .replace(Regex("""\s*[·•—-]\s*\d+\s*(?:notes?|items?|条|篇).*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        fun addItem(nameRaw: String, kind: String, rawId: String = "") {
+            val name = cleanName(nameRaw)
+            if (name.isBlank() || name.equals("null", ignoreCase = true) || name.equals("none", ignoreCase = true)) return
+            val id = if (rawId.isNotBlank()) "$kind:$rawId|$name" else "$kind:$name"
+            out.putIfAbsent(id, LinkoSpaceItem(id = id, name = name, kind = kind))
+        }
+
+        fun addFromAny(node: Any?, kind: String) {
+            when (node) {
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        when (val elem = node.opt(i)) {
+                            is String -> addItem(elem, kind)
+                            is JSONObject -> {
+                                val name = elem.optSafeString("name")
+                                    .ifBlank { elem.optSafeString("title") }
+                                    .ifBlank { elem.optSafeString("label") }
+                                    .ifBlank { elem.optSafeString("tag") }
+                                    .ifBlank { elem.optSafeString("topic") }
+                                    .ifBlank { elem.optSafeString("slug") }
+                                val rawId = elem.optSafeString("id")
+                                    .ifBlank { elem.optSafeString("topic_id") }
+                                    .ifBlank { elem.optSafeString("tag_id") }
+                                addItem(name, kind, rawId)
+                            }
+                        }
+                    }
+                }
+                is JSONObject -> {
+                    val innerArr = node.optJSONArray("items")
+                        ?: node.optJSONArray("list")
+                        ?: node.optJSONArray("results")
+                        ?: node.optJSONArray("data")
+                    if (innerArr != null) {
+                        addFromAny(innerArr, kind)
+                    } else {
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (k != "total" && k != "count" && k != "has_more") addItem(k, kind)
                         }
                     }
                 }
             }
         }
 
-        addArr(payload.optJSONArray("topics"), "topic")
-        addArr(payload.optJSONArray("tags"), "tag")
-        payload.optJSONObject("data")?.let { d ->
-            addArr(d.optJSONArray("topics"), "topic")
-            addArr(d.optJSONArray("tags"), "tag")
+        fun inspectObj(obj: JSONObject?) {
+            if (obj == null) return
+            listOf("topics", "topic_list", "topicList", "categories").forEach { k ->
+                if (obj.has(k)) addFromAny(obj.opt(k), "topic")
+            }
+            listOf("tags", "tag_list", "tagList", "labels").forEach { k ->
+                if (obj.has(k)) addFromAny(obj.opt(k), "tag")
+            }
+            listOf("data", "result", "taxonomy", "library", "summary").forEach { nested ->
+                obj.optJSONObject(nested)?.let { inspectObj(it) }
+            }
         }
+
+        inspectObj(payload)
+
         if (out.isEmpty()) {
-            addArr(payload.optJSONArray("items"), "topic")
+            listOf("items", "results", "list", "data").forEach { k ->
+                payload.optJSONArray(k)?.let { addFromAny(it, defaultKind) }
+            }
         }
-        val raw = payload.optString("rawText").trim()
+
+        val raw = payload.optSafeString("rawText")
+            .ifBlank { payload.optSafeString("text") }
+            .ifBlank { payload.optSafeString("markdown") }
+            .ifBlank { payload.optSafeString("content") }
         if (out.isEmpty() && raw.isNotBlank()) {
-            var currentKind = "topic"
+            var currentKind = defaultKind
+            val numberedRegex = Regex("""^\d+[.)、]\s+(.+)$""")
             raw.lines().forEach { line ->
                 val l = line.trim()
-                if (l.contains("tag", ignoreCase = true) && l.endsWith(":")) {
-                    currentKind = "tag"
-                } else if (l.contains("topic", ignoreCase = true) && l.endsWith(":")) {
-                    currentKind = "topic"
-                } else if (l.startsWith("- ") || l.startsWith("* ")) {
-                    val name = l.substring(2).substringBefore("(").trim().removePrefix("#")
-                    if (name.isNotBlank()) {
-                        val id = "$currentKind:$name"
-                        out.putIfAbsent(id, LinkoSpaceItem(id = id, name = name, kind = currentKind))
+                if (l.isBlank()) return@forEach
+                val low = l.lowercase()
+                val headerClean = low.trimStart('#', '*', ' ', '-', '•').trimEnd('*', ':', '：', ' ')
+                when {
+                    (headerClean.startsWith("tag") || headerClean.startsWith("标签")) &&
+                        !l.startsWith("- ") && !l.startsWith("* ") -> {
+                        currentKind = "tag"
+                        val inline = l.substringAfter(':', l.substringAfter('：', "")).trim()
+                        if (inline.isNotBlank() && !inline.startsWith("(") && !inline.startsWith("（")) {
+                            inline.split(',', '，', '、', ';', '；').forEach { tok -> addItem(tok, "tag") }
+                        }
+                    }
+                    (headerClean.startsWith("topic") || headerClean.startsWith("主题")) &&
+                        !l.startsWith("- ") && !l.startsWith("* ") -> {
+                        currentKind = "topic"
+                        val inline = l.substringAfter(':', l.substringAfter('：', "")).trim()
+                        if (inline.isNotBlank() && !inline.startsWith("(") && !inline.startsWith("（")) {
+                            inline.split(',', '，', '、', ';', '；').forEach { tok -> addItem(tok, "topic") }
+                        }
+                    }
+                    l.startsWith("- ") || l.startsWith("* ") || l.startsWith("• ") -> {
+                        addItem(l.substring(2), currentKind)
+                    }
+                    numberedRegex.matches(l) -> {
+                        val m = numberedRegex.matchEntire(l)!!
+                        addItem(m.groupValues[1], currentKind)
+                    }
+                    l.startsWith("#") && !l.startsWith("##") && !l.contains(' ') -> {
+                        addItem(l, "tag")
                     }
                 }
             }
@@ -977,8 +1133,22 @@ object LinkoSyncService {
                 if (t.isNotBlank()) tags += t
             }
         }
-        val topic = target.optString("topic")
-            .ifBlank { target.optJSONObject("topic")?.optString("name").orEmpty() }
+        val topicFromObj = target.optJSONObject("topic")?.let { tObj ->
+            tObj.optSafeString("name").ifBlank { tObj.optSafeString("title") }
+        }.orEmpty()
+        val topicFromArr = target.optJSONArray("topics")?.let { tArr ->
+            if (tArr.length() > 0) {
+                when (val first = tArr.opt(0)) {
+                    is String -> first.trim()
+                    is JSONObject -> first.optSafeString("name").ifBlank { first.optSafeString("title") }
+                    else -> ""
+                }
+            } else ""
+        }.orEmpty()
+        val topicFromStr = if (target.optJSONObject("topic") == null) target.optSafeString("topic") else ""
+        val topic = topicFromObj
+            .ifBlank { topicFromStr }
+            .ifBlank { topicFromArr }
             .ifBlank { fallback?.topic.orEmpty() }
             .trim()
         val updatedMs = target.optLong("updated_at_ms", 0L)
@@ -1397,7 +1567,7 @@ object LinkoSyncService {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "WantNote-Android/0.43.9")
+            setRequestProperty("User-Agent", "WantNote-Android/0.44.1")
         }
         return try {
             val code = conn.responseCode
@@ -1418,7 +1588,7 @@ object LinkoSyncService {
             doOutput = true
             setRequestProperty("Content-Type", JSON_MIME)
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "WantNote-Android/0.43.9")
+            setRequestProperty("User-Agent", "WantNote-Android/0.44.1")
         }
         return try {
             OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(jsonBody) }
@@ -1440,7 +1610,7 @@ object LinkoSyncService {
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "WantNote-Android/0.43.9")
+            setRequestProperty("User-Agent", "WantNote-Android/0.44.1")
         }
         return try {
             OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(formBody) }

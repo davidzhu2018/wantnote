@@ -32,6 +32,16 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.44.1",
+            date = "2026-12-11",
+            items = listOf(
+                "生态互联页面升级：全部 31 个同步平台名称前新增官方 Logo 图标，已配置成功的平台新增绿色圆点与「已配置」状态标识（含分组已配置计数）",
+                "生态互联页面支持直接拖拽排序：按住平台右侧拖拽手柄或长按卡片即可实时拖动调整「双向同步」与「单向同步」分组顺序并持久化保存，支持一键恢复默认排序",
+                "修复 Linko 平台 OAuth 授权成功后获取不到标签和主题的问题：过滤写操作工具、并行调用全部只读标签/主题/概览工具、增强嵌套 JSON 与 Markdown/纯文本解析，并在专用工具返回为空时自动从远端笔记聚合主题与标签",
+                "修复 EdgeEver 单向拉取提示拉取成功但新增 0 的问题：修复 Android JSONObject 将 JSON null 的 deletedAt 误解析为字符串「null」导致全部正常笔记被误判为已删除的缺陷，并兼容嵌套 data.memos 与 excerpt 字段",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.44.0",
             date = "2026-12-11",
             items = listOf(

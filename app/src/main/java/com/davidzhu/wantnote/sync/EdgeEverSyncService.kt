@@ -427,7 +427,7 @@ object EdgeEverSyncService {
                     "clientInfo",
                     JSONObject()
                         .put("name", "WantNote")
-                        .put("version", "0.43.6"),
+                        .put("version", "0.44.1"),
                 ),
         )
         runCatching { postRpc(session, "notifications/initialized", JSONObject(), isNotification = true) }
@@ -491,48 +491,65 @@ object EdgeEverSyncService {
         return out
     }
 
+    private fun JSONObject.optSafeString(key: String): String {
+        if (!has(key) || isNull(key)) return ""
+        val v = opt(key) ?: return ""
+        if (v === JSONObject.NULL) return ""
+        val s = v.toString().trim()
+        return if (s.equals("null", ignoreCase = true)) "" else s
+    }
+
     internal fun parseMemosResponse(payload: JSONObject): Pair<List<EdgeEverRemoteMemo>, Boolean> {
+        val dataObj = payload.optJSONObject("data")
         val arr = payload.optJSONArray("memos")
             ?: payload.optJSONArray("items")
             ?: payload.optJSONArray("notes")
             ?: payload.optJSONArray("data")
+            ?: dataObj?.optJSONArray("memos")
+            ?: dataObj?.optJSONArray("items")
+            ?: dataObj?.optJSONArray("notes")
             ?: return emptyList<EdgeEverRemoteMemo>() to false
         val out = mutableListOf<EdgeEverRemoteMemo>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             parseSingleMemoObj(o)?.let { out += it }
         }
-        val hasMore = payload.optBoolean("hasMore", false) ||
-            (payload.optInt("total", 0) > payload.optInt("offset", 0) + out.size)
+        val total = payload.optInt("total", dataObj?.optInt("total", 0) ?: 0)
+        val offset = payload.optInt("offset", dataObj?.optInt("offset", 0) ?: 0)
+        val hasMore = payload.optBoolean("hasMore", dataObj?.optBoolean("hasMore", false) ?: false) ||
+            (total > offset + out.size)
         return out to hasMore
     }
 
     internal fun parseSingleMemoObj(raw: JSONObject): EdgeEverRemoteMemo? {
         val o = raw.optJSONObject("memo") ?: raw
-        val id = o.optString("id").ifBlank { o.optString("memoId") }.trim()
+        val id = o.optSafeString("id").ifBlank { o.optSafeString("memoId") }
         if (id.isBlank()) return null
-        val title = o.optString("title").trim()
-        val md = o.optString("contentMarkdown")
-            .ifBlank { o.optString("markdown") }
-            .ifBlank { o.optString("content") }
-            .ifBlank { o.optString("contentText") }
-            .trim()
-        val nbId = o.optString("notebookId").ifBlank { o.optString("notebook_id") }.trim()
+        val title = o.optSafeString("title")
+        val md = o.optSafeString("contentMarkdown")
+            .ifBlank { o.optSafeString("markdown") }
+            .ifBlank { o.optSafeString("content") }
+            .ifBlank { o.optSafeString("contentText") }
+            .ifBlank { o.optSafeString("excerpt") }
+        val nbId = o.optSafeString("notebookId").ifBlank { o.optSafeString("notebook_id") }
         val tags = mutableListOf<String>()
         o.optJSONArray("tags")?.let { tArr ->
             for (i in 0 until tArr.length()) {
                 val item = tArr.opt(i)
                 val tName = when (item) {
                     is String -> item.trim().removePrefix("#")
-                    is JSONObject -> item.optString("name").ifBlank { item.optString("tag") }.trim().removePrefix("#")
+                    is JSONObject -> item.optSafeString("name").ifBlank { item.optSafeString("tag") }.removePrefix("#")
                     else -> ""
                 }
-                if (tName.isNotBlank()) tags += tName
+                if (tName.isNotBlank() && !tName.equals("null", ignoreCase = true)) tags += tName
             }
         }
+        // 0.44.1：修复 Android org.json.JSONObject.optString("deletedAt") 在 JSON 为 null 时返回字符串 "null"
+        // 导致所有正常笔记被误判为已删除（拉取新增 0）的严重问题
+        val deletedAt = o.optSafeString("deletedAt").ifBlank { o.optSafeString("deleted_at") }
         val deleted = o.optBoolean("isDeleted", false) ||
             o.optBoolean("deleted", false) ||
-            o.optString("deletedAt").isNotBlank()
+            deletedAt.isNotBlank()
         return EdgeEverRemoteMemo(
             id = id,
             title = title,
