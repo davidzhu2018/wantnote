@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.6",
+            date = "2026-12-11",
+            items = listOf(
+                "生态互联新增 EdgeEver（开源自托管知识库）双向同步：支持 Remote MCP 接入并可直接粘贴官方 mcpServers JSON 一键解析地址与 Bearer Token，支持笔记本扫描、手动单向拉取、创建双向同步规则、单笔记发送（发送菜单更新为 28 个平台），并已加入跨平台桥接平台池",
+                "修复发送到 FlowUs 时正文中的图床链接图片未渲染的问题：将 Markdown 图片语法（![](https://...)）、HTML <img> 标签与独立图床直链解析为 FlowUs 原生 image 块（type=image, data.external.url，并支持直链回退），同时在推送前自动展开图集并上传本地图片至已配置图床",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.5",
             date = "2026-12-11",
             items = listOf(

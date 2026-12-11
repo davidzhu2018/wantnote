@@ -1140,7 +1140,7 @@ object FlowUsSyncService {
             if (forceUseDataKey != null && hasBlockTarget) {
                 primaryArgs = putBlocksIntoArgs(
                     primaryArgs,
-                    buildMinimalParagraphBlocks(chunkMd, includeObject = false, useDataKey = forceUseDataKey),
+                    markdownToFlowUsBlocks(chunkMd, forceUseDataKey = forceUseDataKey, forceIncludeObject = false),
                 )
             } else if (effectiveDataKey == null && hasBlockTarget) {
                 effectiveDataKey = firstBlockFromArgs(primaryArgs)?.has("data") == true
@@ -1157,7 +1157,9 @@ object FlowUsSyncService {
                 val initialDataKey = effectiveDataKey ?: true
                 val hadObject = firstBlockFromArgs(primaryArgs)?.has("object") == true
                 val fallbackVariants = listOf(
-                    (!initialDataKey) to buildMinimalParagraphBlocks(chunkMd, includeObject = true, useDataKey = !initialDataKey),
+                    initialDataKey to markdownToFlowUsBlocks(chunkMd, forceUseDataKey = initialDataKey, forceIncludeObject = hadObject, useDirectImageUrl = true),
+                    (!initialDataKey) to markdownToFlowUsBlocks(chunkMd, forceUseDataKey = !initialDataKey, forceIncludeObject = false, useDirectImageUrl = false),
+                    (!initialDataKey) to markdownToFlowUsBlocks(chunkMd, forceUseDataKey = !initialDataKey, forceIncludeObject = true, useDirectImageUrl = false),
                     (!initialDataKey) to buildMinimalParagraphBlocks(chunkMd, includeObject = false, useDataKey = !initialDataKey),
                     initialDataKey to buildMinimalParagraphBlocks(chunkMd, includeObject = !hadObject, useDataKey = initialDataKey),
                 )
@@ -1592,32 +1594,114 @@ object FlowUsSyncService {
         return args
     }
 
-    internal fun markdownToFlowUsBlocks(markdown: String, itemSchema: JSONObject? = null): JSONArray {
+    private val flowUsImageTagRegex = Regex(
+        """!\[([^\]]*)\]\((https?://[^)\s]+)(?:\s+"[^"]*")?\)|<img\b[^>]*?\bsrc\s*=\s*["'](https?://[^"']+)["'][^>]*?>""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val flowUsBareImageUrlRegex = Regex(
+        """^https?://\S+\.(?:png|jpe?g|gif|webp|bmp|svg|avif)(?:\?\S*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun buildFlowUsImageBlock(
+        url: String,
+        includeObjectField: Boolean,
+        useDataKey: Boolean,
+        useDirectImageUrl: Boolean,
+    ): JSONObject {
+        val imgData = if (useDirectImageUrl) {
+            JSONObject().put("url", url)
+        } else {
+            JSONObject()
+                .put("type", "external")
+                .put("external", JSONObject().put("url", url))
+        }
+        val block = JSONObject().put("type", "image")
+        if (includeObjectField) block.put("object", "block")
+        if (useDataKey) block.put("data", imgData) else block.put("image", imgData)
+        return block
+    }
+
+    private fun buildFlowUsTextBlock(
+        line: String,
+        includeObjectField: Boolean,
+        useDataKey: Boolean,
+    ): JSONObject? {
+        val trimmed = line.trimEnd()
+        if (trimmed.isBlank()) return null
+        if (trimmed.trim() == "---" || trimmed.trim() == "***") {
+            val block = JSONObject().put("type", "divider")
+            if (includeObjectField) block.put("object", "block")
+            if (useDataKey) block.put("data", JSONObject()) else block.put("divider", JSONObject())
+            return block
+        }
+        val (type, text) = when {
+            trimmed.startsWith("### ") -> "heading_3" to trimmed.removePrefix("### ").trim()
+            trimmed.startsWith("## ") -> "heading_2" to trimmed.removePrefix("## ").trim()
+            trimmed.startsWith("# ") -> "heading_1" to trimmed.removePrefix("# ").trim()
+            trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") -> "to_do" to trimmed.substring(6).trim()
+            trimmed.startsWith("- [ ] ") -> "to_do" to trimmed.substring(6).trim()
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> "bulleted_list_item" to trimmed.substring(2).trim()
+            trimmed.startsWith("> ") -> "quote" to trimmed.removePrefix("> ").trim()
+            else -> "paragraph" to trimmed.trim()
+        }
+        if (text.isBlank()) return null
+        val blockData = JSONObject().put("rich_text", buildRichTextArray(text))
+        if (type == "to_do") {
+            blockData.put("checked", trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] "))
+        }
+        val block = JSONObject().put("type", type)
+        if (includeObjectField) block.put("object", "block")
+        if (useDataKey) block.put("data", blockData) else block.put(type, blockData)
+        return block
+    }
+
+    internal fun markdownToFlowUsBlocks(
+        markdown: String,
+        itemSchema: JSONObject? = null,
+        forceUseDataKey: Boolean? = null,
+        forceIncludeObject: Boolean? = null,
+        useDirectImageUrl: Boolean = false,
+    ): JSONArray {
         val itemProps = itemSchema?.optJSONObject("properties")
-        val includeObjectField = itemProps?.has("object") == true
-        val useDataKey = itemProps == null || itemProps.has("data") || !itemProps.has("paragraph")
+        val includeObjectField = forceIncludeObject ?: (itemProps?.has("object") == true)
+        val useDataKey = forceUseDataKey ?: (itemProps == null || itemProps.has("data") || !itemProps.has("paragraph"))
         val arr = JSONArray()
         markdown.replace("\r\n", "\n").split("\n").forEach { rawLine ->
             val line = rawLine.trimEnd()
             if (line.isBlank()) return@forEach
-            val (type, text) = when {
-                line.startsWith("### ") -> "heading_3" to line.removePrefix("### ").trim()
-                line.startsWith("## ") -> "heading_2" to line.removePrefix("## ").trim()
-                line.startsWith("# ") -> "heading_1" to line.removePrefix("# ").trim()
-                line.startsWith("- [x] ") || line.startsWith("- [X] ") -> "to_do" to line.substring(6).trim()
-                line.startsWith("- [ ] ") -> "to_do" to line.substring(6).trim()
-                line.startsWith("- ") || line.startsWith("* ") -> "bulleted_list_item" to line.substring(2).trim()
-                line.startsWith("> ") -> "quote" to line.removePrefix("> ").trim()
-                else -> "paragraph" to line.trim()
+
+            // 1. 独立一行的公网图片直链（图床链接）直接转为 FlowUs image 块
+            val trimmed = line.trim()
+            if (flowUsBareImageUrlRegex.matches(trimmed)) {
+                arr.put(buildFlowUsImageBlock(trimmed, includeObjectField, useDataKey, useDirectImageUrl))
+                return@forEach
             }
-            val blockData = JSONObject().put("rich_text", buildRichTextArray(text))
-            if (type == "to_do") {
-                blockData.put("checked", line.startsWith("- [x] ") || line.startsWith("- [X] "))
+
+            // 2. 包含 Markdown 图片 ![alt](https://...) 或 HTML <img src="https://..."> 的行拆分为文本块 + image 块
+            val imgMatches = flowUsImageTagRegex.findAll(line).toList()
+            if (imgMatches.isNotEmpty()) {
+                var cursor = 0
+                imgMatches.forEach { m ->
+                    val before = line.substring(cursor, m.range.first).trim()
+                    if (before.isNotBlank()) {
+                        buildFlowUsTextBlock(before, includeObjectField, useDataKey)?.let { arr.put(it) }
+                    }
+                    val url = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+                    if (url.isNotBlank()) {
+                        arr.put(buildFlowUsImageBlock(url, includeObjectField, useDataKey, useDirectImageUrl))
+                    }
+                    cursor = m.range.last + 1
+                }
+                val after = line.substring(cursor).trim()
+                if (after.isNotBlank()) {
+                    buildFlowUsTextBlock(after, includeObjectField, useDataKey)?.let { arr.put(it) }
+                }
+                return@forEach
             }
-            val block = JSONObject().put("type", type)
-            if (includeObjectField) block.put("object", "block")
-            if (useDataKey) block.put("data", blockData) else block.put(type, blockData)
-            arr.put(block)
+
+            // 3. 普通文本 / 标题 / 列表 / 待办 / 引用 / 分隔线块
+            buildFlowUsTextBlock(line, includeObjectField, useDataKey)?.let { arr.put(it) }
         }
         return arr
     }
@@ -1655,7 +1739,7 @@ object FlowUsSyncService {
             require(cfg.isConfigured()) { "请先在「设置 → 生态互联 → FlowUs」配置 MCP 密钥" }
             val session = openSession(cfg.resolvedEndpoint(), cfg.apiToken)
             val title = SearchText.displayTitle(note).ifBlank { "想记笔记" }
-            val rawMd = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note).ifBlank { note.body })
+            val rawMd = SyncImageResolver.prepareMarkdownForRemotePush(context, repository.loadContent(note).ifBlank { note.body }).first
             pushPageToFlowUs(session, spaceId, title, rawMd, fallbackParentId = cfg.cachedSpaces.firstOrNull()?.id)
             val targetLabel = spaceName.trim().takeIf { it.isNotBlank() && !it.contains("全部授权页面") }
             if (targetLabel != null) {
@@ -1791,7 +1875,7 @@ object FlowUsSyncService {
                 }
                 candidates.forEachIndexed { idx, localNote ->
                     val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
-                    val md = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(localNote).ifBlank { localNote.body }).trim()
+                    val md = SyncImageResolver.prepareMarkdownForRemotePush(context, repository.loadContent(localNote).ifBlank { localNote.body }).first.trim()
                     if (title.isBlank() && md.isBlank()) {
                         skipped += 1
                         return@forEachIndexed

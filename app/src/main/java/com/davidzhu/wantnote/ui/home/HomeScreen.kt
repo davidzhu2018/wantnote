@@ -1266,6 +1266,14 @@ fun HomeScreen(
                                 spaceId = spaceId,
                                 spaceName = spaceName,
                             )
+                        com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.EDGEEVER ->
+                            com.davidzhu.wantnote.sync.EdgeEverSyncService.sendSingleNote(
+                                context = context,
+                                repository = repository,
+                                note = target.note,
+                                spaceId = spaceId,
+                                spaceName = spaceName,
+                            )
                     }
                     busy = false
                     busyLabel = ""
@@ -1334,7 +1342,7 @@ fun HomeScreen(
                             HomeMenuAction("AI 工具…（插图 / 总结 / 洞察） ›", enabled = !busy) {
                                 activeSubMenu = "AI"
                             }
-                            HomeMenuAction("发送到…（27 个平台） ›", enabled = !busy) {
+                            HomeMenuAction("发送到…（28 个平台） ›", enabled = !busy) {
                                 activeSubMenu = "SEND"
                             }
                             HomeMenuAction("删除笔记", enabled = !busy) {
@@ -1760,6 +1768,15 @@ fun HomeScreen(
                                     scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → Memos（自托管轻笔记）」中填写服务器地址与 Access Token") }
                                 } else {
                                     genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.MEMOS to target
+                                }
+                            }
+                            HomeMenuAction("发送到 EdgeEver", enabled = !busy) {
+                                menuNote = null
+                                val eeCfg = com.davidzhu.wantnote.sync.EdgeEverConfigStore.load(context)
+                                if (!eeCfg.isConfigured()) {
+                                    scope.launch { snackbar.showSnackbar("请先在「设置 → 生态互联 → EdgeEver（开源知识库）」中配置 Remote MCP") }
+                                } else {
+                                    genericSendTarget = com.davidzhu.wantnote.ui.components.EcosystemSendPlatform.EDGEEVER to target
                                 }
                             }
                         }

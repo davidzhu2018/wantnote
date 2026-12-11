@@ -606,6 +606,12 @@ enum class EcosystemSendPlatform(
         refreshLabel = "刷新标签",
         unconfiguredHint = "尚未配置 Memos，请先前往「设置 → 生态互联 → Memos（自托管轻笔记）」填写服务器地址与 Access Token。",
     ),
+    EDGEEVER(
+        displayName = "EdgeEver",
+        spaceLabel = "目标笔记本",
+        refreshLabel = "刷新笔记本",
+        unconfiguredHint = "尚未配置 EdgeEver，请先前往「设置 → 生态互联 → EdgeEver（开源知识库）」配置 Remote MCP。",
+    ),
 }
 
 /**
@@ -642,6 +648,7 @@ fun GenericEcosystemSendTargetDialog(
     val wfCfg by com.davidzhu.wantnote.sync.WorkflowyConfigStore.observe(context).collectAsStateWithLifecycle()
     val fuCfg by com.davidzhu.wantnote.sync.FlowUsConfigStore.observe(context).collectAsStateWithLifecycle()
     val memosCfg by com.davidzhu.wantnote.sync.MemosConfigStore.observe(context).collectAsStateWithLifecycle()
+    val eeCfg by com.davidzhu.wantnote.sync.EdgeEverConfigStore.observe(context).collectAsStateWithLifecycle()
 
     val isConfigured = when (platform) {
         EcosystemSendPlatform.OBSIDIAN -> obCfg.isConfigured()
@@ -664,6 +671,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.WORKFLOWY -> wfCfg.isConfigured()
         EcosystemSendPlatform.FLOWUS -> fuCfg.isConfigured()
         EcosystemSendPlatform.MEMOS -> memosCfg.isConfigured()
+        EcosystemSendPlatform.EDGEEVER -> eeCfg.isConfigured()
     }
 
     val options: List<Pair<String, String>> = when (platform) {
@@ -695,6 +703,7 @@ fun GenericEcosystemSendTargetDialog(
         EcosystemSendPlatform.WORKFLOWY -> com.davidzhu.wantnote.sync.WorkflowySyncService.availableSpaceOptions(wfCfg)
         EcosystemSendPlatform.FLOWUS -> com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(fuCfg)
         EcosystemSendPlatform.MEMOS -> com.davidzhu.wantnote.sync.MemosSyncService.availableSpaceOptions(memosCfg)
+        EcosystemSendPlatform.EDGEEVER -> com.davidzhu.wantnote.sync.EdgeEverSyncService.availableSpaceOptions(eeCfg)
     }
 
     var refreshing by remember { mutableStateOf(false) }
@@ -845,6 +854,16 @@ fun GenericEcosystemSendTargetDialog(
                     ).fold(
                         onSuccess = { null },
                         onFailure = { it.message ?: "拉取 Memos 标签失败" },
+                    )
+                }
+                EcosystemSendPlatform.EDGEEVER -> {
+                    com.davidzhu.wantnote.sync.EdgeEverSyncService.verifyAndFetchSpaces(
+                        context = context,
+                        rawEndpoint = eeCfg.mcpEndpoint,
+                        rawToken = eeCfg.apiToken,
+                    ).fold(
+                        onSuccess = { null },
+                        onFailure = { it.message ?: "拉取 EdgeEver 笔记本失败" },
                     )
                 }
             }

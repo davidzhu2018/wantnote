@@ -1731,4 +1731,64 @@ class V025FeaturesTest {
         assertTrue(memosBridge!!.canPull)
         assertTrue(memosBridge.canPush)
     }
+
+    @Test
+    fun v0436_edgeEverMcpAndFlowUsImageBlocks() {
+        // 1. EdgeEver MCP 配置 JSON 一键解析（标准 mcpServers 格式）
+        val sampleJson = """{
+          "mcpServers": {
+            "edgeever": {
+              "url": "https://edgeever.example.workers.dev/mcp",
+              "headers": {
+                "Authorization": "Bearer test_secret_token_123"
+              }
+            }
+          }
+        }"""
+        val parsed = com.davidzhu.wantnote.sync.EdgeEverSyncService.parseMcpConfigJson(sampleJson)
+        assertTrue(parsed != null)
+        assertEquals("https://edgeever.example.workers.dev/mcp", parsed!!.first)
+        assertEquals("test_secret_token_123", parsed.second)
+        assertEquals(
+            "https://edgeever.example.workers.dev/mcp",
+            com.davidzhu.wantnote.sync.EdgeEverSyncService.normalizeEndpoint("edgeever.example.workers.dev"),
+        )
+
+        // 2. EdgeEver 笔记本与笔记响应解析 + 桥接平台池注册
+        val nbs = com.davidzhu.wantnote.sync.EdgeEverSyncService.parseNotebooksResponse(
+            org.json.JSONObject("""{"notebooks":[{"id":"nb_1","name":"收件箱"},{"id":"nb_2","name":"读书笔记"}]}"""),
+        )
+        assertEquals(2, nbs.size)
+        assertEquals("nb_1", nbs.first().id)
+
+        val (memos, hasMore) = com.davidzhu.wantnote.sync.EdgeEverSyncService.parseMemosResponse(
+            org.json.JSONObject("""{"memos":[{"id":"m_1","title":"测试标题","contentMarkdown":"正文内容","notebookId":"nb_1","tags":["AI"]}],"hasMore":false}"""),
+        )
+        assertEquals(1, memos.size)
+        assertFalse(hasMore)
+        assertEquals("m_1", memos.first().id)
+        assertEquals("正文内容", memos.first().contentMarkdown)
+
+        val eeBridge = com.davidzhu.wantnote.sync.BridgePlatform.fromId("edgeever")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.EDGEEVER, eeBridge)
+        assertTrue(eeBridge!!.canPull)
+        assertTrue(eeBridge.canPush)
+
+        // 3. FlowUs markdownToFlowUsBlocks 正确将图床图片转换为原生 image 块
+        val mdWithImages = """
+            导语文字 ![图床图1](https://img.example.com/a.png) 后续说明
+            https://img.example.com/b.jpg
+            <img src="https://img.example.com/c.webp" alt="c" />
+        """.trimIndent()
+        val blocks = com.davidzhu.wantnote.sync.FlowUsSyncService.markdownToFlowUsBlocks(mdWithImages)
+        assertEquals(5, blocks.length())
+        assertEquals("paragraph", blocks.getJSONObject(0).getString("type"))
+        assertEquals("image", blocks.getJSONObject(1).getString("type"))
+        assertEquals("https://img.example.com/a.png", blocks.getJSONObject(1).getJSONObject("data").getJSONObject("external").getString("url"))
+        assertEquals("paragraph", blocks.getJSONObject(2).getString("type"))
+        assertEquals("image", blocks.getJSONObject(3).getString("type"))
+        assertEquals("https://img.example.com/b.jpg", blocks.getJSONObject(3).getJSONObject("data").getJSONObject("external").getString("url"))
+        assertEquals("image", blocks.getJSONObject(4).getString("type"))
+        assertEquals("https://img.example.com/c.webp", blocks.getJSONObject(4).getJSONObject("data").getJSONObject("external").getString("url"))
+    }
 }
