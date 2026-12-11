@@ -230,7 +230,7 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                 ) {
                     EcosystemMenuRow(
                         title = "Dinox",
-                        subtitle = "卡片盒同步规则、全量/增量同步与定时同步",
+                        subtitle = "卡片盒同步规则、全量/增量同步、定时同步与跨平台桥接",
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,
                         onClick = { page = EcosystemPage.DINOX },
@@ -239,9 +239,9 @@ fun EcosystemHubTab(snackbar: SnackbarHostState) {
                     EcosystemMenuRow(
                         title = "写拉松 Writeathon",
                         subtitle = if (waCfg.isConfigured()) {
-                            "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步与卡片发送"
+                            "已绑定 ${waCfg.username.ifBlank { waCfg.userId }}（${waCfg.spaceTitle}）· 支持双向同步、卡片发送与跨平台桥接"
                         } else {
-                            "配置写拉松集成 Token，支持卡片发送与写拉松 ↔ 想记双向同步"
+                            "配置写拉松集成 Token，支持卡片发送、写拉松 ↔ 想记双向同步与跨平台桥接"
                         },
                         titleStyle = titleStyle,
                         descSizeSp = descSizeSp,

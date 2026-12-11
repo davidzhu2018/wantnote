@@ -2113,4 +2113,58 @@ class V025FeaturesTest {
         assertEquals("markdown", hdPayload.optString("content_type"))
         assertEquals(1, hdPayload.optJSONArray("pic_urls")?.length())
     }
+
+    @Test
+    fun v0428_dinoxAndWriteathon_addedToBridgePlatformPool() {
+        // 1. Dinox 与写拉松已注册至桥接平台池且均支持双向同步
+        val dinox = com.davidzhu.wantnote.sync.BridgePlatform.fromId("dinox")
+        val wa = com.davidzhu.wantnote.sync.BridgePlatform.fromId("writeathon")
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.DINOX, dinox)
+        assertEquals(com.davidzhu.wantnote.sync.BridgePlatform.WRITEATHON, wa)
+        assertTrue(dinox!!.canPull && dinox.canPush)
+        assertTrue(wa!!.canPull && wa.canPush)
+
+        val visible = com.davidzhu.wantnote.ui.settings.VISIBLE_BRIDGE_PLATFORMS
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.DINOX in visible)
+        assertTrue(com.davidzhu.wantnote.sync.BridgePlatform.WRITEATHON in visible)
+
+        // 2. 空间哨兵规范化与桥接规则校验
+        assertEquals(
+            com.davidzhu.wantnote.sync.dinox.DinoxSyncService.ALL_BOXES_SENTINEL,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.DINOX, ""),
+        )
+        assertEquals(
+            "读书",
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.DINOX, "读书"),
+        )
+        assertEquals(
+            com.davidzhu.wantnote.sync.WriteathonSyncService.DEFAULT_SPACE_ID,
+            com.davidzhu.wantnote.sync.BridgeSyncService.normalizeSpaceId(com.davidzhu.wantnote.sync.BridgePlatform.WRITEATHON, ""),
+        )
+        val bidiRule = com.davidzhu.wantnote.sync.BridgeRule(
+            platformA = com.davidzhu.wantnote.sync.BridgePlatform.DINOX,
+            spaceAId = "读书",
+            platformB = com.davidzhu.wantnote.sync.BridgePlatform.WRITEATHON,
+            spaceBId = "default",
+            direction = com.davidzhu.wantnote.sync.BridgeDirection.BIDIRECTIONAL,
+        )
+        assertEquals(null, com.davidzhu.wantnote.sync.BridgeSyncService.validateRule(bidiRule))
+
+        // 3. 写拉松空间缓存持久化与下拉选项
+        val waCfg = com.davidzhu.wantnote.sync.WriteathonConfig(
+            token = "tok",
+            userId = "u1",
+            spaceId = "sp_work",
+            spaceTitle = "工作空间",
+            cachedSpaces = listOf(
+                com.davidzhu.wantnote.sync.WriteathonSpace("default", "默认空间"),
+                com.davidzhu.wantnote.sync.WriteathonSpace("sp_work", "工作空间", "💼"),
+            ),
+        )
+        val restored = com.davidzhu.wantnote.sync.WriteathonConfig.fromJson(waCfg.toJson())
+        assertEquals(2, restored.cachedSpaces.size)
+        val opts = com.davidzhu.wantnote.sync.WriteathonSyncService.availableSpaceOptions(restored)
+        assertTrue(opts.any { it.first == "default" })
+        assertTrue(opts.any { it.first == "sp_work" && it.second.contains("工作空间") })
+    }
 }

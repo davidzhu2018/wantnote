@@ -1,11 +1,17 @@
 package com.davidzhu.wantnote.sync
 
 import android.content.Context
+import com.davidzhu.wantnote.WantNoteApplication
 import com.davidzhu.wantnote.data.AppSettings
 import com.davidzhu.wantnote.data.NoteBox
+import com.davidzhu.wantnote.data.NoteLinkCodec
 import com.davidzhu.wantnote.data.NoteRepository
 import com.davidzhu.wantnote.data.NoteTabCompanions
 import com.davidzhu.wantnote.data.SearchText
+import com.davidzhu.wantnote.sync.dinox.DinoxClient
+import com.davidzhu.wantnote.sync.dinox.DinoxModels
+import com.davidzhu.wantnote.sync.dinox.DinoxSyncService
+import com.davidzhu.wantnote.sync.dinox.DinoxTokenVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +39,8 @@ enum class BridgePlatform(
     val canPush: Boolean,
     val spaceLabel: String,
 ) {
+    DINOX("dinox", "Dinox", true, true, "卡片盒"),
+    WRITEATHON("writeathon", "写拉松 Writeathon", true, true, "空间"),
     YUQUE("yuque", "语雀", true, true, "知识库"),
     GET_NOTE("get_note", "得到大脑（Get 笔记）", true, true, "知识库"),
     XINZHI("xinzhi", "新枝", true, true, "专辑"),
@@ -241,6 +249,8 @@ object BridgeSyncService {
     internal fun normalizeSpaceId(platform: BridgePlatform, rawSpaceId: String): String {
         val raw = rawSpaceId.trim()
         return when (platform) {
+            BridgePlatform.DINOX -> DinoxSyncService.normalizeSpaceKey(raw)
+            BridgePlatform.WRITEATHON -> WriteathonSyncService.normalizeSpaceKey(raw)
             BridgePlatform.GET_NOTE ->
                 if (raw.isBlank() || raw.equals("ALL", ignoreCase = true) || raw.equals("__ALL__", ignoreCase = true) || raw.equals("DEFAULT", ignoreCase = true)) {
                     GetNoteConfig.ALL_NOTES_TOPIC_ID
@@ -316,6 +326,10 @@ object BridgeSyncService {
      * 检查平台是否已在生态互联中完成基础配置。
      */
     fun isPlatformConfigured(context: Context, settings: AppSettings, platform: BridgePlatform): Boolean = when (platform) {
+        BridgePlatform.DINOX ->
+            (context.applicationContext as? WantNoteApplication)?.dinoxSync?.hasToken()
+                ?: DinoxTokenVault(context).hasToken()
+        BridgePlatform.WRITEATHON -> WriteathonConfigStore.load(context).isConfigured()
         BridgePlatform.YUQUE -> YuqueConfigStore.load(context).isConfigured()
         BridgePlatform.GET_NOTE -> GetNoteConfigStore.load(context).isConfigured()
         BridgePlatform.XINZHI -> XinzhiConfigStore.load(context).isConfigured()
@@ -348,6 +362,12 @@ object BridgeSyncService {
      * 读取某平台当前缓存的可选空间列表 (spaceId to displayName)，统一使用各服务标准哨兵值。
      */
     fun getCachedSpaces(context: Context, platform: BridgePlatform): List<Pair<String, String>> = when (platform) {
+        BridgePlatform.DINOX -> {
+            val cached = (context.applicationContext as? WantNoteApplication)?.dinoxSync?.getCachedBoxNamesSnapshot().orEmpty()
+            DinoxSyncService.availableSpaceOptions(cached)
+        }
+        BridgePlatform.WRITEATHON ->
+            WriteathonSyncService.availableSpaceOptions(WriteathonConfigStore.load(context))
         BridgePlatform.YUQUE -> YuqueConfigStore.load(context).cachedRepos.map { it.id to it.name }
         BridgePlatform.GET_NOTE -> {
             val topics = GetNoteConfigStore.load(context).cachedTopics
@@ -810,6 +830,59 @@ object BridgeSyncService {
             tagFilter = tagFilter,
         )
         return when (platform) {
+            BridgePlatform.DINOX -> {
+                val token = DinoxTokenVault(context).load()
+                    ?: error("尚未保存 Dinox Token，请先在生态互联中完成 Dinox 配置")
+                val normSpace = DinoxSyncService.normalizeSpaceKey(spaceId)
+                val boxNames = if (normSpace == DinoxSyncService.ALL_BOXES_SENTINEL) emptyList() else listOf(normSpace)
+                onProgress(0.10f, "正在从 Dinox 拉取笔记…")
+                val json = DinoxClient().listNotes(token, DinoxModels.listNotesBody(lastSyncIso = null, boxNames = boxNames))
+                val parsed = DinoxModels.parseListNotes(json)
+                val activeNotes = parsed.notes.filter { !it.isDel && it.noteId.isNotBlank() }
+                val cleanTagFilter = tagFilter.trim().removePrefix("#")
+
+                val hubNotes = repository.getAllNotes()
+                    .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                    .filter { it.boxId == hubBox.id }
+                val hubFingerprints = HashSet<String>()
+                hubNotes.forEach { n ->
+                    val md = repository.loadContent(n).ifBlank { n.body }.trim()
+                    hubFingerprints += SyncDeduplicator.fingerprint(SearchText.displayTitle(n), md)
+                }
+
+                var pulled = 0
+                var skip = 0
+                activeNotes.forEachIndexed { idx, remote ->
+                    if (cleanTagFilter.isNotBlank() && remote.tags.none { it.equals(cleanTagFilter, ignoreCase = true) }) {
+                        skip += 1
+                        return@forEachIndexed
+                    }
+                    val title = remote.title.trim().ifBlank {
+                        if (remote.parentNoteId != null) "Dinox 批注" else "Dinox 笔记"
+                    }
+                    val content = DinoxSyncService.stripLeadingTitle(title, remote.content).trim()
+                    if (title.isBlank() && content.isBlank()) {
+                        skip += 1
+                        return@forEachIndexed
+                    }
+                    val fp = SyncDeduplicator.fingerprint(title, content)
+                    if (!hubFingerprints.add(fp)) {
+                        skip += 1
+                        return@forEachIndexed
+                    }
+                    val created = repository.createBlank()
+                    repository.assignNoteToBox(created.id, hubBox.id)
+                    val saved = repository.saveMarkdown(created.id, title, content) ?: created
+                    remote.tags.forEach { t -> runCatching { repository.addTagToNote(saved.id, t) } }
+                    pulled += 1
+                    onProgress(
+                        0.15f + 0.80f * (idx + 1).toFloat() / activeNotes.size.coerceAtLeast(1),
+                        "正在从 Dinox 拉取 (${idx + 1}/${activeNotes.size})",
+                    )
+                }
+                ExternalSyncReport(pulledNew = pulled, skipped = skip)
+            }
+            BridgePlatform.WRITEATHON -> WriteathonSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YUQUE -> YuqueSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.GET_NOTE -> GetNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.XINZHI -> XinzhiSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
@@ -887,6 +960,76 @@ object BridgeSyncService {
             tagFilter = tagFilter,
         )
         return when (platform) {
+            BridgePlatform.DINOX -> {
+                val token = DinoxTokenVault(context).load()
+                    ?: error("尚未保存 Dinox Token，请先在生态互联中完成 Dinox 配置")
+                val normSpace = DinoxSyncService.normalizeSpaceKey(spaceId)
+                val targetBoxes = if (normSpace == DinoxSyncService.ALL_BOXES_SENTINEL) emptyList() else listOf(normSpace)
+                val client = DinoxClient()
+
+                // 先拉取目标卡片盒已有笔记指纹，防止重复推送或双向桥接回环
+                val remoteFingerprints = HashSet<String>()
+                runCatching {
+                    val existingJson = client.listNotes(token, DinoxModels.listNotesBody(lastSyncIso = null, boxNames = targetBoxes))
+                    DinoxModels.parseListNotes(existingJson).notes
+                        .filter { !it.isDel }
+                        .forEach { r ->
+                            val t = r.title.trim().ifBlank { if (r.parentNoteId != null) "Dinox 批注" else "Dinox 笔记" }
+                            val c = DinoxSyncService.stripLeadingTitle(t, r.content).trim()
+                            remoteFingerprints += SyncDeduplicator.fingerprint(t, c)
+                        }
+                }
+
+                val allNotes = repository.getAllNotes()
+                val titleMap = allNotes.associate { it.id to SearchText.displayTitle(it) }
+                val cleanTagFilter = tagFilter.trim().removePrefix("#")
+                val boxNotes = allNotes
+                    .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                    .filter { it.boxId == hubBox.id }
+                val filtered = if (cleanTagFilter.isBlank()) boxNotes else boxNotes.filter { n ->
+                    repository.getTagsForNote(n.id).any { it.path.equals(cleanTagFilter, ignoreCase = true) }
+                }
+
+                var pushed = 0
+                var skip = 0
+                filtered.forEachIndexed { idx, note ->
+                    val content = NoteLinkCodec.renderPlain(
+                        SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(note)),
+                        resolveTitle = { titleMap[it] },
+                        missingLabel = "笔记链接",
+                    ).trim()
+                    val title = SearchText.displayTitle(note).take(120)
+                    if (title.isBlank() && content.isBlank()) {
+                        skip += 1
+                        return@forEachIndexed
+                    }
+                    val fp = SyncDeduplicator.fingerprint(title, content)
+                    val dedupKey = "dinox:$normSpace:$fp"
+                    if (fp in remoteFingerprints || dedupKey in pushedKeys) {
+                        skip += 1
+                        return@forEachIndexed
+                    }
+                    val tagPaths = repository.getTagsForNote(note.id).map { it.path }
+                    val body = DinoxModels.textInputBody(
+                        content = content,
+                        title = title,
+                        tags = tagPaths,
+                        zettelBoxNames = targetBoxes,
+                        createdAtIso = DinoxModels.isoFromEpochMs(note.createdAt),
+                    )
+                    client.createNote(token, body)
+                    remoteFingerprints += fp
+                    pushedKeys += dedupKey
+                    pushed += 1
+                    delay(100L)
+                    onProgress(
+                        (idx + 1).toFloat() / filtered.size.coerceAtLeast(1),
+                        "正在推送至 Dinox (${idx + 1}/${filtered.size})",
+                    )
+                }
+                ExternalSyncReport(pushedNew = pushed, skipped = skip)
+            }
+            BridgePlatform.WRITEATHON -> WriteathonSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.YUQUE -> YuqueSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.GET_NOTE -> GetNoteSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()
             BridgePlatform.XINZHI -> XinzhiSyncService.runRule(context, repository, tempRule, persistRuleStatus = false, onProgress = onProgress).getOrThrow()

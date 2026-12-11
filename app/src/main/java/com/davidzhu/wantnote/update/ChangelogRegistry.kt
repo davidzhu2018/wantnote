@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.42.8",
+            date = "2026-12-10",
+            items = listOf(
+                "生态互联「桥接互联」平台池正式接入 Dinox 与写拉松 Writeathon，支持与其他任意平台建立单向或双向跨平台桥接规则",
+                "Dinox 桥接支持选择「全部卡片盒」或指定卡片盒，写拉松桥接支持持久化并选择已加载空间，全链路自动去重防回环且不干扰原有单平台同步映射",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.42.7",
             date = "2026-12-10",
             items = listOf(

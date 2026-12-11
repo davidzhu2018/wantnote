@@ -40,6 +40,8 @@ import com.davidzhu.wantnote.sync.BridgeDirection
 import com.davidzhu.wantnote.sync.BridgePlatform
 import com.davidzhu.wantnote.sync.BridgeRule
 import com.davidzhu.wantnote.sync.BridgeSyncService
+import com.davidzhu.wantnote.sync.dinox.DinoxSyncService
+import com.davidzhu.wantnote.ui.LocalDinox
 import com.davidzhu.wantnote.ui.LocalNotes
 import com.davidzhu.wantnote.ui.LocalSettings
 import androidx.compose.foundation.clickable
@@ -391,8 +393,21 @@ private fun BridgeRuleEditorDialog(
     var platformB by remember(initial) { mutableStateOf(initial?.platformB ?: BridgePlatform.SIYUAN) }
     var direction by remember(initial) { mutableStateOf(initial?.direction ?: BridgeDirection.BIDIRECTIONAL) }
 
-    val spacesA = remember(platformA) { BridgeSyncService.getCachedSpaces(context, platformA) }
-    val spacesB = remember(platformB) { BridgeSyncService.getCachedSpaces(context, platformB) }
+    val dinoxBoxes by LocalDinox.current.observeCachedBoxes().collectAsStateWithLifecycle(initialValue = emptyList())
+    val spacesA = remember(platformA, dinoxBoxes) {
+        if (platformA == BridgePlatform.DINOX) {
+            DinoxSyncService.availableSpaceOptions(dinoxBoxes)
+        } else {
+            BridgeSyncService.getCachedSpaces(context, platformA)
+        }
+    }
+    val spacesB = remember(platformB, dinoxBoxes) {
+        if (platformB == BridgePlatform.DINOX) {
+            DinoxSyncService.availableSpaceOptions(dinoxBoxes)
+        } else {
+            BridgeSyncService.getCachedSpaces(context, platformB)
+        }
+    }
 
     var spaceAId by remember(initial, platformA, spacesA) {
         mutableStateOf(
@@ -507,7 +522,11 @@ private fun BridgeRuleEditorDialog(
                     onSelect = { id, _ ->
                         BridgePlatform.fromId(id)?.let { picked ->
                             platformA = picked
-                            val nextSpaces = BridgeSyncService.getCachedSpaces(context, picked)
+                            val nextSpaces = if (picked == BridgePlatform.DINOX) {
+                                DinoxSyncService.availableSpaceOptions(dinoxBoxes)
+                            } else {
+                                BridgeSyncService.getCachedSpaces(context, picked)
+                            }
                             spaceAId = nextSpaces.firstOrNull()?.first.orEmpty()
                             spaceAName = nextSpaces.firstOrNull()?.second.orEmpty()
                         }
@@ -554,7 +573,11 @@ private fun BridgeRuleEditorDialog(
                     onSelect = { id, _ ->
                         BridgePlatform.fromId(id)?.let { picked ->
                             platformB = picked
-                            val nextSpaces = BridgeSyncService.getCachedSpaces(context, picked)
+                            val nextSpaces = if (picked == BridgePlatform.DINOX) {
+                                DinoxSyncService.availableSpaceOptions(dinoxBoxes)
+                            } else {
+                                BridgeSyncService.getCachedSpaces(context, picked)
+                            }
                             spaceBId = nextSpaces.firstOrNull()?.first.orEmpty()
                             spaceBName = nextSpaces.firstOrNull()?.second.orEmpty()
                         }

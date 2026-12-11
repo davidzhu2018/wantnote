@@ -168,7 +168,9 @@ internal fun WriteathonSyncSubPage(snackbar: SnackbarHostState) {
     var selectedSpaceTitle by remember(saved.spaceTitle) { mutableStateOf(saved.spaceTitle) }
     var spaces by remember {
         mutableStateOf(
-            listOf(WriteathonSpace(saved.spaceId.ifBlank { "default" }, saved.spaceTitle.ifBlank { "默认空间" })),
+            saved.cachedSpaces.ifEmpty {
+                listOf(WriteathonSpace(saved.spaceId.ifBlank { "default" }, saved.spaceTitle.ifBlank { "默认空间" }))
+            },
         )
     }
     var showToken by remember { mutableStateOf(false) }
@@ -260,6 +262,7 @@ internal fun WriteathonSyncSubPage(snackbar: SnackbarHostState) {
                                         username = me.username,
                                         spaceId = chosen.id,
                                         spaceTitle = chosen.title,
+                                        cachedSpaces = fetchedSpaces,
                                         targetBoxName = targetBoxName.trim().ifBlank { "写拉松" },
                                     )
                                     WriteathonConfigStore.save(context, updated)

@@ -6,6 +6,8 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.davidzhu.wantnote.data.Note
 import com.davidzhu.wantnote.data.NoteRepository
+import com.davidzhu.wantnote.data.NoteTabCompanions
+import com.davidzhu.wantnote.data.SearchText
 import com.davidzhu.wantnote.data.Tag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -67,6 +69,7 @@ data class WriteathonConfig(
     /** 本地想记目标卡片盒名称（默认「写拉松」）。 */
     val targetBoxName: String = "写拉松",
     val lastSyncAt: Long = 0L,
+    val cachedSpaces: List<WriteathonSpace> = emptyList(),
     val mappings: List<WriteathonCardMapping> = emptyList(),
 ) {
     fun isConfigured(): Boolean = token.trim().isNotBlank() && userId.trim().isNotBlank()
@@ -81,6 +84,17 @@ data class WriteathonConfig(
         put("spaceTitle", spaceTitle)
         put("targetBoxName", targetBoxName)
         put("lastSyncAt", lastSyncAt)
+        val spArr = JSONArray()
+        cachedSpaces.forEach { sp ->
+            spArr.put(
+                JSONObject().apply {
+                    put("id", sp.id)
+                    put("title", sp.title)
+                    put("emojiIcon", sp.emojiIcon)
+                },
+            )
+        }
+        put("cachedSpaces", spArr)
         val arr = JSONArray()
         mappings.forEach { m ->
             arr.put(
@@ -124,6 +138,21 @@ data class WriteathonConfig(
                         }
                     }
                 }
+                val spArr = o.optJSONArray("cachedSpaces")
+                val cachedSpaceList = mutableListOf<WriteathonSpace>()
+                if (spArr != null) {
+                    for (i in 0 until spArr.length()) {
+                        val spObj = spArr.optJSONObject(i) ?: continue
+                        val sid = spObj.optString("id").trim()
+                        if (sid.isNotBlank()) {
+                            cachedSpaceList += WriteathonSpace(
+                                id = sid,
+                                title = spObj.optString("title").trim().ifBlank { if (sid == "default") "默认空间" else sid },
+                                emojiIcon = spObj.optString("emojiIcon").trim(),
+                            )
+                        }
+                    }
+                }
                 WriteathonConfig(
                     token = o.optString("token"),
                     userId = o.optString("userId"),
@@ -132,6 +161,7 @@ data class WriteathonConfig(
                     spaceTitle = o.optString("spaceTitle", "默认空间").ifBlank { "默认空间" },
                     targetBoxName = o.optString("targetBoxName", "写拉松").ifBlank { "写拉松" },
                     lastSyncAt = o.optLong("lastSyncAt", 0L),
+                    cachedSpaces = cachedSpaceList,
                     mappings = list,
                 )
             }.getOrDefault(WriteathonConfig())
@@ -686,6 +716,178 @@ object WriteathonSyncService {
                 pulledUpdated = pulledUpdated,
                 pushedNew = pushedNew,
                 pushedUpdated = pushedUpdated,
+                skipped = skipped,
+            )
+        }
+    }
+
+    const val DEFAULT_SPACE_ID = "default"
+
+    fun normalizeSpaceKey(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.isBlank() || trimmed.equals("DEFAULT", ignoreCase = true) || trimmed.equals("ALL", ignoreCase = true)) {
+            DEFAULT_SPACE_ID
+        } else {
+            trimmed
+        }
+    }
+
+    fun availableSpaceOptions(cfg: WriteathonConfig): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        val seen = LinkedHashSet<String>()
+        fun add(id: String, title: String, emoji: String = "") {
+            val cleanId = normalizeSpaceKey(id)
+            if (seen.add(cleanId)) {
+                val baseTitle = title.trim().ifBlank { if (cleanId == DEFAULT_SPACE_ID) "默认空间" else cleanId }
+                val label = if (emoji.isNotBlank()) "$emoji $baseTitle" else baseTitle
+                out += (cleanId to label)
+            }
+        }
+        cfg.cachedSpaces.forEach { sp -> add(sp.id, sp.title, sp.emojiIcon) }
+        if (cfg.spaceId.isNotBlank()) {
+            add(cfg.spaceId, cfg.spaceTitle)
+        }
+        if (seen.isEmpty() || DEFAULT_SPACE_ID !in seen) {
+            add(DEFAULT_SPACE_ID, "默认空间")
+        }
+        return out
+    }
+
+    /**
+     * 0.42.8：供跨平台「桥接互联」调用的规则执行入口（支持 PULL / PUSH / BIDIRECTIONAL）。
+     * 与中转卡片盒完全隔离，不改动用户在其他卡片盒中的常规写拉松同步映射。
+     */
+    suspend fun runRule(
+        context: Context,
+        repository: NoteRepository,
+        rule: ExternalSyncRule,
+        @Suppress("UNUSED_PARAMETER") persistRuleStatus: Boolean = false,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): Result<ExternalSyncReport> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = WriteathonConfigStore.load(context)
+            require(cfg.isConfigured()) { "请先在生态互联中配置写拉松集成 Token 并验证" }
+            val targetSpaceId = normalizeSpaceKey(rule.remoteSpaceId.ifBlank { cfg.spaceId })
+            val boxName = rule.localBoxName.trim().ifBlank { cfg.targetBoxName.ifBlank { "写拉松" } }
+            val box = repository.getBoxByName(boxName)
+                ?: repository.createBox(boxName)
+                ?: repository.ensureDefaultBox()
+            val cleanTagFilter = rule.tagFilter.trim().removePrefix("#")
+
+            var pulledNew = 0
+            var pushedNew = 0
+            var skipped = 0
+
+            val doPull = rule.direction == ExternalSyncDirection.PULL || rule.direction == ExternalSyncDirection.BIDIRECTIONAL
+            val doPush = rule.direction == ExternalSyncDirection.PUSH || rule.direction == ExternalSyncDirection.BIDIRECTIONAL
+
+            onProgress(0.10f, "正在拉取写拉松空间卡片列表…")
+            val remoteCards = listAllCards(cfg.token, cfg.userId, targetSpaceId)
+
+            if (doPull) {
+                val boxNotes = repository.getAllNotes()
+                    .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                    .filter { it.boxId == box.id }
+                val hubFingerprints = HashSet<String>()
+                boxNotes.forEach { n ->
+                    val md = repository.loadContent(n).ifBlank { n.body }.trim()
+                    val t = SearchText.displayTitle(n)
+                    hubFingerprints += SyncDeduplicator.fingerprint(t, md)
+                }
+
+                remoteCards.forEachIndexed { idx, card ->
+                    if (cleanTagFilter.isNotBlank() &&
+                        !card.content.contains("#$cleanTagFilter", ignoreCase = true) &&
+                        !card.title.contains(cleanTagFilter, ignoreCase = true)
+                    ) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    val title = card.title.trim().ifBlank { "写拉松卡片" }
+                    val md = card.content.trim()
+                    if (title.isBlank() && md.isBlank()) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    val fp = SyncDeduplicator.fingerprint(title, md)
+                    if (!hubFingerprints.add(fp)) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    val created = repository.createBlank()
+                    repository.assignNoteToBox(created.id, box.id)
+                    repository.saveMarkdown(created.id, title, md)
+                    pulledNew += 1
+                    onProgress(
+                        0.15f + 0.35f * (idx + 1).toFloat() / remoteCards.size.coerceAtLeast(1),
+                        "正在从写拉松拉取 (${idx + 1}/${remoteCards.size})",
+                    )
+                }
+            }
+
+            if (doPush) {
+                val remoteFingerprints = HashSet<String>()
+                val remoteHashes = HashSet<String>()
+                remoteCards.forEach { rc ->
+                    remoteFingerprints += SyncDeduplicator.fingerprint(rc.title, rc.content)
+                    remoteHashes += contentHash(
+                        rc.title.trim().take(WriteathonConfig.MAX_TITLE_LENGTH),
+                        rc.content.trim().take(WriteathonConfig.MAX_CONTENT_LENGTH),
+                    )
+                }
+                val boxNotes = repository.getAllNotes()
+                    .filterNot { NoteTabCompanions.isCompanionMarkdown(it.body) }
+                    .filter { it.boxId == box.id }
+                val candidates = if (cleanTagFilter.isBlank()) {
+                    boxNotes
+                } else {
+                    boxNotes.filter { n ->
+                        repository.getTagsForNote(n.id).any { it.path.equals(cleanTagFilter, ignoreCase = true) }
+                    }
+                }
+                candidates.forEachIndexed { idx, localNote ->
+                    val rawMd = SyncImageResolver.expandGalleryBlocksToMarkdown(repository.loadContent(localNote)).trim()
+                    val title = SearchText.displayTitle(localNote).ifBlank { "想记笔记" }
+                    if (title.isBlank() && rawMd.isBlank()) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    val fp = SyncDeduplicator.fingerprint(title, rawMd)
+                    val hash = contentHash(
+                        title.trim().take(WriteathonConfig.MAX_TITLE_LENGTH),
+                        rawMd.trim().take(WriteathonConfig.MAX_CONTENT_LENGTH),
+                    )
+                    if (fp in remoteFingerprints || hash in remoteHashes) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    val tags = repository.getTagsForNote(localNote.id)
+                    val payload = buildCreateCardPayload(title, rawMd, targetSpaceId, tags)
+                    if (payload.optString("content").isBlank()) {
+                        skipped += 1
+                        return@forEachIndexed
+                    }
+                    executeApi(
+                        token = cfg.token,
+                        method = "POST",
+                        path = "/v1/users/${cfg.userId}/cards",
+                        bodyJson = payload,
+                    )
+                    remoteFingerprints += fp
+                    remoteHashes += hash
+                    pushedNew += 1
+                    delay(60L)
+                    onProgress(
+                        0.55f + 0.42f * (idx + 1).toFloat() / candidates.size.coerceAtLeast(1),
+                        "正在推送至写拉松 (${idx + 1}/${candidates.size})",
+                    )
+                }
+            }
+
+            onProgress(1.0f, "写拉松桥接同步完成")
+            ExternalSyncReport(
+                pulledNew = pulledNew,
+                pushedNew = pushedNew,
                 skipped = skipped,
             )
         }

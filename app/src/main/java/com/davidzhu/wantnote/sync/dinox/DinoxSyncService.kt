@@ -67,6 +67,11 @@ class DinoxSyncService(
     private val _boxRefreshState = MutableStateFlow(DinoxBoxRefreshState())
     val boxRefreshState: StateFlow<DinoxBoxRefreshState> = _boxRefreshState.asStateFlow()
 
+    @Volatile
+    private var cachedBoxNamesSnapshot: List<String> = emptyList()
+
+    fun getCachedBoxNamesSnapshot(): List<String> = cachedBoxNamesSnapshot
+
     private val localBoxLookup = object : LocalBoxLookup {
         override suspend fun findById(id: String): NoteBox? = notes.getBoxById(id)
         override suspend fun findByName(name: String): NoteBox? = notes.getBoxByName(name)
@@ -113,6 +118,7 @@ class DinoxSyncService(
     suspend fun clearToken() = withContext(Dispatchers.IO) {
         vault.clear()
         boxDao.deleteAll()
+        cachedBoxNamesSnapshot = emptyList()
         _boxRefreshState.value = DinoxBoxRefreshState()
         settingsRepository.update {
             it.copy(
@@ -162,11 +168,16 @@ class DinoxSyncService(
     // ---- Dinox 卡片盒本地缓存 + 每两小时刷新（0.11.0） -----------------------
 
     fun observeCachedBoxes(): Flow<List<String>> {
-        return boxDao.observeAll().map { rows -> rows.map { it.name } }
+        return boxDao.observeAll().map { rows ->
+            val names = rows.map { it.name }
+            cachedBoxNamesSnapshot = names
+            names
+        }
     }
 
     suspend fun getBoxCacheState(): DinoxBoxCacheState = withContext(Dispatchers.IO) {
         val names = boxDao.getAll().map { it.name }
+        cachedBoxNamesSnapshot = names
         val fetchedAt = settingsRepository.get().dinoxBoxesFetchedAt
         DinoxBoxCacheState(names = names, lastFetchedAt = fetchedAt)
     }
@@ -308,8 +319,10 @@ class DinoxSyncService(
                 )
             },
         )
+        val names = boxes.map { it.name }
+        cachedBoxNamesSnapshot = names
         settingsRepository.update { it.copy(dinoxBoxesFetchedAt = nowMs) }
-        Result.success(boxes.map { it.name })
+        Result.success(names)
     }
 
     /** 导入/同步顺带发现的新卡片盒名补充进本地表（不推进全量刷新时间戳）。 */
@@ -582,6 +595,31 @@ class DinoxSyncService(
     }
 
     companion object {
+        const val ALL_BOXES_SENTINEL = "__ALL__"
+
+        fun normalizeSpaceKey(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            return if (
+                trimmed.isBlank() ||
+                trimmed.equals("ALL", ignoreCase = true) ||
+                trimmed.equals(ALL_BOXES_SENTINEL, ignoreCase = true) ||
+                trimmed.equals("DEFAULT", ignoreCase = true)
+            ) {
+                ALL_BOXES_SENTINEL
+            } else {
+                trimmed
+            }
+        }
+
+        fun availableSpaceOptions(boxNames: List<String>): List<Pair<String, String>> {
+            val seen = LinkedHashSet<String>()
+            val out = mutableListOf(ALL_BOXES_SENTINEL to "全部卡片盒")
+            seen += ALL_BOXES_SENTINEL
+            boxNames.map { it.trim() }.filter { it.isNotEmpty() }.forEach { name ->
+                if (seen.add(name)) out += (name to name)
+            }
+            return out
+        }
         /**
          * 「沿用 Dinox 卡片盒名字」时，决定一篇远端笔记应落入哪个来源盒名。
          * 只从用户选中的来源盒里挑：取笔记 zettelBoxes 中第一个命中的选中盒；
