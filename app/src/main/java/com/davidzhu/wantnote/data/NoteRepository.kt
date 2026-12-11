@@ -357,6 +357,7 @@ class NoteRepository(
             runCatching { markdownStore.deleteDocument(t.mdPath) }
         }
         if (mediaStorage != null && candidateMedia.isNotEmpty()) {
+            delay(250L)
             runCatching { cleanupUnreferencedMedia(candidateMedia) }
         }
         true
@@ -397,7 +398,7 @@ class NoteRepository(
 
         // 0.41.3：按批次（每批 10 篇）提交数据库事务，大幅减少 Room Flow 频繁刷新与 UI 重组抖动，
         // 且所有 onProgress 回调统一切换至主线程执行，彻底避免后台线程写 Compose 状态导致闪退。
-        for (chunk in uniqueIds.chunked(15)) {
+        for (chunk in uniqueIds.chunked(25)) {
             val chunkNotes = ArrayList<Note>()
             val chunkTargets = LinkedHashMap<String, Note>()
             for (id in chunk) {
@@ -484,6 +485,7 @@ class NoteRepository(
         }
 
         if (mediaStorage != null && allCandidateMedia.isNotEmpty()) {
+            delay(300L)
             runCatching { cleanupUnreferencedMedia(allCandidateMedia) }
         }
         deletedCount to failedCount

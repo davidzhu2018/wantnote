@@ -2356,4 +2356,38 @@ class V025FeaturesTest {
         assertEquals("paragraph", firstBlock.getString("type"))
         assertTrue(firstBlock.has("data"))
     }
+
+    @Test
+    fun v0432_flowUsChildPageIdExtractionAndSpaceOrdering() {
+        // 1. 递归提取各类嵌套结构中的新建子页面 ID
+        assertEquals(
+            "child-uuid-1",
+            com.davidzhu.wantnote.sync.FlowUsSyncService.extractPageIdFromResponse(
+                org.json.JSONObject("""{"status":"success","result":{"page":{"id":"child-uuid-1"}}}"""),
+            ),
+        )
+        assertEquals(
+            "child-uuid-2",
+            com.davidzhu.wantnote.sync.FlowUsSyncService.extractPageIdFromResponse(
+                org.json.JSONObject("""{"data":{"page_id":"child-uuid-2"}}"""),
+            ),
+        )
+        assertEquals(
+            "",
+            com.davidzhu.wantnote.sync.FlowUsSyncService.extractPageIdFromResponse(
+                org.json.JSONObject("""{"status":"ok"}"""),
+            ),
+        )
+
+        // 2. 已扫描页面优先排在首位，便于用户直接选中目标父页面创建子页面
+        val cfg = com.davidzhu.wantnote.sync.FlowUsConfig(
+            apiToken = "tok",
+            cachedSpaces = listOf(
+                com.davidzhu.wantnote.sync.FlowUsSpaceItem(id = "parent-a", name = "我的知识库"),
+            ),
+        )
+        val opts = com.davidzhu.wantnote.sync.FlowUsSyncService.availableSpaceOptions(cfg)
+        assertEquals("parent-a", opts.first().first)
+        assertEquals("我的知识库", opts.first().second)
+    }
 }

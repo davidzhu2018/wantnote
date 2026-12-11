@@ -87,6 +87,7 @@ class WantNoteApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.davidzhu.wantnote.data.CrashLogStore.install(this, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         // 必须在任何 Room 访问之前同步完成旧库迁移（通常只是几个 MB 的拷贝）。
         runCatching { AppStorage.migrateDatabase(this) }
         applicationScope.launch {

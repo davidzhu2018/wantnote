@@ -32,6 +32,14 @@ object ChangelogRegistry : ChangelogWriter {
     val builtInEntries: List<ReleaseChangelog> = listOf(
         // CHANGELOG_ENTRIES_START
         ReleaseChangelog(
+            version = "0.43.2",
+            date = "2026-12-10",
+            items = listOf(
+                "修复发送到 FlowUs 提示成功但远端无内容的问题：在用户选定页面下创建子页面时递归解析返回的真实页面 ID，不再静默吞掉正文写入异常，并支持分批写入与段落块自动降级重试；发送目标列表优先展示已扫描的授权页面",
+                "重点修复多选删除最后一条笔记后闪退及单笔记删除偶发闪退：移除删除进度横幅的退出动画与 AGSL 着色器依赖，多选删除弹窗关闭与退出多选分帧执行，首页 Room 流增加 conflate + catch 保护，列表滚动加载监听改为稳定状态引用，并延后孤儿媒体磁盘清理避免与离场卡片竞争",
+            ),
+        ),
+        ReleaseChangelog(
             version = "0.43.1",
             date = "2026-12-10",
             items = listOf(

@@ -423,10 +423,12 @@ private fun PreviewText(
 private fun CardView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val gridState = rememberLazyGridState()
     val currentLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(gridState, items.size, hasMore) {
+    val currentItemCount by rememberUpdatedState(items.size)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    LaunchedEffect(gridState) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
+            .collect { last -> if (currentHasMore && currentItemCount > 0 && last >= currentItemCount - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalGrid(
@@ -525,10 +527,12 @@ private fun LazyLoadFooter(loaded: Int, total: Int, onClick: () -> Unit) {
 private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val staggeredState = rememberLazyStaggeredGridState()
     val currentLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(staggeredState, items.size, hasMore) {
+    val currentItemCount by rememberUpdatedState(items.size)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    LaunchedEffect(staggeredState) {
         snapshotFlow { staggeredState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
+            .collect { last -> if (currentHasMore && currentItemCount > 0 && last >= currentItemCount - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyVerticalStaggeredGrid(
@@ -618,10 +622,12 @@ private fun WaterfallView(items: List<NoteWithDetails>, totalCount: Int, hasMore
 private fun MinimalView(items: List<NoteWithDetails>, totalCount: Int, hasMore: Boolean, onLoadMore: () -> Unit, onOpenNote: (String) -> Unit, onLongPressNote: (String) -> Unit, links: List<NoteLink>, multiSelectMode: Boolean = false, selectedIds: Set<String> = emptySet(), onToggleSelect: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val listState = rememberLazyListState()
     val currentLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(listState, items.size, hasMore) {
+    val currentItemCount by rememberUpdatedState(items.size)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
+            .collect { last -> if (currentHasMore && currentItemCount > 0 && last >= currentItemCount - 8) currentLoadMore() }
     }
     val linkTitles = remember(items) { items.associate { it.note.id to SearchText.displayTitle(it.note) } }
     LazyColumn(
@@ -711,13 +717,14 @@ private fun TimestampView(
     val keys = grouped.keys.toList()
     val listState = rememberLazyListState()
     val currentLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(listState, items.size, hasMore) {
+    val currentHasMore by rememberUpdatedState(hasMore)
+    LaunchedEffect(listState) {
         snapshotFlow {
             val totalRendered = listState.layoutInfo.totalItemsCount
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             last to totalRendered
         }.distinctUntilChanged().collect { (last, totalRendered) ->
-            if (hasMore && totalRendered > 0 && last >= totalRendered - 8) currentLoadMore()
+            if (currentHasMore && totalRendered > 0 && last >= totalRendered - 8) currentLoadMore()
         }
     }
     LazyColumn(
@@ -885,10 +892,12 @@ private fun MomentsView(
 
     val listState = rememberLazyListState()
     val currentLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(listState, items.size, hasMore) {
+    val currentItemCount by rememberUpdatedState(items.size)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
-            .collect { last -> if (hasMore && last >= items.size - 8) currentLoadMore() }
+            .collect { last -> if (currentHasMore && currentItemCount > 0 && last >= currentItemCount - 8) currentLoadMore() }
     }
     LazyColumn(
         state = listState,

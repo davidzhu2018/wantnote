@@ -269,13 +269,14 @@ object FlowUsSyncService {
     }
 
     fun availableSpaceOptions(cfg: FlowUsConfig): List<Pair<String, String>> {
-        val out = mutableListOf(ALL_PAGES_SENTINEL to "全部授权页面（默认）")
-        val seen = LinkedHashSet<String>().apply { add(ALL_PAGES_SENTINEL) }
+        val out = mutableListOf<Pair<String, String>>()
+        val seen = LinkedHashSet<String>()
         cfg.cachedSpaces.forEach { sp ->
             if (sp.id.isNotBlank() && seen.add(sp.id)) {
                 out += (sp.id to sp.name.ifBlank { sp.id })
             }
         }
+        out += (ALL_PAGES_SENTINEL to if (out.isEmpty()) "全部授权页面（默认）" else "全部授权页面（自动选择首个）")
         return out
     }
 
@@ -376,7 +377,7 @@ object FlowUsSyncService {
         val initParams = JSONObject()
             .put("protocolVersion", "2024-11-05")
             .put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "wantnote-android").put("version", "0.43.1"))
+            .put("clientInfo", JSONObject().put("name", "wantnote-android").put("version", "0.43.2"))
         rpcRequest(session, "initialize", initParams, expectResponse = true)
         runCatching { rpcRequest(session, "notifications/initialized", JSONObject(), expectResponse = false) }
         val toolsResp = rpcRequest(session, "tools/list", JSONObject(), expectResponse = true)
@@ -909,19 +910,20 @@ object FlowUsSyncService {
         }.firstOrNull()
             ?: throw IllegalStateException("FlowUs MCP 未暴露创建页面工具，请在 FlowUs 应用插件设置中确认已勾选「插入/更新内容」权限")
 
-        // 3. 若选择了「全部授权页面（默认）」但 create_page 需要父页面 ID，则自动解析首个已授权页面作为父页面
+        // 3. 确定目标父页面：优先使用用户选择的页面；若为默认哨兵则自动解析首个已授权页面，确保创建为可见子页面
+        val cleanTitle = title.trim().ifBlank { "想记笔记" }
         var effectiveParent = normParent
-        if (effectiveParent == ALL_PAGES_SENTINEL && toolNeedsParentId(createTool)) {
+        if (effectiveParent == ALL_PAGES_SENTINEL) {
             val resolvedFallback = fallbackParentId?.trim().orEmpty()
                 .ifBlank { runCatching { discoverPages(session, ALL_PAGES_SENTINEL).firstOrNull()?.id.orEmpty() }.getOrDefault("") }
             if (resolvedFallback.isNotBlank()) {
                 effectiveParent = resolvedFallback
-            } else if (createTool.requiredKeys.any { it.lowercase() in setOf("parent", "parent_id", "parentid", "parent_page_id", "parentpageid") }) {
-                throw IllegalStateException("FlowUs 创建页面需要指定目标父页面，请先在 FlowUs 页面右上角添加应用插件授权，再在「设置 → 生态互联 → FlowUs」扫描页面")
+            } else if (toolNeedsParentId(createTool)) {
+                throw IllegalStateException("未找到可用的 FlowUs 父页面，请先在 FlowUs 目标页面右上角「添加应用插件」授权，再在「设置 → 生态互联 → FlowUs」验证扫描")
             }
         }
 
-        val initialArgs = buildWriteArguments(createTool, null, effectiveParent, title, markdown, isUpdate = false, includeContent = true)
+        val initialArgs = buildWriteArguments(createTool, null, effectiveParent, cleanTitle, markdown, isUpdate = false, includeContent = true)
         var sentBodyInline = hasBodyArgument(initialArgs)
         val resp = try {
             callTool(session, createTool.name, initialArgs)
@@ -933,8 +935,8 @@ object FlowUsSyncService {
                 msg.contains("schema", ignoreCase = true) ||
                 msg.contains("invalid", ignoreCase = true)
             if (isValidation && sentBodyInline && !bodyArgIsRequired(createTool)) {
-                // 回退策略：先仅用 parent + title/properties 创建空页面，再通过 append_block_children 写入正文
-                val minimalArgs = buildWriteArguments(createTool, null, effectiveParent, title, markdown, isUpdate = false, includeContent = false)
+                // 回退策略：先仅用 parent + title/properties 创建子页面，再通过 append_block_children 写入正文
+                val minimalArgs = buildWriteArguments(createTool, null, effectiveParent, cleanTitle, markdown, isUpdate = false, includeContent = false)
                 sentBodyInline = false
                 try {
                     callTool(session, createTool.name, minimalArgs)
@@ -954,39 +956,151 @@ object FlowUsSyncService {
             }
         }
 
-        val createdId = resp.optString("id")
-            .ifBlank { resp.optString("page_id") }
-            .ifBlank { resp.optString("pageId") }
-            .ifBlank { resp.optJSONObject("data")?.optString("id").orEmpty() }
-            .ifBlank { resp.optJSONObject("data")?.optString("page_id").orEmpty() }
-            .ifBlank { resp.optJSONObject("data")?.optString("pageId").orEmpty() }
-            .ifBlank { resp.optJSONObject("page")?.optString("id").orEmpty() }
-            .trim()
-            .ifBlank { "flowus_${System.currentTimeMillis()}" }
+        val createdId = extractPageIdFromResponse(resp)
+        if (createdId.isBlank()) {
+            throw IllegalStateException("FlowUs 创建子页面未返回页面 ID，请检查目标页面是否已授权该应用插件（返回：${resp.toString().take(180)}）")
+        }
 
-        // 若 create_page 未内联写入正文（不支持或回退为先建空页），则通过 append_block_children / append 写入正文
-        if (!sentBodyInline && markdown.isNotBlank() && !createdId.startsWith("flowus_")) {
+        // 4. 若 create_page 未内联写入正文（多数 FlowUs create_page 仅创建页面标题与父级关系），则必须显式写入子页面正文
+        if (!sentBodyInline && markdown.isNotBlank()) {
             val appendTool = session.tools.values.filter { t ->
                 val n = t.name.lowercase()
-                (n.contains("append") || n.contains("add_block") || n.contains("insert_block")) &&
+                (n.contains("append") || n.contains("add_block") || n.contains("insert_block") || n.contains("write_markdown") || n.contains("set_content")) &&
                     (n.contains("block") || n.contains("child") || n.contains("content") || n.contains("markdown"))
             }.sortedByDescending { t ->
                 val n = t.name.lowercase()
                 when {
                     n.contains("append_block_children") -> 100
                     n.contains("append") && n.contains("markdown") -> 95
-                    n.contains("append") -> 80
+                    n.contains("append") -> 85
                     else -> 60
                 }
             }.firstOrNull()
-            if (appendTool != null) {
-                runCatching {
-                    val appendArgs = buildWriteArguments(appendTool, createdId, effectiveParent, title, markdown, isUpdate = true, includeContent = true)
-                    callTool(session, appendTool.name, appendArgs)
+                ?: throw IllegalStateException("子页面「$cleanTitle」已创建，但 FlowUs MCP 未提供写入正文工具，请确认应用插件已勾选「插入/更新内容」权限")
+
+            appendMarkdownToChildPage(session, appendTool, createdId, effectiveParent, cleanTitle, markdown)
+        }
+        return createdId
+    }
+
+    /** 递归提取 FlowUs MCP 创建页面响应中的真实页面 ID（兼容根级 / data / result / page 等嵌套结构）。 */
+    internal fun extractPageIdFromResponse(resp: JSONObject): String {
+        val idKeys = listOf("page_id", "pageId", "id", "uuid", "block_id", "blockId")
+        fun search(obj: JSONObject?, depth: Int): String {
+            if (obj == null || depth > 4) return ""
+            for (k in idKeys) {
+                val v = obj.optString(k).trim()
+                if (v.isNotBlank() && !v.equals("null", ignoreCase = true) && !v.equals("page", ignoreCase = true)) {
+                    return v
+                }
+            }
+            for (containerKey in listOf("page", "data", "result", "response", "output", "item")) {
+                val nested = obj.optJSONObject(containerKey)
+                val found = search(nested, depth + 1)
+                if (found.isNotBlank()) return found
+            }
+            val raw = obj.optString("rawText").trim()
+            if (raw.startsWith("{")) {
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                val found = search(parsed, depth + 1)
+                if (found.isNotBlank()) return found
+            }
+            return ""
+        }
+        return search(resp, 0)
+    }
+
+    /** 将 Markdown 正文分批写入新建的 FlowUs 子页面，不静默吞错；若块结构校验失败则自动降级为极简段落块重试。 */
+    private fun appendMarkdownToChildPage(
+        session: McpSession,
+        appendTool: FlowUsMcpTool,
+        childPageId: String,
+        parentSpaceId: String,
+        title: String,
+        markdown: String,
+    ) {
+        val lines = markdown.replace("\r\n", "\n").split("\n").filter { it.isNotBlank() }
+        if (lines.isEmpty()) return
+
+        val propSchemas = appendTool.inputSchema?.optJSONObject("properties")
+        val acceptsStringBody = listOf("markdown", "content", "body", "text").any { k ->
+            k in appendTool.propertyKeys && run {
+                val t = schemaTypes(propSchemas?.optJSONObject(k))
+                t.isEmpty() || "string" in t
+            }
+        }
+        val chunks = if (acceptsStringBody) {
+            listOf(markdown)
+        } else {
+            lines.chunked(40).map { it.joinToString("\n") }
+        }
+
+        for (chunkMd in chunks) {
+            val primaryArgs = buildWriteArguments(
+                tool = appendTool,
+                targetPageId = childPageId,
+                parentSpaceId = parentSpaceId,
+                title = title,
+                markdown = chunkMd,
+                isUpdate = true,
+                includeContent = true,
+            )
+            try {
+                callTool(session, appendTool.name, primaryArgs)
+            } catch (firstErr: Throwable) {
+                val blockKey = listOf("children", "blocks").firstOrNull { it in appendTool.propertyKeys }
+                if (blockKey == null) {
+                    throw IllegalStateException(
+                        "子页面「$title」已创建，但写入正文失败：${firstErr.message}（工具=${appendTool.name}, required=${appendTool.requiredKeys}, props=${appendTool.propertyKeys}）",
+                        firstErr,
+                    )
+                }
+                // 回退方案 1：仅用标准 paragraph 块（不含 object 字段）
+                val itemSchema = findSubObjectSchema(propSchemas?.optJSONObject(blockKey)?.optJSONObject("items"))
+                val useDataKey = itemSchema?.optJSONObject("properties")?.let { it.has("data") && !it.has("paragraph") } == true
+                val hadObject = primaryArgs.optJSONArray(blockKey)?.optJSONObject(0)?.has("object") == true
+                val fallbackVariants = listOf(
+                    buildMinimalParagraphBlocks(chunkMd, includeObject = !hadObject, useDataKey = useDataKey),
+                    buildMinimalParagraphBlocks(chunkMd, includeObject = hadObject, useDataKey = !useDataKey),
+                )
+                var lastErr: Throwable = firstErr
+                var wrote = false
+                for (variant in fallbackVariants) {
+                    val retryArgs = JSONObject(primaryArgs.toString()).put(blockKey, variant)
+                    try {
+                        callTool(session, appendTool.name, retryArgs)
+                        wrote = true
+                        break
+                    } catch (e: Throwable) {
+                        lastErr = e
+                    }
+                }
+                if (!wrote) {
+                    throw IllegalStateException(
+                        "子页面「$title」已创建，但写入正文失败：${lastErr.message}（工具=${appendTool.name}, required=${appendTool.requiredKeys}, props=${appendTool.propertyKeys}）",
+                        lastErr,
+                    )
                 }
             }
         }
-        return createdId
+    }
+
+    private fun buildMinimalParagraphBlocks(
+        markdown: String,
+        includeObject: Boolean,
+        useDataKey: Boolean,
+    ): JSONArray {
+        val arr = JSONArray()
+        markdown.replace("\r\n", "\n").split("\n").forEach { rawLine ->
+            val text = rawLine.trim()
+            if (text.isBlank()) return@forEach
+            val blockData = JSONObject().put("rich_text", buildRichTextArray(text))
+            val block = JSONObject().put("type", "paragraph")
+            if (includeObject) block.put("object", "block")
+            if (useDataKey) block.put("data", blockData) else block.put("paragraph", blockData)
+            arr.put(block)
+        }
+        return arr
     }
 
     private fun hasBodyArgument(args: JSONObject): Boolean =

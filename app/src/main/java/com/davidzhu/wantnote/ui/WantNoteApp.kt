@@ -26,6 +26,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -324,7 +325,7 @@ fun WantNoteApp(
         val msg = deleteTaskState.lastResultMessage
         if (id > 0L && id != handledDeleteResultId && !msg.isNullOrBlank()) {
             handledDeleteResultId = id
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -629,11 +630,8 @@ fun WantNoteApp(
                     },
                 )
             }
-            AnimatedVisibility(
-                visible = deleteTaskState.isRunning && deleteTaskState.showBanner,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-            ) {
+            // 0.43.2：取消删除进度横幅的 AnimatedVisibility 退出动画，避免最后一条笔记删除完毕瞬间与列表清空并发触发卸载竞态闪退
+            if (deleteTaskState.isRunning && deleteTaskState.showBanner) {
                 NoteDeleteGlobalProgressBanner(state = deleteTaskState)
             }
         }
@@ -834,12 +832,9 @@ private fun NoteDeleteGlobalProgressBanner(state: NoteDeleteTaskState) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
-                shape = RoundedCornerShape(16.dp),
-                role = LiquidGlassSurfaceRole.CARD,
-                baseColor = MaterialTheme.colorScheme.surface,
-                elevationOverride = 10.dp,
-            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

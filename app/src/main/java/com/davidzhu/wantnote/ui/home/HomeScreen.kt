@@ -94,6 +94,8 @@ import com.davidzhu.wantnote.ui.components.AnimatedCloudSyncIcon
 import com.davidzhu.wantnote.update.UpdateCheck
 import com.davidzhu.wantnote.update.UpdateCheckResult
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -154,10 +156,13 @@ fun HomeScreen(
             is HomeFilter.ByBox -> repository.observeByBoxWithDetails(f.boxId, pageLimit)
             is HomeFilter.ByTag -> repository.observeByTagWithDetails(f.tagId, pageLimit)
         }
-        flow.collect { latest ->
-            items = latest.distinctBy { it.note.id }
-            isLoadingMore = false
-        }
+        flow
+            .conflate()
+            .catch { /* 忽略删除或筛选切换瞬间的 Room 瞬态异常 */ }
+            .collect { latest ->
+                items = latest.distinctBy { it.note.id }
+                isLoadingMore = false
+            }
     }
     val allLinks by repository.observeAllLinks().collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by settingsRepo.observe().collectAsStateWithLifecycle(initialValue = AppSettings.DEFAULT)
@@ -1956,9 +1961,11 @@ fun HomeScreen(
                     onClick = {
                         showBatchDeleteDialog = false
                         if (targetIds.isNotEmpty()) {
-                            exitMultiSelect()
                             scope.launch {
-                                kotlinx.coroutines.delay(150L)
+                                // 0.43.2：分帧关闭弹窗 -> 退出多选模式 -> 启动后台删除，避免 Dialog/BackHandler/Checkbox 同帧卸载引发闪退
+                                kotlinx.coroutines.delay(80L)
+                                exitMultiSelect()
+                                kotlinx.coroutines.delay(120L)
                                 com.davidzhu.wantnote.data.NoteDeleteTaskManager.enqueueBatch(
                                     repository = repository,
                                     noteIds = targetIds,
